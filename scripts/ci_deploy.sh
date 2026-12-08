@@ -10,7 +10,7 @@ DEPLOY_DIR="$HOME/sakura-gallery/deploy"
 TAG="${TAG:?TAG required}"
 ACR_USER="${ACR_USER:?ACR_USER required}"
 
-read -r ACR_PASS
+if [ -z "${ACR_PASS:-}" ]; then read -r ACR_PASS; fi
 printf '%s' "$ACR_PASS" | docker login "$REGISTRY" --username "$ACR_USER" --password-stdin
 
 for repo in sakura-gallery-backend sakura-gallery-frontend; do
