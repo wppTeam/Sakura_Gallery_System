@@ -439,21 +439,22 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
 - 在线预览响应头 `Cache-Control: public, max-age=31536000, immutable` + ETag/Last-Modified
   （`LocalStorageBackend.build_media_response`）；下载语义改 `private, must-revalidate`
 - 上传时的 Pillow 变体生成与 S3 写入都在 `run_in_threadpool` 里执行，不占事件循环
-- **发版缓存安全（2026-11-26 坍塌复盘）**：Cloudflare zone 的 `browser_cache_ttl` 必须保持
-  **`0`（Respect Existing Headers）**，否则浏览器会把 HTML 缓存 4 小时；SPA 壳（`/index.html`）
-  的边缘 TTL 300s 必须在每次发版后 purge。两者任一漏掉，旧 shell 会引用新构建里已下线的
-  hashed JS，表现为「标题出来、整页白屏」（2026-11-26 生产实际发生，旧 `index-DRXIJOD2.js` 等已 404）。
+- **发版缓存安全（2026-11-26 坍塌复盘，2026-12-08 口径更新）**：历史教训——边缘缓存旧 shell
+  会引用新构建里已下线的 hashed JS，表现为「标题出来、整页白屏」。当前无 CF 代理：
+  SPA 壳与 hashed 静态由**阿里云边缘 nginx** 直出（`index.html` no-cache、`/assets/` immutable），
+  **发版必须把新 dist 同步到阿里云**（`tar czf - -C frontend dist | ssh wpp-server
+  'tar xzf - -C /www/wwwroot/buct-sakura --strip-components=1'`），否则边缘旧壳配新后端错位。
   兜底：`frontend/index.html` 内置不依赖构建工具的自愈脚本——脚本 404 / 动态 import 失败 /
   8 秒后 `#app` 仍为空时，带随机 `_r` 参数强刷一次（sessionStorage 60s 限流防循环）；
   `frontend/src/api/index.ts` 对幂等 GET 的网络层失败（无 response）静默重试一次。
   发版后必须跑 `python3 scripts/post_deploy_check.py`（校验线上 shell 引用的静态资源与
-  本地 `frontend/dist` 一致 + 公开 API 200；直连后无 CF 边缘缓存，`--purge` 已 no-op），
-  任何失败退出码非 0。
-- **CD（2026-12-08 落地）**：GitHub Actions（`.github/workflows/deploy.yml`）构建两镜像 →
-  push 阿里云 ACR 个人版 `crpi-fcic11vc8fp171hc.cn-heyuan.personal.cr.aliyuncs.com/sakurabuct`
-  （**必须 `provenance:false sbom:false`**，个人版不收 OCI attestation manifest）→ SSH 服务器
-  `scripts/ci_deploy.sh` pull + 打本地 latest 标签 + compose up；回滚 = dispatch 旧 sha。
-  凭据在 GitHub Secrets（ACR_USERNAME/ACR_PASSWORD/DEPLOY_HOST/DEPLOY_SSH_PRIVATE_KEY）。
+  本地 `frontend/dist` 一致 + 公开 API 200；`--purge` 已 no-op），任何失败退出码非 0。
+- **部署链路（2026-12-08 现状）**：ACR 个人版 sakurabuct（push 必须 `provenance:false sbom:false`）→
+  腾讯 `scripts/ci_deploy.sh`（`TAG/ACR_USER/ACR_PASS` 环境变量）pull + tag latest + compose up →
+  dist 同步阿里云边缘。**GitHub Actions 触发暂不启用**（`.github/workflows/deploy.yml` 本地保留、
+  已 gitignore；gh OAuth 缺 workflow scope，解锁后 push 即启用）；当前发版 = 本机构建 →
+  `docker push` 两镜像 → ssh 跑 ci_deploy.sh → tar dist 到阿里云 → post_deploy_check。
+  回滚 = 重跑 ci_deploy.sh 传旧 tag。旧 scp tar 流与 `deploy/deploy-from-local.sh` 废弃。
 - 模板走 S3 直传 + 预签名下载；预览由 LibreOffice headless 异步渲染
 - **备案后分层架构（2026-12-08 落地，京ICP备2026044958号）**：apex/www DNS-only A →
   **阿里云边缘机 47.122.108.88**（`ssh wpp-server`，root；备案接入商=阿里云故 443 不被 SNI 拦截；
@@ -653,17 +654,11 @@ backend/.venv/bin/python scripts/shot.py <url> <out.png> --width 1440 --full --w
 - 性能实测（2026-11-26，公网经 Cloudflare Tunnel）：图片请求从「API 307 往返 2–3s/张」变为
   「COS 预签名直连 ≈0.3s/张」，首页 `apiRedirectImg` 归零；列表 JSON 因签名 URL 每 24 张多约
   17KB gzip，属可接受交换。
-- **边缘缓存（Cloudflare Cache Rules，2026-11-26 落地）**：zone 内两条 ruleset
-  （`http_request_cache_settings`）：
-  ① SPA 壳 300s —— `GET` 且非 `/api/`、非 `/admin` 的导航请求（发版后 purge，所以可以给长 TTL）；
-  ② 匿名公开 GET API 30s —— `/api/v1/photos/public`、`/collections`、`/creators`、`/search`、
-  `/tags/public/popular`、`/photos/{id}/similar|neighbors`，且请求**不带 `Authorization`**。
-  带鉴权头的请求不进 ②，媒体端点与接口原图仍走鉴权/307，不进边缘缓存（避免把带 token 的 URL 当缓存键）。
-  nginx 对 `/index.html` 下发 `Cache-Control: public, max-age=0, s-maxage=20, stale-while-revalidate=10`
-  （浏览器仍每次 ETag 校验；CF 的边缘 TTL 由上表规则覆盖为 300s）。**发版后必须 purge HTML 壳**（否则新旧 asset 名单错位白屏）：
-  `CF_API_TOKEN=... CF_ZONE_ID=... python3 scripts/purge_cloudflare_cache.py`；
-  凭据只存本地未跟踪文件（`.tmp/deploy/cf.env`，0600），不入库。配置步骤与验证记录见
-  `docs/DEPLOY_2C4G.md` §15.9。
+- **边缘缓存（历史：Cloudflare Cache Rules 2026-11-26；2026-12-08 起 CF 不再代理，规则失效）**：
+  当前缓存口径 = 腾讯 docker nginx 匿名只读 30s 微缓存（见上条）+ 阿里云边缘静态
+  （`/assets/` immutable 一年、`index.html` no-cache）。媒体靠浏览器 immutable + ETag 304，
+  原图 307 COS 直出。**不要再配置/依赖 CF 边缘缓存或 purge**（`purge_cloudflare_cache.py` 已删）。
+  历史配置与验证记录见 `docs/DEPLOY_2C4G.md` §15.9（已标注被 §18 取代）。
 
 ## 10. AI 渠道（实测结论，不含 key）
 

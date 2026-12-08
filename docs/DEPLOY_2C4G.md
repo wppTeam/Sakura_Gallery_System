@@ -935,7 +935,7 @@ S3_PRESIGN_EXPIRE_SECONDS=600
 
 补充（2026-11-24）：存量 64 张作品的 AI 标签已在本机回填（58 张成功 / 3 张空结果 / $0.0363），并以「tags / photo_tags / photo_classifications / photos.exif_data」四组数据同步到生产库；线上检索 `q=樱花` 已能通过标签命中 5 条。
 
-### 15.3 Cloudflare Tunnel 接入（已上线：https://buct-sakura.cn）
+### 15.3 Cloudflare Tunnel 接入（历史：2026-11-26 上线；**2026-12-08 起被 §18 分层架构取代**，tunnel 仅留观察期回滚）
 
 tunnel token 写进服务器 `.env.prod` 的 `TUNNEL_TOKEN=`，再：
 
@@ -1125,7 +1125,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X DELETE \
    - 生成图不写 `ai_usage_events` 的 token，只记 `operation=aigc.generate` + `cost_usd`（按 `AIGC_IMAGE_PRICE_USD`）；
    - 验收后记得 `DELETE` 测试记录，避免占用额度与磁盘。
 
-### 15.9 Cloudflare 边缘缓存（2026-11-26 落地）
+### 15.9 Cloudflare 边缘缓存（2026-11-26 落地）（历史口径：**2026-12-08 起被 §18 取代**，CF 不再代理，purge 脚本已删）
 
 #### 发版自检（必跑）
 
@@ -1413,24 +1413,57 @@ nginx 对 `/sitemap.xml` 已是 1h 反代缓存，改动后重新部署 backend 
 
 ---
 
-## 18. 备案后直连 + 混合存储 + ACR CD（2026-12-08，取代 §15.3 / §15.9 的 CF 代理口径）
+## 18. 备案后分层架构 + 混合存储 + ACR 部署（2026-12-08 定稿，取代 §15.3 / §15.9 的 CF 代理口径）
 
-ICP 备案通过（京ICP备2026044958号）后架构变更：
+ICP 备案通过（京ICP备2026044958号，**接入商=阿里云**）。**用户确认长期保留本分层结构。**
 
-- **DNS/TLS**：apex/www 改 DNS-only A → 152.136.121.153（`scripts/dns_direct_cutover.py`）。
-  TLS 终止在宿主机宝塔 nginx 独立 vhost（模板 `deploy/host-vhost-buct-sakura.conf`，
-  安装到 `/www/server/panel/vhost/nginx/buct-sakura.cn.conf`）；证书 acme.sh DNS-01
-  （CF 仅留 DNS 托管）install 到 `/www/server/panel/vhost/cert/buct-sakura.cn/`；
-  续期 reload 依赖 `/etc/sudoers.d/sakura-nginx`（仅 `nginx -s reload` / `nginx -t` NOPASSWD）。
-  vhost 覆写 `CF-Connecting-IP=$remote_addr`；docker nginx `set_real_ip_from 127.0.0.1`。
-  **CF Tunnel 与临时入口 upload:26143 / IP:26180 已回收**（tunnel 留 24h 观察期作回滚）。
-- **存储 hybrid**：`STORAGE_BACKEND=hybrid`；热媒体本地、originals 留 COS 冷存。
-  迁移 `scripts/migrate_cos_to_local.py`（容器内 `docker exec -u 0` 跑；COS 元数据
-  Size/ETag 与 GET 字节实测不一致，校验以 GET 自洽长度 + 抽样双 GET sha256 为准）。
-  备份语义：`backup.sh` hybrid 视同 s3 跳过 uploads tar；PG dump 仍传 COS `backups/`；
-  热媒体可由 originals 经 backfill 再生。**COS 热前缀对象暂保留作回滚源，删除需另行批准**。
-- **CD**：GitHub Actions → ACR 个人版 sakurabuct 命名空间（push 必须关 provenance/sbom）→
-  SSH `scripts/ci_deploy.sh` pull + tag latest + compose up；回滚 = dispatch 旧 sha。
-  旧 scp tar 发版流与 `deploy/deploy-from-local.sh` 废弃。
-- **发版自检**：`scripts/post_deploy_check.py`（`--purge` 已 no-op）；延迟巡检
-  `scripts/probe_ttfb.py` 单路公网直连口径。
+### 18.1 分层拓扑
+```
+用户 → https://buct-sakura.cn (DNS-only A → 47.122.108.88)
+     → 阿里云边缘 2C/1G（ssh wpp-server, root）宝塔 nginx 443：
+         TLS + SPA 静态 /www/wwwroot/buct-sakura + /api/ 反代
+     → https://152.136.121.153:26143（腾讯 host vhost 全站边缘口，已放行端口）
+     → 腾讯 4G：docker nginx(18080) → backend → PG；热媒体本地 FileResponse
+原图 → 307 预签名 → 腾讯 COS（冷存，不占服务器带宽）
+```
+- **为什么边缘在阿里云**：腾讯云 443 对「备案接入商不在本云」的域名按 SNI 注入 RST
+  （实测：无 SNI 的 443 正常、带 SNI 即 RST、非 443 端口正常）。备案在阿里云 ⇒ 阿里 443 可用。
+  腾讯 443 保留监听，待办腾讯云接入备案后可切回。
+- 阿里云机只跑轻量边缘（与 xzc 项目共存，1G+swap 足够）；**重活一律留腾讯 4G**。
+- 模板：`deploy/aliyun-edge-vhost.conf`、`deploy/host-vhost-buct-sakura.conf`
+  （安装到各自 `/www/server/panel/vhost/nginx/buct-sakura.cn.conf`，0600）。
+- 真实 IP：两层 vhost 均覆写 `CF-Connecting-IP=$remote_addr`；docker nginx 主 server
+  **必须 `http2 on`**（宝塔上游会发 HTTP/2，否则 h2 preface 被当请求 404）。
+- 腾讯 sudoers：`/etc/sudoers.d/sakura-nginx` 仅 `nginx -s reload` / `nginx -t` NOPASSWD。
+
+### 18.2 证书
+acme.sh DNS-01（CF 仅留 DNS 托管）在**腾讯**签/续期 buct+www；
+`--install-cert` 到腾讯 `/www/server/panel/vhost/cert/buct-sakura.cn/` 与 `~/certs/main/`；
+reloadcmd = 腾讯 reload + `scp` 两pem 到阿里云同路径 + 阿里 reload（腾讯 wppjkw→阿里 root ssh 已授权）。
+
+### 18.3 存储 hybrid 与迁移
+- `STORAGE_BACKEND=hybrid`：热前缀本地、`originals/` COS。S3_* 配置保留（冷路由+备份）。
+- 迁移 `scripts/migrate_cos_to_local.py`：容器内 `docker exec -u 0` 跑；**跑完必须
+  `chown -R 10001:10001 /app/uploads`**（root 迁移会改属主，backend 非 root 写热媒体会 500）。
+  COS head/list 的 Size/ETag 与 GET 实际字节实测不一致 ⇒ 校验以 GET 自洽长度 + 抽样双 GET
+  sha256（`--reverify N`）为准；`cos-internal` endpoint 的 GET 报 InvalidArgument，用公网。
+  backend 容器 512m 限额，worker ≤8 防 OOM。
+- 备份：`backup.sh` hybrid 视同 s3 跳 uploads tar；PG dump 传 COS `backups/`（30 天）；
+  热媒体可由 originals 经 backfill 再生。**COS 热前缀对象保留作回滚源，删除需用户批准**。
+
+### 18.4 部署（当前手动链路；Actions 触发暂不启用）
+1. 本机 `docker build --provenance=false --sbom=false`（ACR 个人版不收 OCI attestation）两镜像，
+   带国内源 build-arg；tag 为 `crpi-fcic11vc8fp171hc.cn-heyuan.personal.cr.aliyuncs.com/sakurabuct/<repo>:<tag>` 并 push。
+2. `ssh wppjkw@152.136.121.153 "TAG=<tag> ACR_USER=<user> ACR_PASS=<pass> bash /tmp/ci_deploy.sh"`
+   （脚本先 scp 上去；pull + tag latest + compose up；密码走环境变量避免与脚本 stdin 冲突）。
+3. dist 同步阿里云：`tar czf - -C frontend dist | ssh wpp-server 'tar xzf - -C /www/wwwroot/buct-sakura --strip-components=1'`（阿里无 rsync）。
+4. `python3 scripts/post_deploy_check.py`（`--purge` no-op）+ `scripts/probe_ttfb.py`。
+- 回滚 = 第 2 步传旧 tag。`.github/workflows/deploy.yml` 与 GitHub Secrets 已就绪但**未入库启用**
+  （gh OAuth 缺 workflow scope；解锁后 push 即自动触发）。旧 scp tar 流 / deploy-from-local.sh 废弃。
+
+### 18.5 回收与观察期
+- 已回收：upload.buct-sakura.cn DNS 记录、IP:26180 端口、nginx 直连上传块与 CORS map。
+- CF Tunnel 容器保留 24h 观察期作回滚（`dns_direct_cutover.py --rollback` 回 CNAME），
+  到期由一次性定时任务停除并收窄 docker nginx `set_real_ip_from` 为 127.0.0.1。
+- 阿里云磁盘清理（2026-12-08，用户批准）：docker 未用镜像+构建缓存 ~10G、journal  vacuum 到 50M；
+  `/www/backup` 宝塔备份不动。
