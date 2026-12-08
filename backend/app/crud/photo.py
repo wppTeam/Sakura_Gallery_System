@@ -378,6 +378,37 @@ async def get_photo_tags(db: AsyncSession, photo_id: str) -> List[Tag]:
     return list(result.scalars().all())
 
 
+async def get_tags_for_photos(
+    db: AsyncSession, photo_ids: List[str]
+) -> dict[str, list[str]]:
+    """批量取自由标签名（列表序列化用，一条 IN 查询替代每张图一次 SELECT）。"""
+    if not photo_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(PhotoTag.photo_id, Tag.name)
+            .join(Tag, Tag.id == PhotoTag.tag_id)
+            .where(PhotoTag.photo_id.in_(photo_ids))
+        )
+    ).all()
+    tags_by_photo: dict[str, list[str]] = {}
+    for photo_id, name in rows:
+        if name:
+            tags_by_photo.setdefault(str(photo_id), []).append(name)
+    return tags_by_photo
+
+
+async def get_photos_by_ids(db: AsyncSession, photo_ids: List[str]) -> List[Photo]:
+    """按 id 批量加载作品（含 uploader/tags/classifications 关系），保持入参顺序。"""
+    if not photo_ids:
+        return []
+    result = await db.execute(
+        select(Photo).options(*_photo_with_relations()).where(Photo.id.in_(photo_ids))
+    )
+    by_id = {photo.id: photo for photo in result.scalars().all()}
+    return [by_id[pid] for pid in photo_ids if pid in by_id]
+
+
 def _build_facet_classification_filter(interpretation: "SearchInterpretation"):
     facet_subqueries = []
     for facet_key, node_name in interpretation.facet_filters.items():

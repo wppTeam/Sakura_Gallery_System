@@ -2,6 +2,9 @@
 Storage backends for local filesystem and S3-compatible object storage.
 """
 import logging
+import threading
+import time
+from collections import OrderedDict
 from functools import lru_cache
 import os
 import shutil
@@ -14,6 +17,7 @@ from typing import Any, Dict, Iterator, Optional, Iterable
 
 from fastapi import UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 
@@ -98,9 +102,13 @@ def ensure_upload_dirs() -> tuple[str, str]:
 
 async def save_upload_file(upload_file: UploadFile, destination: str) -> str:
     """Save uploaded file to a temporary or final destination."""
-    try:
+    def _write() -> None:
         with open(destination, "wb") as buffer:
             shutil.copyfileobj(upload_file.file, buffer)
+
+    try:
+        # 20MB 同步写盘放线程池，避免阻塞事件循环（2c4g 单 worker）。
+        await run_in_threadpool(_write)
         return destination
     finally:
         upload_file.file.close()
@@ -212,12 +220,15 @@ class LocalStorageBackend(StorageBackend):
         staged_thumbnail_path: Optional[str],
         staged_compressed_path: Optional[str] = None,
         staged_variants: Optional[Dict[int, Dict[str, Any]]] = None,
+        include_original: bool = True,
     ) -> PersistedMedia:
         extension = Path(staged_original_path).suffix.lower()
         original_relative = f"originals/{photo_uuid}{extension}"
-        original_target = Path(settings.UPLOAD_DIR) / original_relative
-        original_target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(staged_original_path, original_target)
+        original_size = os.path.getsize(staged_original_path)
+        if include_original:
+            original_target = Path(settings.UPLOAD_DIR) / original_relative
+            original_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(staged_original_path, original_target)
 
         thumb_relative = None
         if staged_thumbnail_path:
@@ -255,7 +266,7 @@ class LocalStorageBackend(StorageBackend):
             original_path=original_relative,
             thumb_path=thumb_relative,
             compressed_path=compressed_relative,
-            file_size=original_target.stat().st_size if original_target.exists() else None,
+            file_size=original_size,
             variants=variants,
         )
 
@@ -358,6 +369,11 @@ class S3StorageBackend(StorageBackend):
             config=BotoConfig(
                 signature_version="s3v4",
                 s3={"addressing_style": settings.S3_ADDRESSING_STYLE or "auto"},
+                # botocore ≥1.36 默认 flexible checksums：UploadPart 走 aws-chunked
+                #  transfer encoding，腾讯 COS 不支持（MissingContentLength）。
+                # 关掉请求侧按需校验，恢复带 Content-Length 的常规上传。
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
             ),
         )
 
@@ -400,6 +416,7 @@ class S3StorageBackend(StorageBackend):
         staged_thumbnail_path: Optional[str],
         staged_compressed_path: Optional[str] = None,
         staged_variants: Optional[Dict[int, Dict[str, Any]]] = None,
+        include_derivatives: bool = True,
     ) -> PersistedMedia:
         extension = Path(staged_original_path).suffix.lower()
         original_key = f"originals/{photo_uuid}{extension}"
@@ -413,6 +430,12 @@ class S3StorageBackend(StorageBackend):
             )
         except Exception:
             self._mc_pipe(staged_original_path, original_key)
+
+        if not include_derivatives:
+            return PersistedMedia(
+                original_path=original_key, thumb_path=None, compressed_path=None,
+                file_size=os.path.getsize(staged_original_path), variants={},
+            )
 
         thumb_key = None
         if staged_thumbnail_path and os.path.exists(staged_thumbnail_path):
@@ -612,15 +635,85 @@ def cleanup_staged_files(*paths: Optional[str]) -> None:
             pass
 
 
+class HybridStorageBackend(StorageBackend):
+    """热媒体本地 + 原图冷存对象存储（备案后省 COS 流量费的主路线）。
+
+    路由按 key 首段：originals/ → S3（307 预签名/下载临时拷贝），其余热前缀
+    （thumbnails/compressed/variants/redacted/generated/旧 uploads/）→ 本地。
+    热媒体可由 originals 经 backfill 脚本再生，故异地备份只需 PG + originals。
+    """
+
+    def __init__(self) -> None:
+        self.local = LocalStorageBackend()
+        self.s3 = S3StorageBackend()
+
+    @staticmethod
+    def _cold(path: str) -> bool:
+        clean = path.replace("\\", "/").lstrip("/")
+        if clean.startswith("uploads/"):
+            clean = clean[len("uploads/"):]
+        return clean.split("/", 1)[0] == "originals"
+
+    def _for(self, path: str) -> StorageBackend:
+        return self.s3 if self._cold(path) else self.local
+
+    def persist_photo_files(self, photo_uuid, staged_original_path, staged_thumbnail_path,
+                            staged_compressed_path=None, staged_variants=None) -> PersistedMedia:
+        size = os.path.getsize(staged_original_path)
+        hot = self.local.persist_photo_files(
+            photo_uuid, staged_original_path, staged_thumbnail_path,
+            staged_compressed_path, staged_variants, include_original=False,
+        )
+        cold = self.s3.persist_photo_files(
+            photo_uuid, staged_original_path, None, None, None, include_derivatives=False,
+        )
+        return PersistedMedia(
+            original_path=cold.original_path, thumb_path=hot.thumb_path,
+            compressed_path=hot.compressed_path, file_size=size, variants=hot.variants,
+        )
+
+    def persist_redacted(self, photo_uuid, staged_redacted_path, staged_redacted_thumb_path):
+        return self.local.persist_redacted(photo_uuid, staged_redacted_path, staged_redacted_thumb_path)
+
+    def delete_file(self, file_path: Optional[str]) -> bool:
+        if not file_path:
+            return False
+        return self._for(file_path).delete_file(file_path)
+
+    def delete_many(self, file_paths: Iterable[Optional[str]]) -> int:
+        paths = [p for p in file_paths if p]
+        cold = [p for p in paths if self._cold(p)]
+        hot = [p for p in paths if not self._cold(p)]
+        return self.s3.delete_many(cold) + self.local.delete_many(hot)
+
+    def presign_url(self, file_path, *, content_type=None, expires_in=None):
+        return self.s3.presign_url(file_path, content_type=content_type, expires_in=expires_in) if self._cold(file_path) else None
+
+    def build_media_response(self, file_path, download_name=None) -> Response:
+        return self._for(file_path).build_media_response(file_path, download_name)
+
+    @contextmanager
+    def local_copy(self, file_path: str) -> Iterator[str]:
+        with self._for(file_path).local_copy(file_path) as path:
+            yield path
+
+
 def get_storage_backend() -> StorageBackend:
     """Return the configured storage backend."""
     if settings.STORAGE_BACKEND == "s3":
         return S3StorageBackend()
+    if settings.STORAGE_BACKEND == "hybrid":
+        return HybridStorageBackend()
     return LocalStorageBackend()
 
 
+@lru_cache(maxsize=1)
 def get_storage() -> StorageBackend:
-    """Convenience accessor for callers that do not need DI."""
+    """Convenience accessor for callers that do not need DI.
+
+    进程内单例：每次新建 boto3 client 要解析配置/构造签名器（约 50–100ms），
+    媒体端点与 health 检查高频调用，复用同一实例即可（client 线程安全）。
+    """
     return get_storage_backend()
 
 
@@ -640,20 +733,51 @@ def _direct_media_backend() -> StorageBackend:
     return get_storage_backend()
 
 
+# 内联展示直链的进程内缓存：预签名只是本地 HMAC，但每次现签会让 X-Amz-Date 随秒变化，
+# URL 一变浏览器磁盘缓存就全失效（对象本身 immutable 一年）。按 (key, content_type, ttl)
+# 缓存 URL 到 TTL 的 80%，URL 在多天内稳定 → 跨跳转命中缓存。单 worker 下事件循环内访问，
+# 加锁仅为防未来线程池调用。长 TTL 只用于公开安全的展示键（调用方按 privacy 分级传入）。
+_INLINE_URL_CACHE: "OrderedDict[tuple, tuple[str, float]]" = OrderedDict()
+_INLINE_URL_CACHE_LOCK = threading.Lock()
+_INLINE_URL_CACHE_MAX = 5000
+
+
 def direct_media_url(
     file_path: Optional[str],
     *,
     content_type: Optional[str] = None,
     expires_in: Optional[int] = None,
 ) -> Optional[str]:
-    """对象存储模式返回绝对预签名直链；本地模式返回 None（调用方回退 API 路径）。"""
-    if not file_path or settings.STORAGE_BACKEND != "s3":
+    """对象存储模式返回绝对预签名直链；本地模式返回 None（调用方回退 API 路径）。
+
+    expires_in 缺省用 S3_INLINE_PRESIGN_EXPIRE_SECONDS（长 TTL，公开安全展示图）；
+    鉴权或 sensitive 非脱敏场景由调用方显式传短 TTL（S3_PRESIGN_EXPIRE_SECONDS）。
+    """
+    if not file_path or settings.STORAGE_BACKEND not in ("s3", "hybrid"):
         return None
+    ttl = int(expires_in if expires_in is not None else settings.S3_INLINE_PRESIGN_EXPIRE_SECONDS)
+    key = (file_path, content_type, ttl)
+    now = time.monotonic()
+    with _INLINE_URL_CACHE_LOCK:
+        cached = _INLINE_URL_CACHE.get(key)
+        if cached is not None:
+            url, refresh_at = cached
+            if now < refresh_at:
+                _INLINE_URL_CACHE.move_to_end(key)
+                return url
     try:
         backend = _direct_media_backend()
-        return backend.presign_url(file_path, content_type=content_type, expires_in=expires_in)
+        url = backend.presign_url(file_path, content_type=content_type, expires_in=ttl)
     except Exception as exc:  # noqa: BLE001 - 直链失败不能影响主流程
         logging.getLogger(__name__).warning(
             "direct_media_url failed for key=%s: %s", file_path, exc
         )
         return None
+    if url:
+        refresh_at = now + ttl * 0.8
+        with _INLINE_URL_CACHE_LOCK:
+            _INLINE_URL_CACHE[key] = (url, refresh_at)
+            _INLINE_URL_CACHE.move_to_end(key)
+            while len(_INLINE_URL_CACHE) > _INLINE_URL_CACHE_MAX:
+                _INLINE_URL_CACHE.popitem(last=False)
+    return url

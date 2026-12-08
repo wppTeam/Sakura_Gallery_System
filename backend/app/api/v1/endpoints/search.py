@@ -23,9 +23,11 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.core.deps import get_current_admin_user, get_db
+from app.crud import photo as photo_crud
 from app.models.search_trace import AgentSearchTrace
 from app.models.tag import PhotoTag, Tag
 from app.services import lexical_search
@@ -41,6 +43,7 @@ from app.services.visual_probe import (
     probe_source_label,
 )
 from app.services.visual_similarity import search_visual
+from app.services.embedding_client import embed_image, embedding_enabled
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -340,20 +343,7 @@ async def _tags_for_photos(
     db: AsyncSession, photo_ids: list[str]
 ) -> dict[str, list[str]]:
     """批量取自由标签（以图搜图结果卡片展示用，避免 N+1）。"""
-    if not photo_ids:
-        return {}
-    rows = (
-        await db.execute(
-            select(PhotoTag.photo_id, Tag.name)
-            .join(Tag, Tag.id == PhotoTag.tag_id)
-            .where(PhotoTag.photo_id.in_(photo_ids))
-        )
-    ).all()
-    tags_by_photo: dict[str, list[str]] = {}
-    for photo_id, name in rows:
-        if name:
-            tags_by_photo.setdefault(str(photo_id), []).append(name)
-    return tags_by_photo
+    return await photo_crud.get_tags_for_photos(db, photo_ids)
 
 
 @router.post(
@@ -368,17 +358,32 @@ async def search_by_image(
     limit: int = Query(12, ge=1, le=30, description="最多返回条数"),
     db: AsyncSession = Depends(get_db),
 ):
-    """公开端点，不需要登录；探针图只在内存里算签名，不落盘、不写库、无 AI 成本。"""
+    """公开端点，不需要登录；探针图只在内存里处理，不落盘、不写库。
+
+    优先走多模态 embedding 余弦检索（一次 embedding API 调用，约 ¥0.0008）；
+    API 不可用 / 未配置时自动降级 dhash + 光谱签名打分，零 AI 成本。
+    """
     started = time.perf_counter()
     if getattr(file, "size", None) and file.size > MAX_PROBE_BYTES:
         raise HTTPException(status_code=413, detail="图片不能超过 8MB，请压缩后再试")
     data = await file.read(MAX_PROBE_BYTES + 1)
     try:
-        probe = build_visual_probe(data)
+        # Pillow 解码是 CPU/阻塞操作，放线程池避免占住唯一 worker 的事件循环。
+        probe = await run_in_threadpool(build_visual_probe, data)
     except ProbeError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
-    hits = await search_visual(db, probe, limit=limit)
+    query_vector = None
+    if embedding_enabled():
+        from app.services.visual_probe import probe_thumbnail_base64
+
+        try:
+            b64 = await run_in_threadpool(probe_thumbnail_base64, data)
+            query_vector = await embed_image(db, image_base64=b64, ref_type="search")
+        except Exception:  # noqa: BLE001 - 探针缩放失败也要能降级签名检索
+            query_vector = None
+
+    hits = await search_visual(db, probe, limit=limit, query_vector=query_vector)
     tags_by_photo = await _tags_for_photos(db, [str(hit.photo.id) for hit in hits])
     results = [
         _visual_result_item(hit, tags_by_photo.get(str(hit.photo.id), []))

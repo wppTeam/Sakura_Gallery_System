@@ -41,6 +41,57 @@ export function setGlobalErrorHandler(handler: (message: string, type: 'error' |
   globalErrorHandler = handler
 }
 
+// ────────────────────────────────────────────────────────────
+// 匿名公开 GET 响应缓存（重访零等待）
+//   首页/探索/专题等公开接口在跳转往返时被反复重拉，每次经 Cloudflare Tunnel
+//   回环 ~2s。这里对「不带 Authorization 的 GET」按 URL+参数缓存响应 60s，命中
+//   时用 axios adapter 短路、不发网络请求，视图无需改动即可瞬时复用。语义与后端
+//   nginx 微缓存一致：带 token 的请求（响应随登录态变化）一律不缓存。
+// ────────────────────────────────────────────────────────────
+const PUBLIC_GET_TTL_MS = 60_000
+const PUBLIC_GET_CACHE_MAX = 120
+const publicGetCache = new Map<string, { data: any; expires: number }>()
+
+function publicGetCacheKey(config: any): string {
+  const params = config.params || {}
+  const query = Object.keys(params)
+    .sort()
+    .map((k) => `${k}=${params[k]}`)
+    .join('&')
+  return `${config.url}|${query}`
+}
+
+function isAnonymousGet(config: any): boolean {
+  const method = String(config.method || 'get').toLowerCase()
+  // 与请求拦截器加 Authorization 的条件一致：无 token 才是匿名公开请求。
+  // 带 token 的响应随登录态变化（如 is_favorited），绝不能进共享缓存。
+  const hasToken = !!(localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token'))
+  return method === 'get' && !hasToken && !config.__fromCache
+}
+
+function readPublicGetCache(key: string): any | undefined {
+  const hit = publicGetCache.get(key)
+  if (!hit) return undefined
+  if (Date.now() >= hit.expires) {
+    publicGetCache.delete(key)
+    return undefined
+  }
+  return hit.data
+}
+
+function writePublicGetCache(key: string, data: any) {
+  publicGetCache.set(key, { data, expires: Date.now() + PUBLIC_GET_TTL_MS })
+  if (publicGetCache.size > PUBLIC_GET_CACHE_MAX) {
+    const oldest = publicGetCache.keys().next().value
+    if (oldest !== undefined) publicGetCache.delete(oldest)
+  }
+}
+
+/** 登录/登出后清空匿名缓存，避免身份切换瞬间读到旧口径数据。 */
+export function clearPublicGetCache() {
+  publicGetCache.clear()
+}
+
 // 创建 axios 实例
 const _axiosInstance = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL,
@@ -76,6 +127,15 @@ _axiosInstance.interceptors.request.use(
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`
     }
+    // 匿名公开 GET 命中缓存：用 adapter 短路，不发网络请求（重访瞬时复用）。
+    if (isAnonymousGet(config)) {
+      const cached = readPublicGetCache(publicGetCacheKey(config))
+      if (cached !== undefined) {
+        ;(config as any).__fromCache = true
+        ;(config as any).adapter = () =>
+          Promise.resolve({ data: cached, status: 200, statusText: 'OK', headers: {}, config })
+      }
+    }
     return config
   },
   (error: AxiosError) => {
@@ -87,6 +147,10 @@ _axiosInstance.interceptors.request.use(
 // 响应拦截器
 _axiosInstance.interceptors.response.use(
   (response: AxiosResponse) => {
+    const cfg = response.config as any
+    if (response.status === 200 && isAnonymousGet(cfg)) {
+      writePublicGetCache(publicGetCacheKey(cfg), response.data)
+    }
     return response.data
   },
   async (error: AxiosError<ApiError>) => {

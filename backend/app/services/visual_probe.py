@@ -83,3 +83,21 @@ def probe_source_label(filename: str | None) -> str:
     """探针图来源说明（响应里回给前端展示，不含临时路径）。"""
     name = Path(filename or "").name
     return name[:120] if name else "上传的图片"
+
+
+def probe_thumbnail_base64(data: bytes) -> str:
+    """把探针图缩到长边 640 的 JPEG base64，供 embedding API 输入。
+
+    与库内回填同一输入口径（640 缩略图），保证查询向量与库向量可比；
+    调用方已用 build_visual_probe 校验过格式，这里只做缩放。
+    """
+    import base64
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as image:
+        image = image.convert("RGB")
+        image.thumbnail((640, 640))
+        buf = io.BytesIO()
+        image.save(buf, "JPEG", quality=80)
+    return base64.b64encode(buf.getvalue()).decode()

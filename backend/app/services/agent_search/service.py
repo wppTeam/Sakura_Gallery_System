@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -39,6 +40,9 @@ MAX_LIMIT = 100
 # 改用规则兜底说明（step 标 skipped:latency_budget），保证接口 P95 可控。
 AGENT_SEARCH_LATENCY_BUDGET_MS = 3000
 _EXPLAINER_EXPECTED_MS = 1200
+# planner 单独的延迟帽：推理模型偶发慢调用会拖到 8s，超此即取消转 fast。
+# 与 explainer 的总预算解耦（总预算可能被压测/配置调小，不应连带把 planner 掐死）。
+AGENT_SEARCH_PLANNER_TIMEOUT_MS = 3000
 
 
 def _clamp_limit(limit: int) -> int:
@@ -256,9 +260,21 @@ async def _run_agent(
     history: Optional[list[str]] = None,
 ) -> AgentSearchResult:
     started = time.perf_counter()
-    plan = await planner.plan_query(
-        db, query, explicit_filters=explicit_filters, history=history
-    )
+    # planner 是推理模型，偶发慢调用（上游抖动/重试）会拖到 8s。给它一个延迟预算帽，
+    # 超预算即取消并抛出，由 run_agent_search 统一降级到纯词法 fast，避免搜索长时间无响应。
+    try:
+        plan = await asyncio.wait_for(
+            planner.plan_query(
+                db, query, explicit_filters=explicit_filters, history=history
+            ),
+            timeout=AGENT_SEARCH_PLANNER_TIMEOUT_MS / 1000.0,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "agent_search: planner exceeded %.1fs budget, falling back to fast",
+            AGENT_SEARCH_PLANNER_TIMEOUT_MS / 1000.0,
+        )
+        raise
     intent = plan.intent
     intent.query = query
     # 显式筛选优先（覆盖 planner 的推断）

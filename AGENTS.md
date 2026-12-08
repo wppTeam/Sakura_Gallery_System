@@ -351,17 +351,24 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
 
 - `photos.privacy_level`：`normal` | `sensitive`。审核快筛/复核命中
   `has_identifiable_person`，或旧版 `category == "Portrait"`，即标为 `sensitive`。
-- **默认不展示**：公共列表/检索/专题/收藏默认排除 sensitive；前端需显式
-  `include_sensitive=true` 且达到 `portrait_visibility` 要求（默认需登录）才纳入，
-  且只给**脱敏图**。
+- **三级展示（2026-11-27 补白名单级）**：
+  ① 匿名：sensitive 详情/媒体一律 404，列表/检索/专题默认排除；
+  ② 普通登录用户：显式 `include_sensitive=true` 且达到 `portrait_visibility`
+    要求（默认需登录）才纳入，且**只给脱敏图**；
+  ③ **白名单用户**（`users.sensitive_access`，管理员在用户管理详情抽屉授予，
+    `PUT /admin/users/{id}/sensitive-access`，写审计 + 站内通知）：
+    公开列表与创作者页**默认纳入** sensitive 作品且看**原图**（不脱敏）。
+  判定单源 `privacy.should_redact_for_viewer` / `has_sensitive_access`。
+  作者本人与 admin/auditor 始终看原图。检索/以图搜图/相似/聚类仍只取非敏感作品。
 - 脱敏图：强高斯模糊（半径≈短边 6%）+ 14× 像素化，只缩不裁，落
   `uploads/redacted/{id}_redacted.jpg`（1600）与 `_redacted_thumb.jpg`（640）。
-- 访问控制：匿名访问 sensitive 详情/媒体一律 404；登录用户看脱敏图；原图、
-  原图下载仅作者本人与 admin/auditor 可用。
+- 原图、原图下载仅作者本人、admin/auditor 与白名单用户可用。
 - 实现：`backend/app/services/privacy.py`（标记/生成/判定）、
   `backend/app/services/moderation.py`（审核命中自动标记）、
   `scripts/backfill_portrait_privacy.py`（存量回填）。
 - 脱敏失败不阻断审核，但公共端在缺脱敏图时拒绝返回该作品（宁可不展示）。
+- **人像纳入上传口径（2026-11-27）**：归档批量上传不再预筛剔除人像，
+  人像作品正常入库 → 审核自动标 sensitive → 默认隐藏，白名单用户可见原图。
 
 ### 认证、邮箱验证与登录安全（2026-11 落地）
 
@@ -435,6 +442,18 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   发版后必须跑 `python3 scripts/post_deploy_check.py --purge`（清 CDN 壳 + 校验线上 shell 引用的
   静态资源与本地 `frontend/dist` 一致 + 公开 API 200），任何失败退出码非 0。
 - 模板走 S3 直传 + 预签名下载；预览由 LibreOffice headless 异步渲染
+- **上传直连入口（2026-11-28 落地）**：CF Tunnel 北京→LAX 跨洋段请求体吞吐坍缩
+  （实测 ~16KB/s，>1.5MB 上传超 nginx body timeout / CF 100s 必失败），故生产上传走
+  `https://upload.buct-sakura.cn:26143`（DNS-only A → 源站；端口在轻量云已放行区间；
+  acme.sh DNS-01 证书装到宿主机 `~/certs` 并自动 reload；nginx 独立 server 块只暴露
+  upload 端点 + CORS 白名单 map，`proxy_hide_header` 收口后端重复 CORS 头）。
+  前端 `VITE_UPLOAD_BASE_URL` 指定，网络层失败自动回退 CF 同源路径（服务端拒绝不回退）。
+  改 compose/nginx 后**记得同步服务器上的 deploy 文件**（镜像只带 nginx.conf，compose 在服务器侧）。
+- **备案过渡期 IP 入口（2026-11-28 起，临时）**：`http://152.136.121.153:26180`
+  （compose 映射 0.0.0.0:26180→nginx:80，全站 SPA+API；明文 HTTP 仅过渡，备案下来后回收端口）。
+  上传直连入口的 CORS map 已加该 origin。直连客户端不在 `set_real_ip_from` 信任网段，
+  CF-Connecting-IP 伪造头不会被采信，限流按真实 IP。CF 缓存/隐藏源站 benefits 在此入口失效，
+  靠 nginx 微缓存与限流兜底。
 
 ## 7. 检索
 
@@ -481,11 +500,34 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   信号归一化权重）；候选集只含已发布且非敏感作品，Python 内打分（`MAX_CANDIDATES=800`），
   近重复（汉明 ≤3）不推荐；`GET /api/v1/photos/{id}/similar?limit=` 返回 `similarity + reasons`
   供前端「视觉相似」区展示。存量回填：`scripts/backfill_visual_signatures.py`
-- **以图搜图**（`POST /api/v1/search/visual`，multipart `file`）：上传图只在内存算签名
-  （`backend/app/services/visual_probe.py`：dhash + 光谱色卡，不落盘、不写库、无 AI 成本），
-  复用视觉相似打分对公开作品排序，返回与文本检索同构的 `results[]`（score / match_reason /
-  thumb_url / author…），前端直接复用结果卡片；与上传图近重复（汉明 ≤3）的作品不返回；
+- **以图搜图**（`POST /api/v1/search/visual`，multipart `file`）：**优先多模态向量余弦**
+  （查询图缩 640 → 百炼 embedding → 与库内向量点积 top-k，理由「画面内容语义相似」），
+  API 不可用 / 未配置时降级 dhash + 光谱签名打分（零 AI 成本）。探针图只在内存处理
+  （`backend/app/services/visual_probe.py`），不落盘、不写库；返回与文本检索同构的
+  `results[]`，前端复用结果卡片；近重复（汉明 ≤3）不返回；
   限 8MB / 4000 万像素 / JPEG·PNG·WebP，公开端点按 IP 10 次/分钟限流（slowapi）
+- **视觉向量化（2026-11-27 落地）**：百炼 `multimodal-embedding-v1`（1024 维，图文同空间，
+  **原生 DashScope API**，多模态不支持 OpenAI 兼容模式；图片 base64 data URI 输入，≤3MB/张，
+  RPM 120，约 ¥0.0008/张）。`embedding_client.py` 统一原语（L2 归一化、用量落
+  `ai_usage_events`、失败返回 None 可降级、`EMBEDDING_DAILY_CALL_BUDGET` 熔断）。
+  向量存 `photo_embeddings`（bytea float32，`model` 列区分模型，换模型必须全量回填），
+  检索 `vector_search.py` numpy 暴力余弦（≤2 万条 <10ms，**不上 pgvector/ANN**：官方
+  pgvector 镜像是 Debian 基，从 alpine 换镜像有 musl→glibc 排序规则风险，需 REINDEX 全站）。
+  上传后 BackgroundTasks 异步补向量（`photo_embedding.py`，失败不阻塞上传）；
+  存量回填 `scripts/backfill_embeddings.py`（幂等，`--dry-run/--limit/--force`，
+  容器内 `docker exec -i -e SAKURA_BACKEND_DIR=/app ... python - < 脚本` 执行）。
+  查询侧与库内统一 640 缩略图输入口径。`/photos/{id}/similar` 同样优先向量路径。
+- **聚类策展（2026-11-27 落地）**：`scripts/cluster_photos.py` 离线 numpy KMeans
+  （kmeans++，k 自动 = clamp(n//20, 4, 24)，只聚 approved 非敏感有向量作品），结果整表替换
+  `photo_clusters`。后台 `/admin/clusters`（admin）：簇卡片（规模/典型封面/高频标签）→
+  簇内浏览 → **agent 提案**（`POST /admin/clusters/{id}/proposal`，复用 curation_assistant
+  目录行/解析，5 次/分钟，只出提案不落库）→ 确认后 `POST .../create-collection` 创建
+  `kind=editorial` 专题（**默认 draft**，可勾选直接发布）。实现 `admin_clusters.py`。
+- **后台照片库管理页（2026-11-27 落地）**：`/admin/photos`（auditor+）统一作品视图：
+  缩略图网格 + 状态/季节/搜索/标签筛选 + 多选批量通过/驳回（**走 moderation batch-decision
+  终判路径**，带通知与策展同步；不要用 `/photos/batch-approve`——那条不发通知不同步策展）
+  + 批量删除（admin，输入「删除」二次确认）+ 详情抽屉（标题/标签编辑、脱敏 EXIF、重跑 AI）。
+  缩略图走 `fetchAdminThumbUrl`（fetch+token blob，被驳回/敏感图匿名 404）。
 - **创作者主页（公开）**：`GET /api/v1/creators/{username}` 一次返回「资料 + 第一页作品 + 作者作品集」，
   `GET /api/v1/creators/{username}/works?limit&offset` 供「加载更多」；触点是作品详情页作者名
   （公开序列化新增 `uploader_username`，学号与真实姓名仍恒为 null）。计数只统计已通过且非人像敏感
@@ -553,6 +595,12 @@ backend/.venv/bin/python scripts/check_ai.py
 
 # 种子演示数据（幂等；读 NAS/本地清单，口令写 backend/.seed-demo-credentials.json，0600 且不入库）
 backend/.venv/bin/python scripts/seed_demo.py --limit 63
+
+# NAS 归档批量上传生产（scan→select→screen→upload 四阶段，状态落 .tmp/nas_upload/state.json）
+# screen 用快筛 VLM 剔除人像并生成标题；upload 走正式接口（审核/打标/向量化自动）
+# 工作站网络注意：httpx 需强制 IPv4（local_address="0.0.0.0"）；CF 大图上行会卡死，
+# 用 SSH 隧道直连源站（nginx 18080 或 backend 容器 IP:8000 绕过 25m body 限制）
+backend/.venv/bin/python scripts/upload_nas_selection.py scan
 
 # 视觉截图（CDP；截图必须 fromSurface=True，否则淡入 / Ken Burns 这类合成层会缺层）
 # headless 自带 --screenshot 也会丢图片层；动画 hero 可先 emulate prefers-reduced-motion 再截

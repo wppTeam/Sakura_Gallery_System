@@ -6,7 +6,7 @@
 
     <main id="main" class="public-main" tabindex="-1">
       <RouterView v-slot="{ Component, route }">
-        <Transition name="page" mode="out-in">
+        <Transition name="page">
           <!--
             详情页在不同作品之间切换时保持同一个组件实例（key 固定），
             这样观展模式的上一张/下一张是原地替换，灯箱不会「关→开」重挂载。
@@ -67,6 +67,7 @@ onBeforeUnmount(() => {
 .public-main {
   flex: 1 0 auto;
   padding-top: 0;
+  position: relative;
 }
 
 .public-main:focus {
@@ -110,15 +111,30 @@ onBeforeUnmount(() => {
   transform: translateY(8px) scale(0.96);
 }
 
-/* 页面切换：只做 240ms 淡入，不做大位移 */
-.page-enter-active,
+/* 页面切换：160ms 淡入淡出，进出场并行（不用 out-in，新页立即挂载发请求）。
+   离场页绝对定位脱离文档流，避免新旧两页同时撑高布局。 */
+.page-enter-active {
+  transition: opacity 160ms var(--ease-out);
+}
+
 .page-leave-active {
-  transition: opacity 240ms var(--ease-out);
+  transition: opacity 160ms var(--ease-out);
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  pointer-events: none;
 }
 
 .page-enter-from,
 .page-leave-to {
   opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter-active,
+  .page-leave-active {
+    transition: none;
+  }
 }
 
 @media (max-width: 720px) {

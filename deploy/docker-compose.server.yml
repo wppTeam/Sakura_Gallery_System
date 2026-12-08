@@ -61,6 +61,16 @@ services:
     # !override：替换主文件的 "0.0.0.0:80"，否则会和宿主机 nginx 抢 80 端口
     ports: !override
       - "${BIND_ADDR:-127.0.0.1}:${HTTP_PORT:-18080}:80"
+      # 直连上传入口（upload.buct-sakura.cn DNS-only → 本机）：
+      # CF Tunnel 跨洋段请求体吞吐坍缩（~16KB/s），大图上传必失败，
+      # 故上传走绕过 CF 的直连 HTTPS（端口在轻量云已放行区间 26101–26191）。
+      - "0.0.0.0:${UPLOAD_DIRECT_PORT:-26143}:26143"
+      # 备案过渡期公网 HTTP 入口（IP 直连，备案下来后回收）：
+      # 明文 HTTP 仅过渡用；限流/真实 IP 不受影响（直连客户端不在信任网段，
+      # CF-Connecting-IP 头不会被采信）。
+      - "0.0.0.0:${PUBLIC_HTTP_PORT:-26180}:80"
+    volumes:
+      - ${UPLOAD_CERTS_DIR:-/home/wppjkw/certs}:/etc/nginx/certs:ro
     mem_limit: ${NGINX_MEM_LIMIT:-64m}
 
   # ---------------------------------------------------------------------------

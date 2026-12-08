@@ -166,6 +166,7 @@ import {
   SparklesOutline,
   WalletOutline,
   SettingsOutline,
+  GridOutline,
 } from '@vicons/ionicons5'
 import type { MenuOption } from 'naive-ui'
 import { useAuthStore } from '../stores/auth'
@@ -332,11 +333,13 @@ function onSearchKeydown(event: KeyboardEvent) {
 
 const PAGE_TITLES: Record<string, string> = {
   Dashboard: '仪表盘',
+  PhotoLibrary: '照片库',
   PhotoReview: '照片审核',
   Reports: '举报处理',
   Appeals: '复核申诉',
   AiUsage: 'AI 成本',
   AigcManagement: 'AI 生图管理',
+  ClusterCuration: '聚类策展',
   TagManagement: '自由标签',
   TaxonomyManagement: '分类治理',
   TaggingTaskManagement: '标注任务',
@@ -434,6 +437,7 @@ async function loadAppealPendingCount() {
 
 const contentMenuOptions: MenuOption[] = [
   { label: '仪表盘', key: 'Dashboard', icon: renderMenuIcon(BarChartOutline) },
+  { label: '照片库', key: 'PhotoLibrary', icon: renderMenuIcon(ImagesOutline) },
   { label: '照片审核', key: 'PhotoReview', icon: renderMenuIcon(CheckmarkCircleOutline) },
   { label: renderReportsLabel, key: 'Reports', icon: renderMenuIcon(FlagOutline) },
   { label: renderAppealsLabel, key: 'Appeals', icon: renderMenuIcon(ChatbubbleEllipsesOutline) },
@@ -447,6 +451,7 @@ const adminMenuOptions: MenuOption[] = [
   { label: '用户管理', key: 'UserManagement', icon: renderMenuIcon(PeopleOutline) },
   { label: 'AI 成本', key: 'AiUsage', icon: renderMenuIcon(WalletOutline) },
   { label: 'AI 生图管理', key: 'AigcManagement', icon: renderMenuIcon(SparklesOutline) },
+  { label: '聚类策展', key: 'ClusterCuration', icon: renderMenuIcon(GridOutline) },
   { label: '审计日志', key: 'AuditLog', icon: renderMenuIcon(DocumentTextOutline) },
   { label: '数据库管理', key: 'DatabaseManagement', icon: renderMenuIcon(ServerOutline) },
   { label: '系统设置', key: 'SystemSettings', icon: renderMenuIcon(SettingsOutline) },

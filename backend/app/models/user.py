@@ -37,6 +37,10 @@ class User(Base):
     display_name = Column(String(64), nullable=True, comment="公开昵称，展示用")
     bio = Column(String(200), nullable=True, comment="公开简介，展示在创作者主页")
     avatar_path = Column(String(500), nullable=True, comment="头像相对 UPLOAD_DIR 路径（本地存储）")
+    sensitive_access = Column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="人像隐私白名单：可看 sensitive 作品原图（管理员授予）",
+    )
     role = Column(String(20), default="user", nullable=False)  # admin/auditor/tagger/dept_user/user
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)

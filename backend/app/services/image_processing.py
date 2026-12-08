@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import io
+import math
 import os
 from datetime import datetime
 from pathlib import Path
@@ -155,17 +156,21 @@ def _release_memory() -> None:
 
 def _json_safe(value: Any) -> Any:
     """把 EXIF 中的 bytes / IFDRational / tuple 转成 JSON 可序列化值。"""
-    if value is None or isinstance(value, (str, bool, int, float)):
+    if value is None or isinstance(value, (str, bool, int)):
         return value
+    if isinstance(value, float):
+        # 大疆等机型 EXIF 会写 NaN/Inf；PG jsonb 拒绝非有限浮点
+        return value if math.isfinite(value) else None
     if isinstance(value, bytes):
         try:
-            return value.decode("utf-8")
+            return value.decode("utf-8").replace("\x00", "")
         except UnicodeDecodeError:
             return None
     # IFDRational / Fraction 等有理数
     if hasattr(value, "numerator") and hasattr(value, "denominator"):
         try:
-            return round(float(value), 6)
+            result = round(float(value), 6)
+            return result if math.isfinite(result) else None
         except (TypeError, ValueError, ZeroDivisionError):
             return None
     if isinstance(value, (tuple, list)):

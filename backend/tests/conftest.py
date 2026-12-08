@@ -38,3 +38,21 @@ try:
     _fastapi_app.router.lifespan_context = _noop_lifespan
 except Exception:  # pragma: no cover - 导入失败时交给具体测试报错
     pass
+
+
+# ---------------------------------------------------------------------------
+# 进程内缓存隔离
+# ---------------------------------------------------------------------------
+# system_config 与预签名直链都有进程内 TTL 缓存；测试共用一个进程，残留会跨用例
+# 串号（如人像可见性配置）。每个用例前清空，等价于生产「写时失效」。
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_process_caches():
+    from app.core.deps import bust_system_config_cache
+    from app.services import storage as _storage
+
+    bust_system_config_cache()
+    _storage._INLINE_URL_CACHE.clear()
+    yield

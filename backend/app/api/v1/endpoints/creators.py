@@ -17,13 +17,14 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.endpoints.photos import _neighbor_item, serialize_photo
-from app.core.deps import get_db
+from app.core.deps import get_db, get_optional_current_user
 from app.crud import photo as photo_crud
 from app.crud.photo import _photo_with_relations
 from app.models.collection import Collection, CollectionPhoto
 from app.models.favorite import Favorite
 from app.models.photo import Photo
 from app.models.user import User
+from app.services import privacy
 from app.schemas.creator import (
     CreatorCard,
     CreatorCollectionCard,
@@ -80,8 +81,12 @@ async def _load_works(
     season: Optional[str] = None,
     period: Optional[str] = None,
     sort: str = "newest",
+    viewer: Optional[User] = None,
 ) -> Tuple[List, int]:
-    """复用公开列表的查询（eager-load 分类），只按作者过滤。"""
+    """复用公开列表的查询（eager-load 分类），只按作者过滤。
+
+    白名单用户（sensitive_access）可见人像敏感作品原图，其余访问者沿用公开口径。
+    """
     sort_by, sort_order = {
         "newest": ("created_at", "desc"),
         "oldest": ("created_at", "asc"),
@@ -93,7 +98,7 @@ async def _load_works(
         limit=limit,
         uploader_id=user.id,
         status="approved",
-        exclude_sensitive=True,
+        exclude_sensitive=not privacy.has_sensitive_access(viewer),
         season=season,
         period=period,
         sort_by=sort_by,
@@ -102,7 +107,11 @@ async def _load_works(
     items = []
     for photo in photos:
         items.append(
-            await serialize_photo(db, photo, uploader_username=user.username)
+            await serialize_photo(
+                db, photo,
+                redact=privacy.should_redact_for_viewer(photo, viewer),
+                uploader_username=user.username,
+            )
         )
     return items, int(total or 0)
 
@@ -286,15 +295,28 @@ async def _load_directory(
     covers: Dict[str, List] = {}
     if rows:
         user_ids = [row.id for row in rows]
+        # 每位作者只取最新 DIRECTORY_MAX_COVERS 张封面：用 row_number 窗口在 SQL 里限流，
+        # 避免把多产作者的全部作品（含 exif JSON 的完整 ORM 行） hydrate 进内存再 Python 截断。
+        ranked = (
+            select(
+                Photo.id.label("pid"),
+                func.row_number()
+                .over(
+                    partition_by=Photo.uploader_id,
+                    order_by=func.coalesce(Photo.published_at, Photo.created_at).desc(),
+                )
+                .label("rn"),
+            )
+            .where(Photo.uploader_id.in_(user_ids), *public_where)
+            .subquery()
+        )
         photo_rows = (
             (
                 await db.execute(
                     select(Photo)
-                    .where(Photo.uploader_id.in_(user_ids), *public_where)
-                    .order_by(
-                        Photo.uploader_id,
-                        func.coalesce(Photo.published_at, Photo.created_at).desc(),
-                    )
+                    .join(ranked, ranked.c.pid == Photo.id)
+                    .where(ranked.c.rn <= DIRECTORY_MAX_COVERS)
+                    .order_by(Photo.uploader_id, ranked.c.rn)
                 )
             )
             .scalars()
@@ -332,12 +354,14 @@ async def _load_creator(
     season: Optional[str] = None,
     period: Optional[str] = None,
     sort: str = "newest",
+    viewer: Optional[User] = None,
 ) -> CreatorResponse:
     user = await _get_creator(db, username)
     collections = await _load_collections(db, user, limit=collections_limit)
     profile = await _build_profile(db, user, collections_count=len(collections))
     items, total = await _load_works(
-        db, user, limit=works_limit, offset=works_offset, season=season, period=period, sort=sort
+        db, user, limit=works_limit, offset=works_offset, season=season, period=period,
+        sort=sort, viewer=viewer,
     )
     return CreatorResponse(
         profile=profile,
@@ -373,6 +397,7 @@ async def get_creator(
     period: Optional[str] = Query(None, description="按时段过滤作品"),
     sort: Literal["newest", "oldest", "popular"] = Query("newest"),
     db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_current_user),
 ) -> CreatorResponse:
     """创作者主页首屏：个人资料 + 第一页作品 + 作品集 rail。"""
     return await _load_creator(
@@ -384,6 +409,7 @@ async def get_creator(
         season=season,
         period=period,
         sort=sort,
+        viewer=current_user,
     )
 
 
@@ -396,10 +422,12 @@ async def list_creator_works(
     period: Optional[str] = Query(None),
     sort: Literal["newest", "oldest", "popular"] = Query("newest"),
     db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_current_user),
 ) -> CreatorWorkList:
     """创作者作品分页（「加载更多」用）。"""
     user = await _get_creator(db, username)
     items, total = await _load_works(
-        db, user, limit=limit, offset=offset, season=season, period=period, sort=sort
+        db, user, limit=limit, offset=offset, season=season, period=period, sort=sort,
+        viewer=current_user,
     )
     return CreatorWorkList(items=items, total=total, limit=limit, offset=offset)

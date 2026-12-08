@@ -23,6 +23,8 @@ from app.models.report import Report
 from app.models.appeal import PhotoAppeal
 from app.models.aigc_generation import AIGCGeneration
 from app.models.aigc_quota import AigcQuotaGrant
+from app.models.photo_embedding import PhotoEmbedding
+from app.models.photo_cluster import PhotoCluster
 
 __all__ = [
     "User",
@@ -58,5 +60,7 @@ __all__ = [
     "AIGCGeneration",
     "AigcQuotaGrant",
     "PhotoAppeal",
+    "PhotoEmbedding",
+    "PhotoCluster",
 ]
 

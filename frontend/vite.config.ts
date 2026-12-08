@@ -30,7 +30,8 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes('node_modules')) return
           // echarts 只在后台 Dashboard 用，单独成 chunk，公共端首屏不下载。
-          if (id.includes('echarts') || id.includes('vue-echarts')) return 'vendor-echarts'
+          // zrender 是 echarts 的渲染引擎，须一并归入，否则落进首屏 vendor 白付 ~70KB gzip。
+          if (id.includes('echarts') || id.includes('vue-echarts') || id.includes('zrender')) return 'vendor-echarts'
           if (id.includes('@vicons')) return 'vendor-icons'
           if (id.includes('/vue/') || id.includes('vue-router') || id.includes('/pinia/')) {
             return 'vendor-vue'

@@ -271,11 +271,12 @@ def _variant_meta(photo: Photo) -> Dict[str, Any]:
     return variant_meta(photo)
 
 
-def _public_variants(photo: Photo) -> Optional[Dict[str, Dict[str, Any]]]:
+def _public_variants(photo: Photo, *, expires_in: Optional[int] = None) -> Optional[Dict[str, Dict[str, Any]]]:
     """响应式图各档 URL（同源相对路径，前端 <picture>/srcset 直接可用）。
 
     只出真实存在的档位（上传时记录在 exif_data["_variants"]），老照片没有该
     元信息则返回 None，前端退回 thumbnail/compressed 单图，行为不变。
+    expires_in 由调用方按 privacy 分级传入（公开安全→长 TTL 稳定直链）。
     """
     meta = _variant_meta(photo)
     if not meta:
@@ -287,10 +288,10 @@ def _public_variants(photo: Photo) -> Optional[Dict[str, Dict[str, Any]]]:
         # 对象存储模式下直接内联预签名直链：浏览器可绕过「API 307 → 对象存储」
         # 的一次隧道往返（公网单张图 1–3 秒的感知延迟主要来自这一次往返）。
         webp_url = direct_media_url(
-            f"variants/{photo.id}_{size}.webp", content_type="image/webp"
+            f"variants/{photo.id}_{size}.webp", content_type="image/webp", expires_in=expires_in
         ) or f"{url_base}?format=webp"
         jpeg_url = direct_media_url(
-            f"variants/{photo.id}_{size}.jpg", content_type="image/jpeg"
+            f"variants/{photo.id}_{size}.jpg", content_type="image/jpeg", expires_in=expires_in
         ) or f"{url_base}?format=jpeg"
         out[str(size)] = {
             "webp": webp_url,
@@ -310,6 +311,11 @@ def _photo_common_dict(photo: Photo, *, redact: bool = False) -> dict:
     use_redacted = bool(redact) and privacy.is_sensitive(photo)
     redacted_path = photo.redacted_path or photo.compressed_path
     redacted_thumb = photo.redacted_thumb_path or redacted_path
+    # 公开安全的展示图（normal 作品，或 sensitive 的脱敏图）用长 TTL 稳定直链，让浏览器
+    # 跨跳转命中磁盘缓存；sensitive 非脱敏（作者/审核员视角 redact=False）保持短 TTL，
+    # 绝不给非脱敏敏感图发长寿命直链。
+    public_safe = (not privacy.is_sensitive(photo)) or use_redacted
+    inline_ttl = None if public_safe else settings.S3_PRESIGN_EXPIRE_SECONDS
     return {
         "id": photo.id,
         "filename": photo.filename,
@@ -338,7 +344,7 @@ def _photo_common_dict(photo: Photo, *, redact: bool = False) -> dict:
         "lqip_color": _internal_exif(photo, "_lqip_color"),
         "blurhash": _internal_exif(photo, "_blurhash"),
         # 响应式图变体（上传时同步生成 5 档；老图为 None；脱敏展示时不出变体）
-        "variants": None if use_redacted else _public_variants(photo),
+        "variants": None if use_redacted else _public_variants(photo, expires_in=inline_ttl),
         # AIGC 法定标识：显式角标所需字段（隐式 XMP 标识在 /download 写入）
         "is_aigc": bool(photo.is_aigc),
         "kind": "aigc" if photo.is_aigc else "photo",
@@ -353,10 +359,12 @@ def _photo_common_dict(photo: Photo, *, redact: bool = False) -> dict:
         "thumb_url": direct_media_url(
             redacted_thumb if use_redacted else photo.thumb_path,
             content_type="image/jpeg",
+            expires_in=inline_ttl,
         ),
         "compressed_url": direct_media_url(
             redacted_path if use_redacted else photo.compressed_path,
             content_type="image/jpeg",
+            expires_in=inline_ttl,
         ),
         # 刻意不给原图直链：原图只保留在鉴权媒体端点（下载/查看原图时按需请求），
         # 既避免公开 JSON 里出现可离线保存的高清原图直链，也省掉每张约 350B 的签名串。
@@ -384,10 +392,14 @@ async def serialize_photo(
     *,
     redact: bool = False,
     uploader_username: str | None = None,
+    free_tags: list[str] | None = None,
 ) -> PhotoResponse:
-    """公开安全序列化：白名单字段 + EXIF 子集；不返回学号/真实姓名/GPS。"""
-    tags = await photo_crud.get_photo_tags(db, photo.id)
-    free_tags = _photo_free_tags(tags)
+    """公开安全序列化：白名单字段 + EXIF 子集；不返回学号/真实姓名/GPS。
+
+    free_tags 由列表调用方批量预取传入（避免 N+1）；缺省时单查（详情等单图场景）。
+    """
+    if free_tags is None:
+        free_tags = _photo_free_tags(await photo_crud.get_photo_tags(db, photo.id))
     photo_dict = _photo_common_dict(photo, redact=redact)
     photo_dict["exif_data"] = _sanitize_public_exif(photo.exif_data)
     photo_dict["tags"] = free_tags
@@ -412,6 +424,7 @@ async def serialize_photos(
 ) -> List[PhotoResponse]:
     """公开列表序列化：sensitive 作品对非作者/非审核员自动脱敏。"""
     username_map = await _uploader_usernames(db, (photo.uploader_id for photo in photos))
+    tags_map = await photo_crud.get_tags_for_photos(db, [photo.id for photo in photos])
     out: List[PhotoResponse] = []
     for photo in photos:
         redact = privacy.should_redact_for_viewer(photo, current_user)
@@ -421,6 +434,7 @@ async def serialize_photos(
                 photo,
                 redact=redact,
                 uploader_username=username_map.get(photo.uploader_id),
+                free_tags=tags_map.get(str(photo.id), []),
             )
         )
     return out
@@ -513,8 +527,9 @@ async def list_public_photos(
 
     # 人像隐私：sensitive 作品默认不展示，只有显式 include_sensitive=true 且
     # 当前访问者达到 portrait_visibility 要求时才纳入（并且仍然只给脱敏图）。
-    show_sensitive = False
-    if include_sensitive:
+    # 白名单用户（sensitive_access，管理员授予）默认纳入且看原图。
+    show_sensitive = privacy.has_sensitive_access(current_user)
+    if include_sensitive and not show_sensitive:
         if portrait_visibility == PortraitVisibility.PUBLIC:
             show_sensitive = True
         elif portrait_visibility == PortraitVisibility.LOGIN_REQUIRED:
@@ -756,24 +771,28 @@ async def _aigc_download_response(db: AsyncSession, photo: Photo) -> Response:
         "X-AIGC-Label": "AIGC",
         "X-AIGC-Work-Id": str(photo.id),
     }
-    labeled: Optional[bytes] = None
-    actual_mime = photo.mime_type
-    with get_storage().local_copy(photo.original_path) as local_path:
-        data = Path(local_path).read_bytes()
-        actual_mime = detect_image_mime(data) or photo.mime_type
-        labeled = embed_aigc_label(data, actual_mime, packet)
-        if labeled is None:
-            labeled = data
-            headers["X-AIGC-Implicit-Label"] = "unsupported-format"
-        else:
-            headers["X-AIGC-Implicit-Label"] = "xmp"
-            if not photo.label_written:
-                photo.label_written = True
-                try:
-                    await db.commit()
-                except Exception:  # 记账失败不影响下载本身
-                    await db.rollback()
-                    logger.warning("AIGC label_written 落库失败 photo=%s", photo.id)
+    def _read_and_label() -> tuple[bytes, str, bool]:
+        # S3 下载 + 读字节 + XMP 嵌入都是阻塞/CPU 操作，整体放线程池，不占事件循环。
+        with get_storage().local_copy(photo.original_path) as local_path:
+            data = Path(local_path).read_bytes()
+            mime = detect_image_mime(data) or photo.mime_type
+            embedded = embed_aigc_label(data, mime, packet)
+            if embedded is None:
+                return data, mime, False
+            return embedded, mime, True
+
+    labeled, actual_mime, label_written = await run_in_threadpool(_read_and_label)
+    if label_written:
+        headers["X-AIGC-Implicit-Label"] = "xmp"
+        if not photo.label_written:
+            photo.label_written = True
+            try:
+                await db.commit()
+            except Exception:  # 记账失败不影响下载本身
+                await db.rollback()
+                logger.warning("AIGC label_written 落库失败 photo=%s", photo.id)
+    else:
+        headers["X-AIGC-Implicit-Label"] = "unsupported-format"
     # 扩展名与 media_type 都按真实字节判断（上传时声明的 mime 可能是错的，
     # 例如浏览器把 PNG 报成 image/jpeg）
     suffix = _MIME_SUFFIX.get(actual_mime or "") or Path(filename).suffix or ".jpg"
@@ -1004,6 +1023,13 @@ async def upload_photo(
                 await enqueue_moderation(db, background_tasks, photo.id)
             except Exception:  # noqa: BLE001 - 审核属增强链路，不能回滚上传
                 logger.warning("moderation enqueue failed: photo=%s", photo.id, exc_info=True)
+
+        # 视觉向量：异步补 embedding（以图搜图 / 聚类用），失败不影响上传
+        from app.services.embedding_client import embedding_enabled
+        from app.services.photo_embedding import embed_photo_by_id
+
+        if embedding_enabled():
+            background_tasks.add_task(embed_photo_by_id, photo.id)
 
         return PhotoUploadResponse(
             id=photo.id,
@@ -1418,7 +1444,7 @@ async def delete_photo(
     if photo.uploader_id != current_user.id and current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Not authorized to delete this photo")
     storage = get_storage()
-    removed_files = delete_photo_assets(storage, photo)
+    removed_files = await run_in_threadpool(delete_photo_assets, storage, photo)
     # Log BEFORE delete — photo_crud.delete_photo internally calls db.commit()
     # which also commits the flushed audit log
     await log_audit(db, user_id=current_user.id, action="photo.delete",
@@ -1534,7 +1560,7 @@ async def batch_delete_photos(
         photo = await photo_crud.get_photo(db, photo_id)
         if photo:
             # 与单张删除一致：原图/缩略图/压缩图/脱敏图/响应式变体全部清理
-            delete_photo_assets(storage, photo)
+            await run_in_threadpool(delete_photo_assets, storage, photo)
             await photo_crud.delete_photo(db, photo)
             deleted_count += 1
     await log_audit(db, user_id=current_user.id, action="photo.batch_delete",

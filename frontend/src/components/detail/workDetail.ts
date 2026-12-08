@@ -9,7 +9,7 @@ import request from '../../api/index'
 import type { Photo } from '../../types/photo'
 import { taxonomyValueName } from '../../types/photo'
 import { displayPhotoAuthor, displayPhotoTitle } from '../../utils/photoDisplay'
-import { getPhotoDownloadUrl, getPhotoUrl, formatDate, formatFileSize } from '../../utils/format'
+import { getPhotoDownloadUrl, getPhotoUrl, getImageUrl, formatDate, formatFileSize } from '../../utils/format'
 import { getPublicPhotoById, getPhotoById, getPublicPhotos } from '../../api/photo'
 import { fetchSimilarPhotos, type PublicPhoto } from '../../api/public'
 import type { SearchWork } from '../../api/search'
@@ -554,7 +554,10 @@ export async function fetchRelatedWorks(detail: WorkDetail, limit = 8): Promise<
             id: item.id,
             title: displayPhotoTitle(item) || '未命名作品',
             author: displayPhotoAuthor(item) || '',
-            thumbUrl: getPhotoUrl(item.id, 'thumbnail'),
+            // 优先用响应内联的预签名直链（浏览器直连 COS、可缓存）；缺失时回退 API 缩略图。
+            thumbUrl:
+              getImageUrl((item as RawPhoto).thumb_url as string | null) ||
+              getPhotoUrl(item.id, 'thumbnail'),
             aspectRatio: width > 0 && height > 0 ? `${width} / ${height}` : '4 / 3',
             meta: [seasonLabel(item as RawPhoto), categoryLabel(item as RawPhoto)].filter(Boolean).join(' · '),
             reasons: [],

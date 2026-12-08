@@ -43,9 +43,16 @@ def is_owner_or_reviewer(photo: Photo, user: Optional[User]) -> bool:
     return photo.uploader_id == user.id
 
 
+def has_sensitive_access(user: Optional[User]) -> bool:
+    """人像隐私白名单：管理员授予的用户可看 sensitive 作品原图。"""
+    return bool(user is not None and getattr(user, "sensitive_access", False))
+
+
 def should_redact_for_viewer(photo: Photo, user: Optional[User]) -> bool:
-    """公开/登录用户看 sensitive 作品时只给脱敏图；作者与审核员看原图。"""
-    return is_sensitive(photo) and not is_owner_or_reviewer(photo, user)
+    """公开/登录用户看 sensitive 作品时只给脱敏图；作者、审核员与白名单用户看原图。"""
+    return is_sensitive(photo) and not (
+        is_owner_or_reviewer(photo, user) or has_sensitive_access(user)
+    )
 
 
 def _privacy_meta(photo: Photo) -> dict[str, Any]:

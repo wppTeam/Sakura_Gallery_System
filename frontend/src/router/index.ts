@@ -174,6 +174,12 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, requiresAuditor: true },
       },
       {
+        path: 'photos',
+        name: 'PhotoLibrary',
+        component: () => import('../views/admin/PhotoLibrary.vue'),
+        meta: { requiresAuth: true, requiresAuditor: true },
+      },
+      {
         path: 'review',
         name: 'PhotoReview',
         component: () => import('../views/admin/PhotoReview.vue'),
@@ -201,6 +207,12 @@ const routes: RouteRecordRaw[] = [
         path: 'aigc',
         name: 'AigcManagement',
         component: () => import('../views/admin/AigcManagement.vue'),
+        meta: { requiresAuth: true, requiresAdmin: true },
+      },
+      {
+        path: 'clusters',
+        name: 'ClusterCuration',
+        component: () => import('../views/admin/ClusterCuration.vue'),
         meta: { requiresAuth: true, requiresAdmin: true },
       },
       {
@@ -308,12 +320,16 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   const authStore = useAuthStore()
-  // 硬刷新/直接打开受保护路由时，本地 token 已存在但用户信息仍在异步回填。
-  // 必须先等会话恢复完成，否则 isAdmin/isAuditor 会误判为 false 而把人踢走。
-  await authStore.whenReady()
-
   // 只有显式声明 requiresAuth: false 的页面才允许匿名访问，其余默认需要登录
   const isPublic = to.meta.requiresAuth === false
+  // 公开页不阻塞会话恢复：登录态由顶栏响应式回填，跳转无需白等 /auth/me（最多 3 个串行 RTT）。
+  // 受保护/角色路由仍须等恢复完成再判权限，否则 isAdmin/isAuditor 会误判为 false 把人踢走。
+  if (isPublic) {
+    void authStore.whenReady()
+  } else {
+    await authStore.whenReady()
+  }
+
   const requiresAdmin = to.meta.requiresAdmin === true
   const requiresAuditor = to.meta.requiresAuditor === true
   const requiresTagger = to.meta.requiresTagger === true

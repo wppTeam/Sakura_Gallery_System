@@ -61,6 +61,10 @@
           <span>本站不收集非必要个人信息</span>
         </span>
       </div>
+
+      <div class="foot-beian">
+        <a href="http://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2026044958号</a>
+      </div>
     </div>
   </footer>
 </template>
@@ -208,6 +212,23 @@ function backToTop() {
 }
 
 .foot-last-link:hover {
+  color: var(--sakura-deep);
+  text-decoration: underline;
+}
+
+.foot-beian {
+  padding-top: 14px;
+  text-align: center;
+  color: var(--faint);
+  font-size: var(--fs-xs);
+}
+
+.foot-beian a {
+  color: var(--faint);
+  text-underline-offset: 3px;
+}
+
+.foot-beian a:hover {
   color: var(--sakura-deep);
   text-decoration: underline;
 }

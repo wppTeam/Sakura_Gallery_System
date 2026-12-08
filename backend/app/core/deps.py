@@ -4,6 +4,7 @@ Dependency injection functions
 提供 FastAPI 依赖注入函数，用于数据库会话、用户认证和权限校验。
 """
 from typing import AsyncGenerator, Optional
+import time
 from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
@@ -194,21 +195,40 @@ async def get_system_config(
     db: AsyncSession = Depends(get_db)
 ) -> dict:
     """
-    获取系统配置
-    
-    从数据库加载所有系统配置项，返回字典形式。
-    如果配置不存在，返回默认值。
+    获取系统配置（进程内 TTL 缓存 30s）
+
+    每个公开 photos 请求都经 get_portrait_visibility 依赖此函数，原先每次全表读
+    system_configs。配置极少变化，缓存 30s 省掉每请求一次 DB 往返；管理端写入时
+    主动 bust（见 runtime_settings），人像可见性收紧最多延迟 30s 生效。
     """
+    global _system_config_cache, _system_config_cache_at
+    now = time.monotonic()
+    if _system_config_cache is not None and now - _system_config_cache_at < _SYSTEM_CONFIG_TTL:
+        return dict(_system_config_cache)
+
     result = await db.execute(select(SystemConfig))
     configs = result.scalars().all()
-    
+
     config_dict = {config.key: config.value for config in configs}
-    
+
     # 设置默认值
     if ConfigKeys.PORTRAIT_VISIBILITY not in config_dict:
         config_dict[ConfigKeys.PORTRAIT_VISIBILITY] = PortraitVisibility.LOGIN_REQUIRED
-    
-    return config_dict
+
+    _system_config_cache = config_dict
+    _system_config_cache_at = now
+    return dict(config_dict)
+
+
+_SYSTEM_CONFIG_TTL = 30.0
+_system_config_cache: dict | None = None
+_system_config_cache_at = 0.0
+
+
+def bust_system_config_cache() -> None:
+    """管理端写入 SystemConfig 后调用，使下一次读取立即回源。"""
+    global _system_config_cache
+    _system_config_cache = None
 
 
 async def get_portrait_visibility(

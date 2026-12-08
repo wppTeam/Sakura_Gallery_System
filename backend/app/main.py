@@ -288,9 +288,9 @@ async def readiness_check():
 
     try:
         storage = get_storage()
-        if settings.STORAGE_BACKEND == "s3":
-            await asyncio.to_thread(storage.client.head_bucket, Bucket=settings.S3_BUCKET)
-        else:
+        if settings.STORAGE_BACKEND in ("s3", "hybrid"):
+            await asyncio.to_thread(storage.s3.client.head_bucket if settings.STORAGE_BACKEND == "hybrid" else storage.client.head_bucket, Bucket=settings.S3_BUCKET)
+        if settings.STORAGE_BACKEND in ("local", "hybrid"):
             upload_dir = settings.UPLOAD_DIR
             ok = os.path.isdir(upload_dir) and os.access(upload_dir, os.W_OK)
             if not ok:

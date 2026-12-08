@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -227,6 +228,49 @@ async def update_user(
         await db.commit()
 
     return UserSchema.model_validate(updated_user)
+
+
+class SensitiveAccessUpdate(BaseModel):
+    granted: bool
+
+
+@router.put("/{user_id}/sensitive-access", response_model=UserSchema)
+async def set_sensitive_access(
+    user_id: str,
+    payload: SensitiveAccessUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_user),
+):
+    """授予 / 撤销人像隐私白名单：白名单用户可看 sensitive 作品原图。"""
+    granted = bool(payload.granted)
+    user = await user_crud.get_user_by_id(db, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    user.sensitive_access = granted
+    await log_audit(
+        db,
+        user_id=current_user.id,
+        action="user.sensitive_access",
+        resource_type="user",
+        resource_id=user.id,
+        detail=f"{'授予' if granted else '撤销'}人像隐私白名单: {user.username}",
+        request=request,
+    )
+    await notify_user(
+        db,
+        user_id=user.id,
+        type="system",
+        title="人像作品查看权限已更新" if granted else "人像作品查看权限已收回",
+        content=(
+            "管理员已授予你人像隐私白名单：现在可以看到站内人像作品的原图。请尊重被摄者隐私，勿外传。"
+            if granted else
+            "管理员已收回你的人像隐私白名单，人像作品将恢复默认展示口径。"
+        ),
+    )
+    await db.commit()
+    await db.refresh(user)
+    return UserSchema.model_validate(user)
 
 
 @router.post("/{user_id}/verify-email", response_model=UserSchema)

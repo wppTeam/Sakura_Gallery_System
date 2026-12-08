@@ -20,7 +20,9 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.celery_app import celery_app
 from app.core.config import get_settings
@@ -88,34 +90,41 @@ async def run_moderation(
 
         attempts = max(1, int(settings.MODERATION_RETRY or 0) + 1)
         result: ModerationReview | None = None
-        for attempt in range(1, attempts + 1):
-            result = await moderate_photo(db, photo, review)
-            if result.status == "completed":
-                break
-            # 预算耗尽 / 渠道未配置：重试无意义，直接进人工队列
-            error = result.error or ""
-            if error.startswith(("AIBudgetExceeded", "AIConfigError")):
-                logger.warning(
-                    "moderation degraded to manual (photo=%s): %s", photo_id, error[:200]
-                )
-                break
-            if attempt < attempts:
-                logger.warning(
-                    "moderation retry photo=%s attempt=%d/%d error=%s",
-                    photo_id,
-                    attempt,
-                    attempts,
-                    error[:200],
-                )
+        try:
+            for attempt in range(1, attempts + 1):
+                result = await moderate_photo(db, photo, review)
+                if result.status == "completed":
+                    break
+                # 预算耗尽 / 渠道未配置：重试无意义，直接进人工队列
+                error = result.error or ""
+                if error.startswith(("AIBudgetExceeded", "AIConfigError")):
+                    logger.warning(
+                        "moderation degraded to manual (photo=%s): %s", photo_id, error[:200]
+                    )
+                    break
+                if attempt < attempts:
+                    logger.warning(
+                        "moderation retry photo=%s attempt=%d/%d error=%s",
+                        photo_id,
+                        attempt,
+                        attempts,
+                        error[:200],
+                    )
 
-        if result is not None and result.status == "failed":
-            # 降级兜底：至少进人工，绝不停留在 L0；照片保持 pending 等人工终判
-            if not result.tier or result.tier == "L0":
-                result.tier = "L1"
-            if not result.suggested_tier:
-                result.suggested_tier = result.tier
+            if result is not None and result.status == "failed":
+                # 降级兜底：至少进人工，绝不停留在 L0；照片保持 pending 等人工终判
+                if not result.tier or result.tier == "L0":
+                    result.tier = "L1"
+                if not result.suggested_tier:
+                    result.suggested_tier = result.tier
 
-        await db.commit()
+            await db.commit()
+        except (StaleDataError, PendingRollbackError):
+            # 审核期间照片被删除（review 级联消失）：UPDATE 匹配 0 行。
+            # 安静放弃本次审核，不能把脏会话抛给上传请求 / worker 循环。
+            await db.rollback()
+            logger.warning("moderation aborted: photo/review removed mid-run photo=%s", photo_id)
+            return None
         if result is not None:
             await db.refresh(result)
         return result

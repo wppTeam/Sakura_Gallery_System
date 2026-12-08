@@ -59,6 +59,9 @@ MIN_SCORE = 0.34
 # 汉明距离小于等于该值视为近重复（同一张图的不同上传/压缩），不推荐给自己。
 NEAR_DUPLICATE_HAMMING = 3
 
+# 向量路径（百炼多模态 embedding 余弦）的最低分；低于此视为不相似。
+MIN_VECTOR_SCORE = 0.45
+
 
 @dataclass(frozen=True)
 class SimilarityHit:
@@ -330,13 +333,72 @@ async def _load_candidates_and_tags(
     return candidate_rows, tags_by_photo
 
 
+async def _vector_hits(
+    db: AsyncSession,
+    query_vector: Sequence[float],
+    candidate_rows: list[Photo],
+    tags_by_photo: Mapping[str, Sequence[str]],
+    target: VisualTarget,
+    target_tags: Sequence[str],
+    *,
+    limit: int,
+) -> Optional[list[SimilarityHit]]:
+    """向量余弦路径；候选都没有向量时返回 None，由调用方降级签名打分。"""
+    from app.services.vector_search import cosine_top_k, load_matrix
+
+    ids = [str(photo.id) for photo in candidate_rows]
+    vector_ids, matrix = await load_matrix(db, ids)
+    if matrix is None:
+        return None
+    by_id = {str(photo.id): photo for photo in candidate_rows}
+    top = cosine_top_k(
+        query_vector, vector_ids, matrix,
+        limit=limit * 3, min_score=MIN_VECTOR_SCORE, exclude_id=str(target.id),
+    )
+    target_dhash = photo_dhash(target)
+    hits: list[SimilarityHit] = []
+    seen_dhash: set[str] = set()
+    for photo_id, score in top:
+        candidate = by_id.get(photo_id)
+        if candidate is None:
+            continue
+        candidate_dhash = photo_dhash(candidate)
+        if target_dhash and candidate_dhash:
+            if hamming_distance_hex(target_dhash, candidate_dhash) <= NEAR_DUPLICATE_HAMMING:
+                continue
+            if candidate_dhash in seen_dhash:
+                continue
+        if candidate_dhash:
+            seen_dhash.add(candidate_dhash)
+        candidate_tags = tags_by_photo.get(photo_id, ())
+        reasons: list[str] = [
+            "画面内容高度相似" if score >= 0.65 else "画面内容语义相似"
+        ]
+        if _palette_similarity(target, candidate) == 1.0:
+            palette = PALETTE_BY_KEY.get(photo_palette(target) or "")
+            if palette is not None:
+                reasons.append(f"同为{palette.name}色调")
+        shared = _shared_tag_names(target_tags, candidate_tags)
+        if shared:
+            reasons.append("共同标签：" + "、".join(shared[:2]))
+        if _season_match(target, candidate) == 1.0:
+            reasons.append("同一季节")
+        hits.append(SimilarityHit(photo=candidate, score=round(score, 4), reasons=tuple(reasons[:3])))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
 async def find_similar_photos(
     db: AsyncSession,
     target: Photo,
     *,
     limit: int = 8,
 ) -> list[SimilarityHit]:
-    """查询候选集并排序；目标作品本身需已公开（调用方负责 404 判断）。"""
+    """查询候选集并排序；目标作品本身需已公开（调用方负责 404 判断）。
+
+    优先走向量余弦（目标作品已回填 embedding 时），否则降级签名打分。
+    """
     candidate_rows, tags_by_photo = await _load_candidates_and_tags(
         db, exclude_id=str(target.id)
     )
@@ -352,6 +414,16 @@ async def find_similar_photos(
     ).scalars().all()
     target_tags = [name for name in target_tag_rows if name]
 
+    from app.services.vector_search import get_photo_embedding
+
+    query_vector = await get_photo_embedding(db, str(target.id))
+    if query_vector is not None:
+        hits = await _vector_hits(
+            db, query_vector, candidate_rows, tags_by_photo, target, target_tags, limit=limit
+        )
+        if hits is not None:
+            return hits
+
     return rank_similar(
         target,
         candidate_rows,
@@ -366,16 +438,24 @@ async def search_visual(
     probe: VisualProbe,
     *,
     limit: int = 12,
+    query_vector: Optional[Sequence[float]] = None,
 ) -> list[SimilarityHit]:
-    """以图搜图：用上传图的签名对站内公开作品打分并排序。
+    """以图搜图：优先向量余弦（query_vector 由端点调 embedding API 得到），
+    不可用时降级上传图签名打分。
 
-    探针没有标签与季节信息，打分时这些信号为 None，权重按可用信号归一化；
+    探针没有标签与季节信息，签名打分时这些信号为 None，权重按可用信号归一化；
     与 probe dhash 汉明 ≤ NEAR_DUPLICATE_HAMMING 的作品会被当作近重复排除
     （上传的往往就是站内已发布的那张图，不应该再推荐给它自己）。
     """
     candidate_rows, tags_by_photo = await _load_candidates_and_tags(db)
     if not candidate_rows:
         return []
+    if query_vector is not None:
+        hits = await _vector_hits(
+            db, query_vector, candidate_rows, tags_by_photo, probe, [], limit=limit
+        )
+        if hits is not None:
+            return hits
     return rank_similar(
         probe,
         candidate_rows,

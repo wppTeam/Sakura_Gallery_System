@@ -301,6 +301,18 @@
               <n-button size="small" secondary @click="goAigc(detail.user.id)">生图额度</n-button>
             </div>
 
+            <div class="detail-sensitive">
+              <div class="detail-sensitive-text">
+                <strong>人像隐私白名单</strong>
+                <span>开启后该用户可看站内人像作品原图；匿名仍不可见，普通登录用户只看脱敏图</span>
+              </div>
+              <n-switch
+                :value="!!detail.user.sensitive_access"
+                :loading="sensitiveSaving"
+                @update:value="toggleSensitive"
+              />
+            </div>
+
             <h3 class="detail-sub">最近作品</h3>
             <n-empty v-if="!detail.recent_photos.length" description="没有作品" size="small" />
             <ul v-else class="detail-photos">
@@ -860,6 +872,22 @@ const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detail = ref<AdminUserDetail | null>(null)
 const detailThumbs = ref<Record<string, string>>({})
+const sensitiveSaving = ref(false)
+
+async function toggleSensitive(granted: boolean) {
+  const user = detail.value?.user
+  if (!user || sensitiveSaving.value) return
+  sensitiveSaving.value = true
+  try {
+    const updated = await usersApi.setUserSensitiveAccess(user.id, granted)
+    user.sensitive_access = updated.sensitive_access
+    message.success(granted ? '已授予人像隐私白名单' : '已撤销人像隐私白名单')
+  } catch (err) {
+    message.error('白名单更新失败，请稍后重试')
+  } finally {
+    sensitiveSaving.value = false
+  }
+}
 
 const detailTitle = computed(() => {
   const user = detail.value?.user
@@ -1157,6 +1185,33 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+.detail-sensitive {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin: 10px 0 4px;
+  background: #fff6f9;
+  border-radius: 10px;
+}
+
+.detail-sensitive-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.detail-sensitive-text strong {
+  font-size: 13px;
+  color: #4a2b35;
+}
+
+.detail-sensitive-text span {
+  font-size: 11px;
+  color: #63474f;
 }
 
 .detail-sub {

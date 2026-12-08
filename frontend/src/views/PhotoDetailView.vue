@@ -433,6 +433,11 @@ async function load(preserveViewer = false) {
   const reopenLightbox = readReopenFlag() === id
   clearReopenFlag()
   try {
+    // 只需 id 的增强请求（收藏/邻居/申诉）与详情并行，省一个串行 RTT；
+    // 相关推荐需要详情里的季节/分类，仍等详情到达后再发。
+    void loadFavorite()
+    void loadNeighbors(id)
+    void loadAppeal(id)
     const data = await fetchWorkDetail(id)
     if (workId.value !== id) return
     detail.value = data
@@ -441,9 +446,6 @@ async function load(preserveViewer = false) {
       // 浏览量统计失败不影响阅读
     })
     void loadRelated(data)
-    void loadFavorite()
-    void loadNeighbors(id)
-    void loadAppeal(id)
     // 灯箱内 ←/→ 翻作品：路由重挂载后自动重开灯箱，保持连续观展
     if (reopenLightbox) lightboxOpen.value = true
   } catch (err) {

@@ -7,6 +7,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { LoginResponse, User, UserRole } from '../types/user'
 import * as authApi from '../api/auth'
+import { clearPublicGetCache } from '../api/index'
 
 export const useAuthStore = defineStore('auth', () => {
   // 状态
@@ -113,6 +114,7 @@ export const useAuthStore = defineStore('auth', () => {
     other.removeItem('refresh_token')
     storage.setItem('auth_token', response.access_token)
     storage.setItem('refresh_token', response.refresh_token)
+    clearPublicGetCache()
   }
 
   // 用户登录（支持学号 / 邮箱 / 用户名）
@@ -140,6 +142,7 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem('refresh_token')
     sessionStorage.removeItem('auth_token')
     sessionStorage.removeItem('refresh_token')
+    clearPublicGetCache()
   }
 
   // 获取当前用户信息

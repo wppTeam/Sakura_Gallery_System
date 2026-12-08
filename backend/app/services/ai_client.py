@@ -169,6 +169,7 @@ async def _resolve_target(
 _BUDGET_ATTRS: tuple[tuple[str, str], ...] = (
     ("moderation.", "MODERATION_DAILY_CALL_BUDGET"),
     ("agent_search.", "AGENT_SEARCH_DAILY_CALL_BUDGET"),
+    ("embedding.", "EMBEDDING_DAILY_CALL_BUDGET"),
 )
 
 

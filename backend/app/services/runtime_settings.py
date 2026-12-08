@@ -137,4 +137,7 @@ async def set_runtime_setting(
             config.description = description
     await db.commit()
     await db.refresh(config)
+    # 配置已变更：使 deps 的进程内缓存失效，下一次读取立即回源（人像可见性收紧即时生效）。
+    from app.core.deps import bust_system_config_cache
+    bust_system_config_cache()
     return config

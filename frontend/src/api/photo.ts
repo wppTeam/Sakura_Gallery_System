@@ -74,7 +74,13 @@ export function getPublicPhotoById(id: string): Promise<Photo> {
 /**
  * 上传照片。`aigc` 为法定强制声明：未传 declared 时后端 400，
  * 因此这里把 aigc 设为必填（调用方必须明确「是 / 否」）。
+ *
+ * 生产走直连上传入口（VITE_UPLOAD_BASE_URL，绕过 CF Tunnel 跨洋段——
+ * 该段请求体吞吐坍缩到 ~16KB/s，大图必失败）；直连网络层失败时回退 CF 同源路径。
+ * 服务端明确拒绝（有 response）不回退，避免重复提交。
  */
+const UPLOAD_BASE = (import.meta.env.VITE_UPLOAD_BASE_URL as string | undefined) || ''
+
 export function uploadPhoto(
   file: File,
   metadata: {
@@ -115,13 +121,20 @@ export function uploadPhoto(
     }
   }
 
-  return request({
-    url: '/api/v1/photos/upload',
-    method: 'post',
-    data: formData,
-    headers: { 'Content-Type': 'multipart/form-data' },
-    timeout: 60000,
-    onUploadProgress: onProgress,
+  const doUpload = (base: string) =>
+    request({
+      url: `${base}/api/v1/photos/upload`,
+      method: 'post',
+      data: formData,
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 180000,
+      onUploadProgress: onProgress,
+    })
+
+  if (!UPLOAD_BASE) return doUpload('')
+  return doUpload(UPLOAD_BASE).catch((error: any) => {
+    if (error?.response) throw error
+    return doUpload('')
   })
 }
 

@@ -21,6 +21,7 @@ import json
 import re
 import socket
 import sys
+import time
 import urllib.error
 from pathlib import Path
 import urllib.request
@@ -63,22 +64,16 @@ def fetch(url: str, timeout: int = 20):
 
 
 def purge_html_cache() -> None:
-    import subprocess
-
-    root = Path(__file__).resolve().parent.parent
-    env_file = root / ".tmp" / "deploy" / "cf.env"
-    cmd = [sys.executable, str(root / "scripts" / "purge_cloudflare_cache.py")]
-    proc = subprocess.run(cmd, cwd=root, env=None, capture_output=True, text=True)
-    print(proc.stdout.strip() or proc.stderr.strip())
-    if proc.returncode != 0:
-        print("!! purge 失败，请检查 CF_API_TOKEN/CF_ZONE_ID（也可手动在面板 Purge Everything）")
-        sys.exit(proc.returncode)
+    # 备案后主域 DNS 直连源站，CF 不再代理 → 无边缘缓存可 purge。
+    # 保留参数兼容旧命令；若临时回退 CF 代理，请手动面板 Purge Everything。
+    print("== 0. purge 跳过：主域已直连源站（无 CF 边缘缓存） ==")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default=DEFAULT_BASE)
     parser.add_argument("--purge", action="store_true")
+    parser.add_argument("--sensitive-id", default=None, help="已知 sensitive 作品 id，做脱敏泄漏金丝雀检查")
     args = parser.parse_args()
     base = args.base.rstrip("/")
     _prefer_ipv4()
@@ -116,10 +111,10 @@ def main() -> int:
             local_assets = []
         if local_assets and set(local_assets) != set(assets):
             failures.append(
-                "线上 HTML 引用的资源与本地 dist 不一致——边缘缓存仍是旧 shell，"
-                "请执行 --purge（或面板 Purge Everything）后重试"
+                "线上 HTML 引用的资源与本地 dist 不一致——服务器仍在跑旧前端镜像，"
+                "请重新部署 frontend 镜像后重试"
             )
-            print("  WARN 线上 shell 与本地 dist 不一致（边缘缓存陈旧）")
+            print("  WARN 线上 shell 与本地 dist 不一致（旧镜像未更新）")
             print(f"   线上: {assets}")
             print(f"   本地: {local_assets}")
         elif local_assets:
@@ -150,6 +145,61 @@ def main() -> int:
         print(f"  {'OK ' if ok else 'FAIL'} {status} {path}")
         if not ok:
             failures.append(f"{path} -> HTTP {status}")
+
+    print("== 4. 预签名稳定性与边缘缓存 ==")
+    # 预签名直链稳定化：同一接口间隔两次请求，首张作品 thumb_url 必须全等——
+    # 这是浏览器跨跳转命中磁盘缓存的前提（URL 随秒变化会让缓存全失效）。
+    try:
+        _, _, b1 = fetch(base + "/api/v1/photos/public?limit=4")
+        time.sleep(2)
+        _, _, b2 = fetch(base + "/api/v1/photos/public?limit=4")
+        items1 = (json.loads(b1) or {}).get("items") or []
+        items2 = (json.loads(b2) or {}).get("items") or []
+        if items1 and items2 and items1[0].get("thumb_url"):
+            if items1[0]["thumb_url"] == items2[0]["thumb_url"]:
+                print("  OK 预签名直链稳定（两次请求 thumb_url 全等）")
+            else:
+                failures.append("预签名直链不稳定：两次请求 thumb_url 不一致，浏览器缓存会失效")
+                print("  FAIL 预签名直链不稳定（两次请求 thumb_url 不一致）")
+        else:
+            print("  SKIP 本地存储模式或无公开作品，跳过直链稳定性")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  WARN 直链稳定性检查异常：{exc}")
+
+    # 缓存命中：连续两次请求同一公开端点，第二次边缘/微缓存应命中（信息项，不阻断）。
+    try:
+        fetch(base + "/api/v1/collections/spectrum")
+        _, headers, _ = fetch(base + "/api/v1/collections/spectrum")
+        print(
+            f"  缓存命中 cf-cache-status={headers.get('cf-cache-status', '-')} "
+            f"x-cache-status={headers.get('x-cache-status', '-')}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  WARN 缓存检查异常：{exc}")
+
+    # 脱敏泄漏金丝雀：给定 sensitive 作品 id，匿名详情若 200 则媒体直链必须全为 redacted/。
+    if args.sensitive_id:
+        try:
+            status, _, body = fetch(base + f"/api/v1/photos/public/{args.sensitive_id}")
+            if status == 200:
+                data = json.loads(body)
+                urls = [data.get("thumb_url"), data.get("compressed_url")]
+                urls += [
+                    (v or {}).get("webp")
+                    for v in (data.get("variants") or {}).values()
+                ]
+                leaked = [u for u in urls if u and "redacted/" not in u and u.startswith("http")]
+                if leaked:
+                    failures.append(f"sensitive 作品泄漏非脱敏直链：{leaked}")
+                    print(f"  FAIL sensitive 泄漏非脱敏直链 {leaked}")
+                else:
+                    print("  OK sensitive 作品媒体直链均为脱敏图")
+            else:
+                print(f"  OK sensitive 作品匿名不可见（HTTP {status}）")
+        except urllib.error.HTTPError as exc:
+            print(f"  OK sensitive 作品匿名不可见（HTTP {exc.code}）")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  WARN 金丝雀检查异常：{exc}")
 
     print()
     if failures:

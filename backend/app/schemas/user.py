@@ -156,6 +156,7 @@ class UserInDB(UserBase):
     email_verified: bool = False
     bio: Optional[str] = None
     avatar_path: Optional[str] = None
+    sensitive_access: bool = False
 
     class Config:
         from_attributes = True

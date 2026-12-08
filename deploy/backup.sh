@@ -50,7 +50,7 @@ compose() { docker compose "${COMPOSE_ARGS[@]}" --env-file "$ENV_FILE" "$@"; }
 # 判断是否要备份 uploads：S3/COS 模式下媒体在对象存储，本地卷只是暂存，跳过省空间。
 if [ "$BACKUP_UPLOADS" = "auto" ]; then
   storage_backend="$(grep -E '^STORAGE_BACKEND=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]' || true)"
-  if [ "$storage_backend" = "s3" ]; then
+  if [ "$storage_backend" = "s3" ] || [ "$storage_backend" = "hybrid" ]; then
     BACKUP_UPLOADS=0
   else
     BACKUP_UPLOADS=1

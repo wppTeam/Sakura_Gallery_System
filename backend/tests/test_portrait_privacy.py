@@ -214,6 +214,43 @@ def test_sensitive_detail_anonymous_404_and_viewer_redacted(privacy_env):
     assert admin.json()["is_redacted"] is False
 
 
+def test_sensitive_access_whitelist_sees_originals(privacy_env):
+    """白名单三级：授予后默认纳入列表且看原图；撤销恢复默认；匿名始终不可见。"""
+    client = privacy_env["client"]
+    admin_headers = _auth(privacy_env["admin_token"])
+    viewer_headers = _auth(privacy_env["viewer_token"])
+
+    grant = client.put(
+        "/api/v1/admin/users/privacy-viewer/sensitive-access",
+        json={"granted": True},
+        headers=admin_headers,
+    )
+    assert grant.status_code == 200
+    assert grant.json()["sensitive_access"] is True
+
+    listed = client.get("/api/v1/photos/public?limit=20", headers=viewer_headers)
+    assert listed.status_code == 200
+    item = next(i for i in listed.json()["items"] if i["id"] == "sensitive-photo")
+    assert item["is_redacted"] is False
+    assert item["thumb_path"] == "thumbnails/sens-thumb.jpg"
+
+    detail = client.get("/api/v1/photos/public/sensitive-photo", headers=viewer_headers)
+    assert detail.status_code == 200
+    assert detail.json()["is_redacted"] is False
+
+    anonymous = client.get("/api/v1/photos/public?limit=20")
+    assert "sensitive-photo" not in [i["id"] for i in anonymous.json()["items"]]
+
+    revoke = client.put(
+        "/api/v1/admin/users/privacy-viewer/sensitive-access",
+        json={"granted": False},
+        headers=admin_headers,
+    )
+    assert revoke.status_code == 200
+    after = client.get("/api/v1/photos/public?limit=20", headers=viewer_headers)
+    assert "sensitive-photo" not in [i["id"] for i in after.json()["items"]]
+
+
 def test_sensitive_media_serves_redacted_and_blocks_original(privacy_env):
     client = privacy_env["client"]
     viewer_headers = _auth(privacy_env["viewer_token"])

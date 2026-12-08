@@ -66,15 +66,14 @@ async def get_my_favorites(
         db, current_user.id, skip=skip, limit=limit,
     )
 
-    # 局部导入：serialize_photo 在 photos 端点内，避免模块级循环依赖
-    from app.api.v1.endpoints.photos import serialize_photo
+    # 局部导入：serialize_photos 在 photos 端点内，避免模块级循环依赖
+    from app.api.v1.endpoints.photos import serialize_photos
 
-    items = []
-    for photo_id in photo_ids:
-        photo = await photo_crud.get_photo_with_tags(db, photo_id)
-        if photo is None or photo.status != "approved":
-            continue
-        items.append(await serialize_photo(db, photo))
+    photos = await photo_crud.get_photos_by_ids(db, photo_ids)
+    photos = [photo for photo in photos if photo.status == "approved"]
+    # 批量序列化（一次批查 tags/uploader）；sensitive 对非作者/审核员自动脱敏，
+    # 与公开列表口径一致。
+    items = await serialize_photos(db, photos, current_user=current_user)
 
     return {
         "items": items,

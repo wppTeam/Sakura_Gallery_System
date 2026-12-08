@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     TASK_QUEUE_BACKEND: Literal["background", "celery"] = "background"
     
     # 文件存储配置
-    STORAGE_BACKEND: Literal["local", "s3"] = "local"
+    STORAGE_BACKEND: Literal["local", "s3", "hybrid"] = "local"
     UPLOAD_DIR: str = "./uploads"
     # 上传时同步生成 320/640/1080/1600/2400 响应式变体（WebP+JPEG）。
     # 2c4g 上每上传一次会多 10 次编码，但换来首屏按屏宽取图的带宽节省；
@@ -55,7 +55,11 @@ class Settings(BaseSettings):
     # 腾讯 COS / 阿里 OSS 等云厂商的预签名 URL 需要 virtual-style；MinIO 本机用 auto。
     S3_ADDRESSING_STYLE: str = "auto"
     S3_PRESIGN_EXPIRE_SECONDS: int = 600
-    
+    # 公开响应内联展示直链的 TTL：远长于 307 媒体跳转，配合进程内缓存让 URL 在多天内
+    # 稳定不变，浏览器才能跨跳转命中磁盘缓存（对象本身 immutable 一年）。仅用于
+    # privacy=normal 作品的展示图与 sensitive 的脱敏图；鉴权/非脱敏场景仍用上面的短 TTL。
+    S3_INLINE_PRESIGN_EXPIRE_SECONDS: int = 604800
+
     # 安全配置
     SECRET_KEY: str = DEFAULT_SECRET_KEY
     ALGORITHM: str = "HS256"
@@ -84,6 +88,13 @@ class Settings(BaseSettings):
     AI_SEARCH_MODEL_ID: str | None = None
     AI_SEARCH_TIMEOUT: int = 15
 
+    # ---- 多模态向量化（以图搜图 / 聚类，走百炼原生 API，不在本机跑模型）----
+    # 未配 DASHSCOPE_API_KEY 时自动禁用；调用失败一律降级，不阻塞上传与检索。
+    VISUAL_EMBEDDING_ENABLED: bool = True
+    MULTIMODAL_EMBEDDING_MODEL: str = "multimodal-embedding-v1"
+    MULTIMODAL_EMBEDDING_TIMEOUT: int = 30
+    EMBEDDING_DAILY_CALL_BUDGET: int = 0  # 0 = 不限
+
     # ---- AI 场景默认模型（审核 / Agent 检索共用，同一 OpenAI 兼容渠道）----
     # 视觉模型：审核快筛、需要读图的场景
     AI_VISION_MODEL: str = "qwen3-vl-plus"
@@ -99,6 +110,8 @@ class Settings(BaseSettings):
             "qwen3-vl": {"input": 0.14, "output": 1.41},
             "deepseek-v4.1-flash": {"input": 0.10, "output": 0.40},
             "deepseek-v4-flash": {"input": 0.10, "output": 0.40},
+            # 百炼多模态 embedding：官方 0.0009 元/千 token ≈ 0.9 元/M ÷ 7.1
+            "multimodal-embedding": {"input": 0.127, "output": 0.0},
         }
     )
 

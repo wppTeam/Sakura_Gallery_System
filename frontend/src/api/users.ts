@@ -93,6 +93,11 @@ export async function verifyUserEmail(userId: string): Promise<User> {
     return request.post(`${BASE_URL}/${userId}/verify-email`)
 }
 
+/** 授予 / 撤销人像隐私白名单（白名单用户可看 sensitive 作品原图） */
+export async function setUserSensitiveAccess(userId: string, granted: boolean): Promise<User> {
+    return request.put(`${BASE_URL}/${userId}/sensitive-access`, { granted })
+}
+
 /** 用户概览统计（管理端仪表盘 / 用户管理页顶部） */
 export interface AdminUserStats {
     total: number

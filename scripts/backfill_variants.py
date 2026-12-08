@@ -185,8 +185,8 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="已完整也重新生成")
     parser.add_argument("--limit", type=int, default=None, help="只处理前 N 张（调试用）")
     args = parser.parse_args()
-    if settings.STORAGE_BACKEND != "local":
-        print("当前 STORAGE_BACKEND 不是 local，本脚本只处理本地文件系统。")
+    if settings.STORAGE_BACKEND not in ("local", "hybrid"):
+        print("当前 STORAGE_BACKEND 不是 local/hybrid，本脚本只处理本地文件系统。")
         return 2
     print(f"UPLOAD_DIR={UPLOADS} 档位={list(VARIANT_LONG_EDGES)}")
     return asyncio.run(backfill(args.dry_run, args.force, args.limit))

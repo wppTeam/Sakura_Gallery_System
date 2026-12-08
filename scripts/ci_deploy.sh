@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# 服务器侧 CD 部署：从 ACR pull 指定 tag → 打本地 latest 标签 → compose up。
+# 由 .github/workflows/deploy.yml 经 SSH 调用：TAG/ACR_USER 走环境变量，密码走 stdin。
+# 回滚 = workflow_dispatch 传旧 sha。compose 镜像名保持本地 latest，与 scp 发版流兼容。
+set -euo pipefail
+
+REGISTRY="crpi-fcic11vc8fp171hc.cn-heyuan.personal.cr.aliyuncs.com"
+NS="sakurabuct"
+DEPLOY_DIR="$HOME/sakura-gallery/deploy"
+TAG="${TAG:?TAG required}"
+ACR_USER="${ACR_USER:?ACR_USER required}"
+
+read -r ACR_PASS
+printf '%s' "$ACR_PASS" | docker login "$REGISTRY" --username "$ACR_USER" --password-stdin
+
+for repo in sakura-gallery-backend sakura-gallery-frontend; do
+  docker pull "$REGISTRY/$NS/$repo:$TAG"
+  docker tag "$REGISTRY/$NS/$repo:$TAG" "$repo:latest"
+done
+
+cd "$DEPLOY_DIR"
+docker compose -f docker-compose.prod.yml -f docker-compose.server.yml \
+  --env-file .env.prod up -d --no-build backend nginx
+
+curl -sf --max-time 15 http://127.0.0.1:18080/healthz >/dev/null
+echo "deployed tag=$TAG"
