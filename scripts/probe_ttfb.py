@@ -108,7 +108,7 @@ def main() -> int:
     args = parser.parse_args()
     _prefer_ipv4()
 
-    public = probe(args.base, "公网（经 CF/Tunnel）", args.samples, args.timeout)
+    public = probe(args.base, "公网（直连源站）", args.samples, args.timeout)
     if args.origin:
         probe(args.origin, "源站本地（绕开 CF）", args.samples, args.timeout)
 

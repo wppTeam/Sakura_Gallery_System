@@ -95,7 +95,9 @@ def md5_of(path: Path) -> str:
 def download_one(c, obj: dict, rate_mb: float) -> tuple[str, str]:
     key, target = obj["key"], local_target(obj["key"])
     etag = obj["etag"]
-    if target.exists() and target.stat().st_size == obj["size"]:
+    # 幂等续跑：本地已有非空文件即信任（COS 元数据 Size 与 GET 字节实测不一致，
+    # 不能用 list size 做 skip 判据，否则每次全量重下）。
+    if target.exists() and target.stat().st_size > 0:
         return key, "skip"
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_suffix(target.suffix + ".part")
@@ -137,6 +139,8 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--rate-mb", type=float, default=8.0, help="单 worker 限速 MB/s")
     ap.add_argument("--sample-sha256", type=int, default=20)
+    ap.add_argument("--reverify", type=int, default=0,
+                    help="抽样 N 个已落盘对象做双 GET 比对，不一致者重下并 PIL 校验")
     args = ap.parse_args()
 
     c = client()
@@ -153,6 +157,33 @@ def main() -> int:
         for o in objs[:10]:
             print("  ", o["key"], o["size"])
         return 0
+
+    if args.reverify:
+        import random
+        from PIL import Image
+        fail = 0
+        rnd = random.Random(42)
+        pool = [o for o in objs if local_target(o["key"]).exists()]
+        bad = 0
+        for o in rnd.sample(pool, min(args.reverify, len(pool))):
+            t = local_target(o["key"])
+            a = c.get_object(Bucket=settings.S3_BUCKET, Key=o["key"])["Body"].read()
+            b = c.get_object(Bucket=settings.S3_BUCKET, Key=o["key"])["Body"].read()
+            local = t.read_bytes()
+            if hashlib.sha256(a).hexdigest() == hashlib.sha256(b).hexdigest() == hashlib.sha256(local).hexdigest():
+                continue
+            bad += 1
+            # COS 副本间字节不一致：取一次 GET 落盘并确认是可解码图片
+            t.write_bytes(a)
+            try:
+                with Image.open(t) as im:
+                    im.verify()
+                print("  REFIX", o["key"], len(a))
+            except Exception as exc:  # noqa: BLE001
+                print("  BADIMAGE", o["key"], exc)
+                fail += 1
+        print(f"[reverify] 抽样 {min(args.reverify, len(pool))} 不一致重下 {bad}")
+        return 1 if fail else 0
 
     ok = skip = fail = 0
     failures = []

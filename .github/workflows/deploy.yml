@@ -72,6 +72,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
       - name: pull + compose up on server
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
@@ -86,6 +90,14 @@ jobs:
             "${{ secrets.DEPLOY_HOST }}" \
             "TAG='$TAG' ACR_USER='$ACR_USERNAME' bash -s" \
             < scripts/ci_deploy.sh <<< "$ACR_PASSWORD"
+      - name: sync SPA dist to Aliyun edge
+        env:
+          ALIYUN_KEY: ${{ secrets.ALIYUN_SSH_KEY }}
+        run: |
+          printf '%s\n' "$ALIYUN_KEY" > ~/.ssh/aliyun_key
+          chmod 600 ~/.ssh/aliyun_key
+          tar czf - -C frontend dist | ssh -i ~/.ssh/aliyun_key -o StrictHostKeyChecking=accept-new \
+            root@47.122.108.88 'tar xzf - -C /www/wwwroot/buct-sakura --strip-components=1'
 
   check:
     needs: deploy

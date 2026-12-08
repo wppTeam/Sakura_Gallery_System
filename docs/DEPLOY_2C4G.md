@@ -1410,3 +1410,27 @@ location ^~ /api/v1/photos/public/```），不能用正则。
   `backend/tests/test_seo_endpoints.py::test_sitemap_includes_image_entries`。
 
 nginx 对 `/sitemap.xml` 已是 1h 反代缓存，改动后重新部署 backend 即可生效。
+
+---
+
+## 18. 备案后直连 + 混合存储 + ACR CD（2026-12-08，取代 §15.3 / §15.9 的 CF 代理口径）
+
+ICP 备案通过（京ICP备2026044958号）后架构变更：
+
+- **DNS/TLS**：apex/www 改 DNS-only A → 152.136.121.153（`scripts/dns_direct_cutover.py`）。
+  TLS 终止在宿主机宝塔 nginx 独立 vhost（模板 `deploy/host-vhost-buct-sakura.conf`，
+  安装到 `/www/server/panel/vhost/nginx/buct-sakura.cn.conf`）；证书 acme.sh DNS-01
+  （CF 仅留 DNS 托管）install 到 `/www/server/panel/vhost/cert/buct-sakura.cn/`；
+  续期 reload 依赖 `/etc/sudoers.d/sakura-nginx`（仅 `nginx -s reload` / `nginx -t` NOPASSWD）。
+  vhost 覆写 `CF-Connecting-IP=$remote_addr`；docker nginx `set_real_ip_from 127.0.0.1`。
+  **CF Tunnel 与临时入口 upload:26143 / IP:26180 已回收**（tunnel 留 24h 观察期作回滚）。
+- **存储 hybrid**：`STORAGE_BACKEND=hybrid`；热媒体本地、originals 留 COS 冷存。
+  迁移 `scripts/migrate_cos_to_local.py`（容器内 `docker exec -u 0` 跑；COS 元数据
+  Size/ETag 与 GET 字节实测不一致，校验以 GET 自洽长度 + 抽样双 GET sha256 为准）。
+  备份语义：`backup.sh` hybrid 视同 s3 跳过 uploads tar；PG dump 仍传 COS `backups/`；
+  热媒体可由 originals 经 backfill 再生。**COS 热前缀对象暂保留作回滚源，删除需另行批准**。
+- **CD**：GitHub Actions → ACR 个人版 sakurabuct 命名空间（push 必须关 provenance/sbom）→
+  SSH `scripts/ci_deploy.sh` pull + tag latest + compose up；回滚 = dispatch 旧 sha。
+  旧 scp tar 发版流与 `deploy/deploy-from-local.sh` 废弃。
+- **发版自检**：`scripts/post_deploy_check.py`（`--purge` 已 no-op）；延迟巡检
+  `scripts/probe_ttfb.py` 单路公网直连口径。

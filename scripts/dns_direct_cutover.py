@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import os
 import sys
@@ -18,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ORIGIN_IP = "152.136.121.153"
+ORIGIN_IP = os.environ.get("CUTOVER_IP", "152.136.121.153")
 TUNNEL_CNAME = "a835caea-15e1-4551-9a7b-69f2cb85726c.cfargotunnel.com"
 
 

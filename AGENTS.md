@@ -412,8 +412,15 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   `/image/variant/{size}?format=webp|jpeg`；缺档或老作品无 meta 时按
   thumbnail → compressed → original 兜底（不返回 404，前端不断链）
 - 存量作品用 `scripts/backfill_variants.py`（幂等，可 `--dry-run`）补齐文件与 `_variants` 元信息
-- 图片不经 Python 流式转发：本地模式返回 `FileResponse`（sendfile/responses 层），
-  S3 模式返回 **307 预签名跳转**（`STORAGE_BACKEND=s3`），由对象存储直出带宽
+- **混合存储 hybrid（2026-12-08 备案后落地）**：`STORAGE_BACKEND=hybrid` →
+  `HybridStorageBackend` 按 key 首段路由：`originals/` → COS（307 预签名 / 下载临时拷贝），
+  热前缀（thumbnails/compressed/variants/redacted/generated/旧 uploads/）→ 服务器本地
+  `FileResponse`。省 COS 流量费（热媒体占 99% 请求）；原图 20G 留 COS 冷存（磁盘装不下）。
+  热媒体可由 originals 经 backfill 脚本再生 → 异地备份只需 PG dump + originals（COS backups/）。
+  迁移脚本 `scripts/migrate_cos_to_local.py`（容器内 root 跑；**COS head/list 的 Size/ETag
+  实测与 GET 实际字节不一致**，完整性以 GET 自洽长度 + 抽样双 GET sha256 为准）。
+- 图片交付：hybrid/local 模式 `FileResponse`（immutable + ETag/304）；s3/hybrid 冷原图
+  **307 预签名跳转**，由对象存储直出带宽（不占服务器套餐带宽）
 - S3 上传必须显式写对象元数据 `Content-Type`（boto3 不会按扩展名猜）与
   `Cache-Control: public, max-age=31536000, immutable`（`storage._s3_extra_args()`）；
   改存储相关代码后用 `scripts/verify_s3.py` 对着 MinIO 复跑（见 docs/DEPLOY_2C4G.md §6.5）
@@ -439,21 +446,29 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   兜底：`frontend/index.html` 内置不依赖构建工具的自愈脚本——脚本 404 / 动态 import 失败 /
   8 秒后 `#app` 仍为空时，带随机 `_r` 参数强刷一次（sessionStorage 60s 限流防循环）；
   `frontend/src/api/index.ts` 对幂等 GET 的网络层失败（无 response）静默重试一次。
-  发版后必须跑 `python3 scripts/post_deploy_check.py --purge`（清 CDN 壳 + 校验线上 shell 引用的
-  静态资源与本地 `frontend/dist` 一致 + 公开 API 200），任何失败退出码非 0。
+  发版后必须跑 `python3 scripts/post_deploy_check.py`（校验线上 shell 引用的静态资源与
+  本地 `frontend/dist` 一致 + 公开 API 200；直连后无 CF 边缘缓存，`--purge` 已 no-op），
+  任何失败退出码非 0。
+- **CD（2026-12-08 落地）**：GitHub Actions（`.github/workflows/deploy.yml`）构建两镜像 →
+  push 阿里云 ACR 个人版 `crpi-fcic11vc8fp171hc.cn-heyuan.personal.cr.aliyuncs.com/sakurabuct`
+  （**必须 `provenance:false sbom:false`**，个人版不收 OCI attestation manifest）→ SSH 服务器
+  `scripts/ci_deploy.sh` pull + 打本地 latest 标签 + compose up；回滚 = dispatch 旧 sha。
+  凭据在 GitHub Secrets（ACR_USERNAME/ACR_PASSWORD/DEPLOY_HOST/DEPLOY_SSH_PRIVATE_KEY）。
 - 模板走 S3 直传 + 预签名下载；预览由 LibreOffice headless 异步渲染
-- **上传直连入口（2026-11-28 落地）**：CF Tunnel 北京→LAX 跨洋段请求体吞吐坍缩
-  （实测 ~16KB/s，>1.5MB 上传超 nginx body timeout / CF 100s 必失败），故生产上传走
-  `https://upload.buct-sakura.cn:26143`（DNS-only A → 源站；端口在轻量云已放行区间；
-  acme.sh DNS-01 证书装到宿主机 `~/certs` 并自动 reload；nginx 独立 server 块只暴露
-  upload 端点 + CORS 白名单 map，`proxy_hide_header` 收口后端重复 CORS 头）。
-  前端 `VITE_UPLOAD_BASE_URL` 指定，网络层失败自动回退 CF 同源路径（服务端拒绝不回退）。
-  改 compose/nginx 后**记得同步服务器上的 deploy 文件**（镜像只带 nginx.conf，compose 在服务器侧）。
-- **备案过渡期 IP 入口（2026-11-28 起，临时）**：`http://152.136.121.153:26180`
-  （compose 映射 0.0.0.0:26180→nginx:80，全站 SPA+API；明文 HTTP 仅过渡，备案下来后回收端口）。
-  上传直连入口的 CORS map 已加该 origin。直连客户端不在 `set_real_ip_from` 信任网段，
-  CF-Connecting-IP 伪造头不会被采信，限流按真实 IP。CF 缓存/隐藏源站 benefits 在此入口失效，
-  靠 nginx 微缓存与限流兜底。
+- **备案后分层架构（2026-12-08 落地，京ICP备2026044958号）**：apex/www DNS-only A →
+  **阿里云边缘机 47.122.108.88**（`ssh wpp-server`，root；备案接入商=阿里云故 443 不被 SNI 拦截；
+  腾讯云 443 对非本云接入备案域名按 SNI 注入 RST，实测无解，故边缘放阿里云）。
+  边缘 = 宝塔 nginx vhost（`deploy/aliyun-edge-vhost.conf`）：TLS + SPA 静态（/www/wwwroot/buct-sakura）
+  + `/api/` 反代 **腾讯 host vhost https://152.136.121.153:26143**（`deploy/host-vhost-buct-sakura.conf`，
+  全站内网边缘口；腾讯 443 保留监听待接入备案）。重活（PG/backend/热媒体）留腾讯 4G。
+  证书 acme.sh DNS-01 在腾讯签/续期，reloadcmd 中继 scp+reload 到阿里云（腾讯→阿里 root ssh 已授权）。
+  vhost 覆写 `CF-Connecting-IP=$remote_addr` 防伪造；docker nginx `http2 on`（宝塔上游会发 h2）。
+  上传/浏览全部同源主域；**CF Tunnel 与临时入口（upload:26143 DNS / IP:26180）已回收**
+  （tunnel 容器保留 24h 观察期作回滚，到期由定时任务停除）。
+  首页页脚居中悬挂备案号并链接 beian.miit.gov.cn（`SiteFooter.vue` `.foot-beian`）。
+  改 compose/nginx 后**记得同步服务器上的 deploy 文件**（镜像只带 nginx.conf，compose 在服务器侧）；
+  前端 dist 更新需 tar 管道同步到阿里云边缘（无 rsync）。
+  DNS 切换/回滚：`scripts/dns_direct_cutover.py --apply|--rollback`（`CUTOVER_IP` 环境变量指定目标）。
 
 ## 7. 检索
 
