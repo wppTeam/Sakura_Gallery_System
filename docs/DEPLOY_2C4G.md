@@ -1461,9 +1461,12 @@ reloadcmd = 腾讯 reload + `scp` 两pem 到阿里云同路径 + 阿里 reload�
 - 回滚 = 第 2 步传旧 tag。`.github/workflows/deploy.yml` 与 GitHub Secrets 已就绪但**未入库启用**
   （gh OAuth 缺 workflow scope；解锁后 push 即自动触发）。旧 scp tar 流 / deploy-from-local.sh 废弃。
 
-### 18.5 回收与观察期
+### 18.5 回收与观察期（2026-12-09 完结）
 - 已回收：upload.buct-sakura.cn DNS 记录、IP:26180 端口、nginx 直连上传块与 CORS map。
-- CF Tunnel 容器保留 24h 观察期作回滚（`dns_direct_cutover.py --rollback` 回 CNAME），
-  到期由一次性定时任务停除并收窄 docker nginx `set_real_ip_from` 为 127.0.0.1。
-- 阿里云磁盘清理（2026-12-08，用户批准）：docker 未用镜像+构建缓存 ~10G、journal  vacuum 到 50M；
+- **CF Tunnel 2026-12-09 观察期满回收**：容器 stop/rm、compose cloudflared 段删除、
+  docker nginx `set_real_ip_from` 收窄为桥接网关 172.26.0.1（+127.0.0.1）。
+  真实 IP 链：阿里边缘覆写 CF-Connecting-IP=客户端；腾讯 vhost `map $remote_addr` 仅信任
+  47.122.108.88 传来的头；双客户端实测日志 IP 各自独立（限流不共享）。
+  回滚路径改为：DNS 回 CNAME 已不可用（tunnel 已删）→ 如需回退重建 tunnel 或改 DNS 指阿里/腾讯边缘口。
+- 阿里云磁盘清理（2026-12-08，用户批准）：docker 未用镜像+构建缓存 ~10G、journal vacuum 到 50M；
   `/www/backup` 宝塔备份不动。

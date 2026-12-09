@@ -463,9 +463,10 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   + `/api/` 反代 **腾讯 host vhost https://152.136.121.153:26143**（`deploy/host-vhost-buct-sakura.conf`，
   全站内网边缘口；腾讯 443 保留监听待接入备案）。重活（PG/backend/热媒体）留腾讯 4G。
   证书 acme.sh DNS-01 在腾讯签/续期，reloadcmd 中继 scp+reload 到阿里云（腾讯→阿里 root ssh 已授权）。
-  vhost 覆写 `CF-Connecting-IP=$remote_addr` 防伪造；docker nginx `http2 on`（宝塔上游会发 h2）。
-  上传/浏览全部同源主域；**CF Tunnel 与临时入口（upload:26143 DNS / IP:26180）已回收**
-  （tunnel 容器保留 24h 观察期作回滚，到期由定时任务停除）。
+  真实 IP 链：阿里边缘覆写 `CF-Connecting-IP=$remote_addr`；腾讯 vhost 用 map 仅信任阿里 IP
+  传来的该头（其它来源用本层 remote_addr 防伪造）；docker nginx `set_real_ip_from 172.26.0.1`
+  （桥接网关）+ `http2 on`（宝塔上游会发 h2）。**CF Tunnel 已于 2026-12-09 观察期满回收**
+  （容器删除、compose cloudflared 段移除、宽信任 172.16/12 收窄）；临时入口 upload DNS / IP:26180 早前已回收。
   首页页脚居中悬挂备案号并链接 beian.miit.gov.cn（`SiteFooter.vue` `.foot-beian`）。
   改 compose/nginx 后**记得同步服务器上的 deploy 文件**（镜像只带 nginx.conf，compose 在服务器侧）；
   前端 dist 更新需 tar 管道同步到阿里云边缘（无 rsync）。
