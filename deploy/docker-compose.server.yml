@@ -51,6 +51,9 @@ services:
       # 单 worker：内存优先；队列与审核 worker 都靠 PG 保证安全
       UVICORN_WORKERS: "${UVICORN_WORKERS:-1}"
       UPLOAD_PROCESS_CONCURRENCY: "${UPLOAD_PROCESS_CONCURRENCY:-1}"
+      # 生产文本/视觉默认统一 DeepSeek；Qwen 只在代码内作为故障备用。
+      AI_VISION_MODEL: "deepseek-v4.1-flash-1017"
+      MODERATION_PREFILTER_MAX_TOKENS: "3072"
     # 容器内访问宿主机上的 new-api（AI 中转，127.0.0.1:26102）：
     #   OPENAI_COMPATIBLE_BASE_URL=http://host.docker.internal:26102/v1
     extra_hosts:
