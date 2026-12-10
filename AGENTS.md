@@ -493,7 +493,8 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   腾讯云 443 对非本云接入备案域名按 SNI 注入 RST，实测无解，故边缘放阿里云）。
   边缘 = 宝塔 nginx vhost（`deploy/aliyun-edge-vhost.conf`）：TLS + SPA 静态（/www/wwwroot/buct-sakura）
   + `/api/` 反代 **腾讯 host vhost https://152.136.121.153:26143**（`deploy/host-vhost-buct-sakura.conf`，
-  全站内网边缘口；腾讯 443 保留监听待接入备案）。重活（PG/backend/热媒体）留腾讯 4G。
+  全站内网边缘口；腾讯 443 保留监听待接入备案）。宝塔 http 级 `proxy_cache` 会被继承，故 `/api/`
+  必须显式 `proxy_cache off`（隐私分级媒体绝不能在边缘缓存）；改敏感级别后还需清理既有缓存对象。重活（PG/backend/热媒体）留腾讯 4G。
   证书 acme.sh DNS-01 在腾讯签/续期，reloadcmd 中继 scp+reload 到阿里云（腾讯→阿里 root ssh 已授权）。
   真实 IP 链：阿里边缘覆写 `CF-Connecting-IP=$remote_addr`；腾讯 vhost 用 map 仅信任阿里 IP
   传来的该头（其它来源用本层 remote_addr 防伪造）；docker nginx `set_real_ip_from 172.26.0.1`
