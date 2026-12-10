@@ -8,7 +8,7 @@
 检查项：
 1. 配置解析：AI_PROVIDER / OPENAI_COMPATIBLE_BASE_URL / AI_VISION_MODEL / AI_TEXT_MODEL
 2. 文本模型（AI_TEXT_MODEL，默认 deepseek-v4.1-flash-1017）JSON 输出与延迟
-3. 视觉模型（AI_VISION_MODEL，默认 qwen3-vl-plus）读图 JSON 输出与延迟
+3. 视觉模型（AI_VISION_MODEL，默认同为 DeepSeek）读图 JSON 输出与延迟
 4. 成本估算是否命中 AI_MODEL_PRICES
 
 失败时退出码 1，便于部署脚本 / CI 调用。

@@ -12,10 +12,12 @@
 ## 1. 总体结构
 
 ```
+选图 ──> /photos/preflight（小图 + DeepSeek 一次读图，短期保存建议）
+                          │ 作者逐图确认/修改
 上传请求 ──> photos.upload ──(BackgroundTasks/Celery)──> moderation_worker.run_moderation
                                                               │
-                                                              ├─ moderation_rules（0 成本）
-                                                              ├─ qwen3-vl-plus 快筛（1 次视觉调用）
+                                                              ├─ moderation_rules（原图，0 成本）
+                                                              ├─ 复用匹配的预审，或 DeepSeek 快筛
                                                               ├─ deepseek-v4.1-flash 复核（仅 L2/低置信）
                                                               └─ 写 moderation_reviews + ai_usage_events
 
@@ -27,7 +29,7 @@
 ```
 
 - 模型渠道：OpenAI 兼容中转站（`backend/.env` 的 `OPENAI_COMPATIBLE_BASE_URL`），
-  视觉 `AI_VISION_MODEL=qwen3-vl-plus`，文本 `AI_TEXT_MODEL=deepseek-v4.1-flash-1017`。
+  文本与视觉默认均为 `deepseek-v4.1-flash-1017`，Qwen 仅作视觉故障备用。
 - 重依赖纪律：`torch`/`sentence-transformers`/`pymilvus` 只允许函数内延迟 import；
   默认安装集合（`requirements-base.txt` + `requirements-ai.txt`）不含它们。
   无向量依赖时检索与审核都必须正常降级，不得启动失败。
@@ -45,11 +47,13 @@ async def chat_json(db, *, operation, user, system=None, model=None,
 - 模型选择：显式 `model` > `MODERATION_*_MODEL`/`AGENT_SEARCH_MODEL` 等调用方传入 >
   `AI_VISION_MODEL`（有图）/`AI_TEXT_MODEL`（纯文本）。
 - 渠道优先级：数据库 `ai_provider_configs`（启用项）> `.env` 的 `AI_PROVIDER` 配置。
-- 预算：`MODERATION_DAILY_CALL_BUDGET` / `AGENT_SEARCH_DAILY_CALL_BUDGET`，`0` 表示不限。
+- 预算：`MODERATION_DAILY_CALL_BUDGET` / `UPLOAD_PREFLIGHT_DAILY_CALL_BUDGET` /
+  `AGENT_SEARCH_DAILY_CALL_BUDGET`，`0` 表示不限。
   一轮部署建议先设 `1000` 左右，作为渠道扣费失控的熔断（默认值 0，仅因当前用户拍板「无限流」）。
 - 重试：超时、429、5xx 重试 `max_retries+1` 次，指数退避上限 4s；4xx 立即失败。
   支持有界跨 provider failover（默认最多 3 个，共享 `AI_FAILOVER_TIMEOUT`）；DB 固定模型渠道
-  与请求模型不兼容时跳过，`model_id="*"` 表示多模型网关；4xx/JSON 业务错误不误切。
+  与请求模型不兼容时跳过，`model_id="*"` 表示多模型网关；4xx/响应信封错误不切，
+  当前渠道 JSON 修复仍失败后可继续下一兼容渠道。
   所有事件记录实际 provider/model/source，错误正文与模型隐私输出不落用量错误字段。
 - JSON 容错：解析失败自动追加「只输出 JSON」再要一次；空内容/截断时 `max_tokens` 翻倍（上限 8192）。
 - 用量：每次调用写一条 `ai_usage_events`（operation/provider/model/tokens/cost/latency/success），
@@ -64,7 +68,7 @@ async def chat_json(db, *, operation, user, system=None, model=None,
 | 层 | 实现 | 成本 | 说明 |
 |----|------|------|------|
 | 规则前置 | `services/moderation_rules.py` | 0 | 文件存在/体积/格式/可解码/最小长边/极端宽高比；EXIF GPS block；隐私字段 warn；AIGC 软件指纹；16×16 dhash 近重复（回看最近 200 张，汉明距离阈值 `MODERATION_DUPLICATE_HAMMING=5`） |
-| 快筛 VLM | `moderation._run_prefilter` | qwen3-vl-plus，约 2.1 元/千张 | 长边 1024 JPEG → 结构化 JSON：`has_identifiable_person / likely_aigc / sensitive_content / copyright_risk / watermark / text_in_image / suggested_tier(L0/L1/L2) / confidence / reason` |
+| 快筛 VLM | `moderation._run_prefilter` | 默认 deepseek-v4.1-flash-1017，Qwen 备用 | 长边 1024 JPEG → 结构化 JSON：`title / description / has_identifiable_person / likely_aigc / sensitive_content / copyright_risk / watermark / text_in_image / suggested_tier(L0/L1/L2) / confidence / reason / caption / tags / facets`；`MODERATION_PREFILTER_MAX_TOKENS=3072` |
 | 复核推理 | `moderation._run_escalation` | deepseek-v4.1-flash，仅 L2 或 `confidence<0.6` | 输出 `final_tier / decision(approve/reject/hold) / risk_points / needs_human / reason`；`max_tokens≥3072`，否则思维链吃掉可见输出 |
 
 规则命中 `block`（当前为 EXIF GPS）时**直接** tier=L2、status=completed，不花模型钱。
@@ -159,6 +163,22 @@ async def chat_json(db, *, operation, user, system=None, model=None,
 - 存量作品回填：`cd backend && .venv/bin/python ../scripts/backfill_auto_tags.py --dry-run`
   （每次调用约 2k tokens / $0.0006，63 张约 ¥0.03）。
 
+### 3.6 选图预审与上传复用（2026-12-10）
+
+- `POST /api/v1/photos/preflight` 需登录，接收前端生成的长边 ≤1024 JPEG 小图；
+  服务端重新校验/转码，图片只在内存处理，不公开、不落盘。一次 DeepSeek 调用返回
+  标题、描述、标签、分类和风险建议。用户/IP 限流、进程并发上限和独立日预算均可配置。
+- `upload_preflights` 保存用户、dHash、结构化结果、模型用量、24h 过期时间和最终 photo_id；
+  过期记录在下一次预审时清理。AI 失败返回 `status=failed`，前端允许手工填写、重试或跳过。
+- `POST /photos/upload` 新增可选 `preflight_id` 与 `tags`（JSON 数组）。后端校验预审属于本人、
+  未完成消费且未过期，并要求正式图 dHash 与预审图的汉明距离 ≤
+  `UPLOAD_PREFLIGHT_DHASH_THRESHOLD=5`；满足才复用，否则正常调用快筛。
+- 复用只是省去第二次 VLM：原图文件/EXIF/GPS/AIGC/查重规则仍完整执行。作者确认后的
+  标题、描述、tags 与已有分类优先，审核打标不覆盖作者输入。审核记录 `rules.preflight`
+  保存复用证据；AI 用量只在预审时记一次。
+- 新上传不再重复创建旧 `AIAnalysisTask`；历史任务与管理端仍保留。`processing_status`
+  由审核链路写为 `processing/completed/failed`，无 AI 时为 `manual`。
+
 ## 4. Agent 驱动检索
 
 ### 4.1 流程（`services/agent_search/`）
@@ -207,6 +227,7 @@ blurhash/created_at/published_at）、`total`、`query_time_ms`、`search_mode`�
 | 表 | 用途 | 关键字段 |
 |----|------|----------|
 | `moderation_reviews` | 每张照片的审核记录（可多次） | photo_id, status, tier, suggested_tier, rules/prefilter/escalation(JSON), final_decision, final_tier, reviewer_id, provider, model_id, latency_ms, tokens, cost_usd, error |
+| `upload_preflights` | 投稿小图预审与复用凭证 | user_id, photo_id, status, dhash, result(JSON), model/用量, expires_at, consumed_at |
 | `ai_usage_events` | 所有 AI 调用的用量与成本 | operation, provider, model_id, source, ref_type/ref_id, prompt/completion/total_tokens, cost_usd, latency_ms, success, error |
 | `agent_search_traces` | Agent 检索轨迹 | trace_id(unique), query, intent/facets/steps(JSON), result_count, clarify, explanation, model_id, latency_ms, total_tokens, cost_usd, error |
 
@@ -232,7 +253,7 @@ username/display_name 公开身份列）。
 AI_PROVIDER=openai_compatible
 OPENAI_COMPATIBLE_BASE_URL=http://<relay>/v1
 OPENAI_COMPATIBLE_API_KEY=<key>
-AI_VISION_MODEL=qwen3-vl-plus
+AI_VISION_MODEL=deepseek-v4.1-flash-1017
 AI_TEXT_MODEL=deepseek-v4.1-flash-1017
 AI_TIMEOUT=60
 AI_MAX_RETRIES=2
@@ -246,6 +267,11 @@ MODERATION_DAILY_CALL_BUDGET=0           # 0=不限；建议线上设上限做�
 MODERATION_DUPLICATE_HAMMING=5
 MODERATION_AUTO_TAGGING=true            # 审核即打标（同一次快筛输出标签/分类）
 AUTO_TAGGING_MAX_TAGS=6
+UPLOAD_PREFLIGHT_CONCURRENCY=2
+UPLOAD_PREFLIGHT_TTL_SECONDS=86400
+UPLOAD_PREFLIGHT_USER_LIMIT=30            # 每用户每 10 分钟
+UPLOAD_PREFLIGHT_DAILY_CALL_BUDGET=0      # 0=不限，线上可设熔断
+UPLOAD_PREFLIGHT_DHASH_THRESHOLD=5
 
 # 检索
 AGENT_SEARCH_ENABLED=true
@@ -264,7 +290,7 @@ AGENT_SEARCH_DAILY_CALL_BUDGET=0
 |------|----------|----------|
 | 渠道超时/5xx | 重试后失败 → review.failed，photo 保持 pending 进人工 | 降级 fast 词法检索，`fallback_reason` 说明 |
 | 429/限流 | 同上，不阻塞上传 | 同上 |
-| JSON 解析失败 | 自动重试一次；仍失败按 failed 处理 | planner 回退 heuristic，仍可返回结果 |
+| JSON 解析失败 | 当前渠道自动重试一次；仍失败可在总时限内切备用渠道，最终失败按 failed 处理 | planner 同样走有界备用渠道，最终回退 heuristic |
 | 超预算 | 抛 `AIBudgetExceeded`，按 failed 进人工 | 跳过 planner/explainer，走 fast |
 | 无 torch/pymilvus | 无影响 | vector step `skipped:no_vector_dep` |
 | 数据库异常 | worker 内捕获，不抛出到请求 | 返回 503/空结果，不 500 泄漏栈 |

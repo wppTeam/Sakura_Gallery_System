@@ -81,6 +81,7 @@ class PhotoResponse(PhotoInDB):
     # 人像隐私分级：normal | sensitive；sensitive 对外只给脱敏图（is_redacted=True）
     privacy_level: Optional[str] = None
     is_redacted: Optional[bool] = None
+    redacted_ready: Optional[bool] = None
     # 对象存储模式下的绝对预签名直链（None 表示前端回退同源 /api/... 媒体端点）。
     # 目的：省掉「同源 API → 307 → 对象存储」每张图一次的隧道往返。
     thumb_url: Optional[str] = None
@@ -109,7 +110,7 @@ class PhotoResponse(PhotoInDB):
             # Remove leading ./ if present (e.g. ./uploads/...)
             if v.startswith('./'):
                 v = v[2:]
-            return v
+        return v
 
 
 class PhotoListResponse(BaseModel):

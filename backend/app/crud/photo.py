@@ -80,6 +80,7 @@ async def get_photos(
     tag: Optional[str] = None,
     exclude_categories: Optional[List[str]] = None,
     exclude_sensitive: bool = False,
+    require_redacted_sensitive: bool = False,
     sort_by: str = "created_at",
     sort_order: str = "desc",
     campus: Optional[str] = None,
@@ -183,6 +184,22 @@ async def get_photos(
         condition = or_(
             Photo.privacy_level.is_(None),
             Photo.privacy_level != "sensitive",
+        )
+        query = query.where(condition)
+        count_query = count_query.where(condition)
+
+    if require_redacted_sensitive:
+        # 普通登录用户只能看到已有完整脱敏图的 sensitive 作品；
+        # normal 作品不受此条件影响，缺脱敏图也绝不回退到原始媒体。
+        condition = or_(
+            Photo.privacy_level.is_(None),
+            Photo.privacy_level != "sensitive",
+            and_(
+                Photo.redacted_path.isnot(None),
+                Photo.redacted_path != "",
+                Photo.redacted_thumb_path.isnot(None),
+                Photo.redacted_thumb_path != "",
+            ),
         )
         query = query.where(condition)
         count_query = count_query.where(condition)

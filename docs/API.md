@@ -1,6 +1,6 @@
 # 视觉北化 API 手册
 
-> 最后更新：2026-11-24
+> 最后更新：2026-12-10
 > 基础路径：`https://tkjs.buct.edu.cn/api/v1`（本地开发：`http://127.0.0.1:8000/api/v1`）
 
 ---
@@ -204,6 +204,18 @@ GET /api/v1/photos/{photo_id}/image/variant/{size}?format=webp|jpeg
 响应头：`Cache-Control: public, max-age=31536000, immutable`；
 本地模式 `FileResponse`，S3 模式 307 预签名跳转，均不经 Python 转发字节。
 
+### 投稿小图预审
+
+```http
+POST /api/v1/photos/preflight
+Authorization: Bearer {token}
+Content-Type: multipart/form-data
+```
+
+`file` 为前端生成的 JPEG 小图（≤2MB）。返回 `{id,status,suggestions,model_id,latency_ms,expires_at,error}`；
+`suggestions` 含 `title/description/tags/facets` 与人像、AIGC、版权、发布级别建议。
+图片只在内存处理，记录 24h 过期。失败时 `status=failed`，可手工填写、重试或跳过，不影响上传。
+
 ### 上传照片
 
 ```http
@@ -219,6 +231,9 @@ Content-Type: multipart/form-data
 | `file` | file | ✅ | JPEG / PNG / WebP / GIF，≤ `MAX_UPLOAD_SIZE` |
 | `title` | string | ❌ | 标题 |
 | `description` | string | ❌ | 描述 |
+| `classifications` | JSON | ❌ | 作者确认的 taxonomy 分类 |
+| `tags` | JSON 数组 | ❌ | 作者确认的自由标签，最多 10 个、每个 ≤20 字 |
+| `preflight_id` | uuid | ❌ | 本人有效预审记录；dHash 匹配时审核复用，不重复调用 VLM |
 | `aigc_declared` | bool | ✅ | **是否包含 AI 生成合成内容**（法定强制声明）。缺失返回 400 |
 | `aigc_model` / `aigc_provider` | string | ❌ | 生成模型 / 渠道 |
 | `aigc_prompt` | string | ❌ | 提示词（≤2000 字） |
@@ -226,7 +241,7 @@ Content-Type: multipart/form-data
 | `aigc_source_work_id` | uuid | ❌ | 图生图来源作品 |
 | `aigc_face_swap` | bool | ❌ | 换脸 / 人脸替换类 |
 | `consent_confirmed` | bool | ❌ | 图生图 / 换脸必须为 true，否则 400 |
-| `enable_ai` | bool | ❌ | 是否触发 AI 打标（默认由运行时配置决定） |
+| `enable_ai` | bool | ❌ | 是否进入 Agent 审核（默认 true）；false 时保持人工处理 |
 
 上传成功后服务端：生成 320/640/1080/1600/2400 五档 WebP+JPEG 变体与 LQIP、
 剥离 GPS、写 `photos.is_aigc/aigc_label/aigc_meta`、异步入审核队列（不阻塞响应）。
@@ -863,5 +878,8 @@ curl "http://127.0.0.1:8000/api/v1/photos/public?page_size=5"
 
 - `GET /api/v1/photos/public` 新增 `include_sensitive`（默认 false）；
   sensitive 作品默认不返回，显式开启且满足 `portrait_visibility` 时只给脱敏图。
-- 作品对象新增 `privacy_level` / `is_redacted`。
-- sensitive：匿名详情/媒体 404；登录非作者脱敏；原图与下载仅作者/审核员。
+- 作品对象新增 `privacy_level` / `is_redacted` / `redacted_ready`。
+- sensitive：匿名详情/媒体 404；登录非作者脱敏；原图与下载仅作者/审核员/白名单。
+  缺脱敏图时公共列表和详情均拒绝展示，不回退原图。
+- 管理员：`POST /api/v1/photos/{photo_id}/privacy`，body `{level:"sensitive"|"normal", reason}`；
+  可逆分层/恢复并写审计，转 sensitive 保留 approved、生成脱敏图并同步自动策展。

@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Literal, Optional
 
@@ -32,6 +32,7 @@ from app.models.ai_analysis import AIAnalysisTask
 from app.models.appeal import PhotoAppeal
 from app.models.photo import Photo
 from app.models.system_config import PortraitVisibility
+from app.models.upload_preflight import UploadPreflight
 from app.models.user import User
 from app.schemas.ai_analysis import AIAnalysisTaskCreate, AIAnalysisTaskResponse, AIApplyResponse
 from app.schemas.appeal import AppealCreate, AppealReceipt, AppealResponse
@@ -49,6 +50,7 @@ from app.schemas.photo import (
 )
 from app.schemas.search import SearchInterpretRequest, SearchInterpretResponse
 from app.schemas.taxonomy import PhotoClassificationUpdateSchema
+from app.schemas.upload_preflight import UploadPreflightResponse
 from app.services.ai_tasks import (
     apply_ai_analysis_task,
     create_ai_analysis_task,
@@ -62,6 +64,7 @@ from app.services.runtime_settings import get_runtime_settings
 from app.services.search_interpreter import get_search_interpreter
 from app.services.storage import cleanup_staged_files, get_storage, stage_photo_upload
 from app.services import privacy
+from app.services import upload_preflight as preflight_service
 from app.services.visual_similarity import find_similar_photos
 from app.services.photo_navigation import get_neighbors
 from slowapi import Limiter
@@ -78,17 +81,20 @@ from app.services.taxonomy import (
     set_photo_classifications,
 )
 from app.services.audit import log_audit
+from app.services.curation import sync_photo_curation
 from app.services.notification import notify_user as send_notification
 
 settings = get_settings()
 
 # 申诉提交限流：防止刷接口（同一作者同一作品另有 pending 唯一约束兜底）。
 _appeal_limiter = Limiter(key_func=get_remote_address)
+_preflight_limiter = Limiter(key_func=get_remote_address)
 
 
 # 进程内上传处理信号量：每 worker 同时只处理 N 张原图（见 settings.UPLOAD_PROCESS_CONCURRENCY）。
 # 懒创建是为了绑定当前事件循环（TestClient/uvicorn 都会调用）。
 _upload_semaphores: Dict[int, asyncio.Semaphore] = {}
+_preflight_semaphores: Dict[int, asyncio.Semaphore] = {}
 
 
 def _get_upload_semaphore() -> asyncio.Semaphore:
@@ -100,6 +106,16 @@ def _get_upload_semaphore() -> asyncio.Semaphore:
         sem = asyncio.Semaphore(max(1, settings.UPLOAD_PROCESS_CONCURRENCY))
         _upload_semaphores[id(loop)] = sem
     return sem
+
+
+def _get_preflight_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _preflight_semaphores.get(id(loop))
+    if sem is None:
+        sem = asyncio.Semaphore(max(1, settings.UPLOAD_PREFLIGHT_CONCURRENCY))
+        _preflight_semaphores[id(loop)] = sem
+    return sem
+
 
 # 《人工智能生成合成内容标识办法》要求：AIGC 投稿必须显式声明并展示角标；
 # 图生图/换脸类还需额外确认被摄者同意，且一律进 L2 前审。
@@ -119,6 +135,11 @@ _AIGC_FACE_SWAP_KEYWORDS = (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+class PhotoPrivacyUpdate(BaseModel):
+    level: Literal["normal", "sensitive"]
+    reason: str = Field(min_length=2, max_length=500)
 
 
 def is_reviewer(user: Optional[User]) -> bool:
@@ -309,8 +330,8 @@ def _photo_common_dict(photo: Photo, *, redact: bool = False) -> dict:
     路径换成强模糊脱敏图，并去掉响应式变体（脱敏图只有一档 1600）。
     """
     use_redacted = bool(redact) and privacy.is_sensitive(photo)
-    redacted_path = photo.redacted_path or photo.compressed_path
-    redacted_thumb = photo.redacted_thumb_path or redacted_path
+    redacted_path = photo.redacted_path if use_redacted else None
+    redacted_thumb = photo.redacted_thumb_path if use_redacted else None
     # 公开安全的展示图（normal 作品，或 sensitive 的脱敏图）用长 TTL 稳定直链，让浏览器
     # 跨跳转命中磁盘缓存；sensitive 非脱敏（作者/审核员视角 redact=False）保持短 TTL，
     # 绝不给非脱敏敏感图发长寿命直链。
@@ -323,7 +344,7 @@ def _photo_common_dict(photo: Photo, *, redact: bool = False) -> dict:
         "author": photo.author or _parse_photo_author(photo.description),
         "description": photo.description,
         "uploader_id": photo.uploader_id,
-        "original_path": redacted_path if use_redacted else photo.original_path,
+        "original_path": (redacted_path or "") if use_redacted else photo.original_path,
         "processed_path": redacted_path if use_redacted else photo.processed_path,
         "thumb_path": redacted_thumb if use_redacted else photo.thumb_path,
         "compressed_path": redacted_path if use_redacted else photo.compressed_path,
@@ -354,6 +375,7 @@ def _photo_common_dict(photo: Photo, *, redact: bool = False) -> dict:
         # 人像隐私分级：sensitive 作品对外只给脱敏图
         "privacy_level": photo.privacy_level or privacy.PRIVACY_NORMAL,
         "is_redacted": bool(use_redacted),
+        "redacted_ready": privacy.has_redacted_media(photo) if privacy.is_sensitive(photo) else None,
         # 绝对媒体直链（仅对象存储模式）：非 None 时前端直接用它，省掉
         # 「同源 API → 307 → 对象存储」的隧道往返；None 表示回退同源路径。
         "thumb_url": direct_media_url(
@@ -591,6 +613,11 @@ async def list_public_photos(
         kind=kind,
         exclude_categories=["Portrait"] if should_filter_portrait else None,
         exclude_sensitive=kind == "aigc" or not show_sensitive,
+        require_redacted_sensitive=(
+            show_sensitive
+            and not privacy.has_sensitive_access(current_user)
+            and not is_reviewer(current_user)
+        ),
         sort_by=sort_by,
         sort_order=sort_order,
         interpretation=interpretation,
@@ -639,6 +666,8 @@ async def get_public_photo(
         if current_user is None:
             raise HTTPException(status_code=404, detail="Photo not found")
         redact = privacy.should_redact_for_viewer(photo, current_user)
+        if redact and not privacy.has_redacted_media(photo):
+            raise HTTPException(status_code=404, detail="该作品的脱敏图暂不可用")
         return await serialize_photo(
             db, photo, redact=redact, uploader_username=uploader_username
         )
@@ -836,6 +865,39 @@ async def download_photo(
     return get_storage().build_media_response(photo.original_path, download_name=photo.filename)
 
 
+@router.post("/preflight", response_model=UploadPreflightResponse)
+@_preflight_limiter.limit("60/10minute")
+async def preflight_photo(
+    request: Request,
+    file: UploadFile = File(..., description="浏览器生成的小尺寸预览图"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """选图后生成可编辑建议；失败不阻断后续正式上传。"""
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="预审文件必须是图片")
+    if not await preflight_service.enforce_user_limit(db, current_user.id):
+        raise HTTPException(status_code=429, detail="预审请求较多，请稍后再试；也可以直接手工填写")
+
+    now = datetime.utcnow()
+    preflight = UploadPreflight(
+        user_id=current_user.id,
+        expires_at=now + timedelta(seconds=settings.UPLOAD_PREFLIGHT_TTL_SECONDS),
+    )
+    db.add(preflight)
+    await preflight_service.cleanup_expired_preflights(db)
+    data = await file.read(settings.UPLOAD_PREFLIGHT_MAX_BYTES + 1)
+    await file.close()
+    try:
+        async with _get_preflight_semaphore():
+            await preflight_service.run_preflight(db, preflight, data)
+    except preflight_service.PreflightInputError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
+    return preflight_service.preflight_payload(preflight)
+
+
 @router.post("/upload", response_model=PhotoUploadResponse, status_code=status.HTTP_201_CREATED)
 async def upload_photo(
     background_tasks: BackgroundTasks,
@@ -848,6 +910,8 @@ async def upload_photo(
     campus: Optional[str] = Form(None),
     classifications: Optional[str] = Form(None),
     enable_ai: bool = Form(True),
+    preflight_id: Optional[str] = Form(None),
+    tags: Optional[str] = Form(None),
     # —— AIGC 法定标识：必须显式声明（不传即拒绝）——
     aigc_declared: Optional[bool] = Form(
         None, description="是否包含 AI 生成合成内容（必填：true/false）"
@@ -922,6 +986,24 @@ async def upload_photo(
             raise HTTPException(status_code=400, detail="classifications must be a JSON object")
         parsed_classifications = parsed
 
+    parsed_tags: list[str] | None = None
+    if tags is not None:
+        try:
+            raw_tags = json.loads(tags)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail="tags must be a JSON array") from exc
+        if not isinstance(raw_tags, list):
+            raise HTTPException(status_code=400, detail="tags must be a JSON array")
+        parsed_tags = list(
+            dict.fromkeys(
+                item.strip()
+                for item in raw_tags
+                if isinstance(item, str) and item.strip()
+            )
+        )
+        if len(parsed_tags) > 10 or any(len(item) > 20 for item in parsed_tags):
+            raise HTTPException(status_code=400, detail="最多 10 个标签，每个标签不超过 20 字")
+
     staged_original_path = None
     staged_thumb_path = None
     try:
@@ -967,7 +1049,11 @@ async def upload_photo(
         if spectrum_meta:
             stored_exif["_spectrum"] = spectrum_meta
 
-        processing_status = "pending" if enable_ai and runtime_settings.ai_enabled else "manual"
+        processing_status = (
+            "pending"
+            if enable_ai and runtime_settings.ai_enabled and settings.MODERATION_ENABLED
+            else "manual"
+        )
         photo = await photo_crud.create_photo(
             db,
             {
@@ -1012,20 +1098,38 @@ async def upload_photo(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             await db.commit()
 
-        if enable_ai and runtime_settings.ai_enabled:
-            task = await create_ai_analysis_task(
-                db,
-                photo=photo,
-                requested_by_id=current_user.id,
-                provider=runtime_settings.ai_provider,
-                model_id=runtime_settings.ai_model_id,
-            )
-            dispatch_ai_analysis_task(background_tasks, task.id)
+        if parsed_tags is not None:
+            tag_ids = []
+            for tag_name in parsed_tags:
+                tag = await tag_crud.get_or_create_tag(db, tag_name)
+                tag_ids.append(tag.id)
+            await photo_crud.add_tags_to_photo(db, photo.id, tag_ids)
 
-        # AI 审核入队：先持久化 queued 记录（重启不丢），再尽力立即执行
-        if settings.MODERATION_ENABLED:
+        reusable_preflight = None
+        if enable_ai and runtime_settings.ai_enabled and settings.MODERATION_ENABLED:
+            reusable_preflight = await preflight_service.reusable_preflight(
+                db,
+                preflight_id,
+                user_id=current_user.id,
+                formal_dhash=processing_result.get("dhash"),
+            )
+            if reusable_preflight is not None:
+                confirmed = dict(reusable_preflight.result or {})
+                confirmed["title"] = photo.title
+                confirmed["description"] = photo.description
+                if parsed_tags is not None:
+                    confirmed["tags"] = parsed_tags
+                reusable_preflight.result = confirmed
+                await preflight_service.consume_preflight(db, reusable_preflight, photo.id)
+
+            # 审核是唯一的上传后 AI 分析入口；旧 AIAnalysisTask 保留给历史记录与管理端。
             try:
-                await enqueue_moderation(db, background_tasks, photo.id)
+                await enqueue_moderation(
+                    db,
+                    background_tasks,
+                    photo.id,
+                    preflight_id=reusable_preflight.id if reusable_preflight else None,
+                )
             except Exception:  # noqa: BLE001 - 审核属增强链路，不能回滚上传
                 logger.warning("moderation enqueue failed: photo=%s", photo.id, exc_info=True)
 
@@ -1404,6 +1508,43 @@ async def get_photo(
     if not is_reviewer(current_user) and photo.uploader_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized to access this photo")
     return await serialize_photo_admin(db, photo)
+
+
+@router.post("/{photo_id}/privacy", response_model=PhotoResponse)
+async def update_photo_privacy(
+    photo_id: str,
+    payload: PhotoPrivacyUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_user),
+):
+    """可逆的人像分层：标敏感不脱敏成功也不向匿名公开，恢复普通保留脱敏文件。"""
+    photo = await photo_crud.get_photo(db, photo_id)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    reason = payload.reason.strip()
+    if len(reason) < 2:
+        raise HTTPException(status_code=400, detail="请填写分级或恢复理由")
+
+    if payload.level == "sensitive":
+        await privacy.mark_photo_sensitive(db, photo, reason=f"admin.manual: {reason}")
+    else:
+        privacy.mark_photo_normal(photo, reason=f"admin.manual: {reason}")
+    await sync_photo_curation(db, photo)
+    await log_audit(
+        db,
+        user_id=current_user.id,
+        action="photo.privacy",
+        resource_type="photo",
+        resource_id=photo.id,
+        detail=json.dumps(
+            {"level": payload.level, "reason": reason},
+            ensure_ascii=False,
+        ),
+        request=request,
+    )
+    await db.commit()
+    return await serialize_photo_admin(db, await photo_crud.get_photo_with_tags(db, photo_id))
 
 
 @router.patch("/{photo_id}", response_model=PhotoResponse)

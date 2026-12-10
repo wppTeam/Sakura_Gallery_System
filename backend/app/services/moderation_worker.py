@@ -55,6 +55,7 @@ async def run_moderation(
     *,
     force: bool = False,
     review_id: str | None = None,
+    preflight_id: str | None = None,
 ) -> ModerationReview | None:
     """执行一次（可重试的）审核并提交事务，返回最终 review（照片不存在返回 None）。"""
     if not settings.MODERATION_ENABLED:
@@ -88,11 +89,21 @@ async def run_moderation(
             db.add(review)
             await db.flush()
 
+        linked_preflight_id = preflight_id
+        if not linked_preflight_id and isinstance(review.rules, dict):
+            linked_preflight_id = review.rules.get("_preflight_id")
+        from app.services.upload_preflight import preflight_for_review
+
+        preflight = await preflight_for_review(db, linked_preflight_id)
+
         attempts = max(1, int(settings.MODERATION_RETRY or 0) + 1)
         result: ModerationReview | None = None
         try:
             for attempt in range(1, attempts + 1):
-                result = await moderate_photo(db, photo, review)
+                if preflight is not None:
+                    result = await moderate_photo(db, photo, review, preflight=preflight)
+                else:
+                    result = await moderate_photo(db, photo, review)
                 if result.status == "completed":
                     break
                 # 预算耗尽 / 渠道未配置：重试无意义，直接进人工队列
@@ -256,6 +267,7 @@ async def _ensure_queued_review(
     *,
     force: bool = False,
     review_id: str | None = None,
+    preflight_id: str | None = None,
 ) -> ModerationReview | None:
     """确保该照片有一条 queued 状态的审核记录（持久化后才可能被 worker 兜底消费）。"""
     review: ModerationReview | None = None
@@ -278,6 +290,10 @@ async def _ensure_queued_review(
         review = ModerationReview(photo_id=photo_id, status="queued")
         db.add(review)
         await db.flush()
+    if preflight_id:
+        rules = dict(review.rules or {})
+        rules["_preflight_id"] = preflight_id
+        review.rules = rules
     await db.commit()
     await db.refresh(review)
     return review
@@ -290,6 +306,7 @@ async def enqueue_moderation(
     *,
     force: bool = False,
     review_id: str | None = None,
+    preflight_id: str | None = None,
 ) -> bool:
     """持久化入队 + 尽力立即执行（Celery / BackgroundTasks / asyncio）。
 
@@ -305,7 +322,7 @@ async def enqueue_moderation(
     if db is not None and (settings.MODERATION_QUEUE_MODE or "durable").lower() == "durable":
         try:
             review = await _ensure_queued_review(
-                db, photo_id, force=force, review_id=review_id
+                db, photo_id, force=force, review_id=review_id, preflight_id=preflight_id
             )
             if review is not None:
                 queued_id = review.id
@@ -317,7 +334,12 @@ async def enqueue_moderation(
         if celery_app is not None and queue_backend == "celery":
             celery_app.send_task(
                 CELERY_TASK_NAME,
-                kwargs={"photo_id": photo_id, "force": force, "review_id": queued_id},
+                kwargs={
+                    "photo_id": photo_id,
+                    "force": force,
+                    "review_id": queued_id,
+                    "preflight_id": preflight_id,
+                },
             )
             logger.info("moderation enqueued to celery: photo=%s", photo_id)
             return True
@@ -331,10 +353,15 @@ async def enqueue_moderation(
             photo_id,
             force=force,
             review_id=queued_id,
+            preflight_id=preflight_id,
         )
         return True
     try:
-        asyncio.create_task(run_moderation(photo_id, force=force, review_id=queued_id))
+        asyncio.create_task(
+            run_moderation(
+                photo_id, force=force, review_id=queued_id, preflight_id=preflight_id
+            )
+        )
         return True
     except RuntimeError:
         logger.warning("no event loop to run moderation for photo=%s", photo_id)

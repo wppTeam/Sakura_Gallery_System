@@ -3,7 +3,7 @@
 三层职责：
 
 1. **规则前置**（``moderation_rules``，不花模型钱）：GPS / 文件 / 查重命中即硬拦；
-2. **快筛 VLM**（qwen3-vl-plus）：对每张非硬拦照片给出结构化风险 JSON；
+2. **快筛 VLM**（默认 deepseek-v4.1-flash-1017，Qwen 备用）：对每张非硬拦照片给出结构化风险与填表 JSON；
 3. **复核推理**（deepseek-v4.1-flash）：只处理快筛判 L2 / 低置信度 / 敏感内容样本。
 
 本模块只负责“得出结论并存进 ``moderation_reviews``”，**不 commit**——
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +35,9 @@ from app.services.ai_client import (
     encode_image_base64,
 )
 from app.services.storage import get_storage
+
+if TYPE_CHECKING:
+    from app.models.upload_preflight import UploadPreflight
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -91,6 +94,12 @@ def _as_copyright_risk(value: Any) -> str:
 def _as_reason(value: Any, limit: int = 500) -> str:
     text = str(value or "").strip()
     return text[:limit]
+
+
+def _as_optional_text(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value.strip()[:limit] or None
 
 
 def _prompt_rules(result: moderation_rules.RuleResult) -> dict[str, Any]:
@@ -176,6 +185,8 @@ def normalize_prefilter(data: dict[str, Any] | None) -> dict[str, Any]:
         "suggested_tier": suggested_tier,
         "confidence": _as_confidence(data.get("confidence")),
         "reason": _as_reason(data.get("reason")),
+        "title": _as_optional_text(data.get("title"), 200),
+        "description": _as_optional_text(data.get("description"), 500),
         "caption": suggestions["caption"],
         "tags": suggestions["tags"],
         "facets": suggestions["facets"],
@@ -353,6 +364,7 @@ async def _run_prefilter(
         max_tokens=int(settings.MODERATION_PREFILTER_MAX_TOKENS or 1024),
         temperature=float(settings.MODERATION_PREFILTER_TEMPERATURE or 0.1),
         timeout=PREFILTER_TIMEOUT_SECONDS,
+        fallback_models=["qwen3-vl-plus"],
         ref_type="photo",
         ref_id=photo.id,
     )
@@ -399,6 +411,8 @@ async def moderate_photo(
     db: AsyncSession,
     photo: Photo,
     review: ModerationReview | None = None,
+    *,
+    preflight: UploadPreflight | None = None,
 ) -> ModerationReview:
     """对一张照片执行完整审核流水线，返回已 flush 的 ModerationReview。
 
@@ -416,6 +430,7 @@ async def moderate_photo(
     review.photo_id = photo.id
     review.status = "running"
     review.error = None
+    photo.processing_status = "processing"
     usage = _UsageMeter()
 
     try:
@@ -444,14 +459,31 @@ async def moderate_photo(
             review.status = "completed"
             review.escalation = None
             review.prefilter = None
+            photo.processing_status = "completed"
             usage.apply(review)
             await db.flush()
             return review
 
-        # 第二层：快筛
-        prefilter, prefilter_result = await _run_prefilter(db, photo, rule_result)
-        review.prefilter = prefilter
-        usage.add(prefilter_result)
+        # 第二层：快筛；已确认归属与内容匹配的投稿预审结果直接复用，不重复扣费。
+        if preflight is not None:
+            prefilter = normalize_prefilter(preflight.result)
+            review.prefilter = prefilter
+            usage.provider = preflight.provider
+            usage.model_id = preflight.model_id
+            usage.latency_ms = preflight.latency_ms or 0
+            usage.prompt_tokens = preflight.prompt_tokens or 0
+            usage.completion_tokens = preflight.completion_tokens or 0
+            usage.cost_usd = preflight.cost_usd or 0.0
+            rules_payload["preflight"] = {
+                "id": preflight.id,
+                "reused": True,
+                "dhash": preflight.dhash,
+            }
+            review.rules = dict(rules_payload)
+        else:
+            prefilter, prefilter_result = await _run_prefilter(db, photo, rule_result)
+            review.prefilter = prefilter
+            usage.add(prefilter_result)
 
         # 人像隐私分级：快筛判定含可识别人像 → 标记 sensitive 并生成脱敏图，
         # 之后公共端默认不展示、只给脱敏版本（失败不阻断审核）。
@@ -503,6 +535,7 @@ async def moderate_photo(
 
         review.tier = tier
         review.status = "completed"
+        photo.processing_status = "completed"
         usage.apply(review)
 
         if not bool(getattr(photo, "is_aigc", False)) and _can_auto_approve(
@@ -524,6 +557,7 @@ async def moderate_photo(
     except Exception as exc:
         logger.warning("moderation failed for photo=%s", photo.id, exc_info=True)
         review.status = "failed"
+        photo.processing_status = "failed"
         review.error = f"{exc.__class__.__name__}: {exc}"[:1000]
         # 有结论就保留；完全没结论时至少 L1，等 worker 重试或人工处理
         if not review.tier or review.tier == "L0":

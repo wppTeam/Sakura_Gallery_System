@@ -302,23 +302,48 @@
                 <span class="section-badge">02</span>
                 <div class="card-head-copy">
                   <h2 class="card-title">作品信息</h2>
-                  <p class="card-sub">批量设置会应用到本次投稿的所有图片。</p>
+                  <p class="card-sub">{{ activeItem ? `正在编辑：${activeItem.file.name}` : '选图后 Agent 会预填信息；也可用「应用至全部」批量设置。' }}</p>
                 </div>
               </header>
 
               <div class="draft-bar">
                 <span class="draft-status" role="status" aria-live="polite">{{ draftStatus }}</span>
-                <button type="button" class="link-btn" @click="clearDraft">清除草稿</button>
+                <div class="draft-actions">
+                  <button
+                    v-if="activeItem"
+                    type="button"
+                    class="link-btn"
+                    @click="uploadStore.applyMetadataToAll(formMetadata, activeTags)"
+                  >
+                    应用至全部
+                  </button>
+                  <button type="button" class="link-btn" @click="clearDraft">清除草稿</button>
+                </div>
               </div>
               <p class="draft-privacy">
                 仅在本机保存标题、描述和分类；署名、AI 信息、声明、同意勾选与图片不会保存。
               </p>
 
+              <div v-if="activeItem" class="preflight-status" aria-live="polite">
+                <span>{{ preflightStatusText }}</span>
+                <button
+                  v-if="activeItem.preflightStatus === 'failed'"
+                  type="button"
+                  class="link-btn"
+                  @click="uploadStore.retryPreflight(activeIndex)"
+                >
+                  重试预审
+                </button>
+              </div>
+              <n-alert v-if="activeRisk" type="warning" :bordered="false" class="preflight-risk">
+                {{ activeRisk }}。AI 判断仅供确认，不会替你勾选声明或授权。
+              </n-alert>
+
               <div class="field-grid">
                 <label class="field">
                   <span class="field-label">标题</span>
                   <n-input
-                    v-model:value="metadata.title"
+                    v-model:value="formMetadata.title"
                     maxlength="200"
                     show-count
                     placeholder="给作品起个名字（可留空，默认用文件名）"
@@ -327,7 +352,7 @@
                 <label class="field">
                   <span class="field-label">署名</span>
                   <n-input
-                    v-model:value="metadata.author"
+                    v-model:value="formMetadata.author"
                     maxlength="100"
                     placeholder="作者署名（默认用昵称）"
                   />
@@ -337,13 +362,19 @@
               <label class="field">
                 <span class="field-label">描述</span>
                 <n-input
-                  v-model:value="metadata.description"
+                  v-model:value="formMetadata.description"
                   type="textarea"
                   :rows="3"
                   maxlength="500"
                   show-count
                   placeholder="补充拍摄地点、故事或创作说明（可留空）"
                 />
+              </label>
+
+              <label class="field" v-if="activeItem">
+                <span class="field-label">标签</span>
+                <n-dynamic-tags v-model:value="activeTags" :max="10" />
+                <span class="field-hint">Agent 会给出标签建议；回车添加，最多 10 个，可直接删除。</span>
               </label>
 
               <div v-if="taxonomyMetadataFields.length" class="field-grid">
@@ -354,12 +385,12 @@
                 >
                   <span class="field-label">{{ field.label }}</span>
                   <n-select
-                    v-model:value="metadata.classifications[field.key]"
+                    v-model:value="formMetadata.classifications[field.key]"
                     :options="classificationOptions(field.key)"
                     :multiple="isMultipleFacet(field.key)"
                     clearable
                     filterable
-                    :placeholder="`为所有照片设置${field.label}`"
+                    :placeholder="`当前图片的${field.label}`"
                   />
                 </label>
               </div>
@@ -369,15 +400,15 @@
                   <div class="field-grid">
                     <label class="field">
                       <span class="field-label">旧季节</span>
-                      <n-select v-model:value="metadata.season" :options="seasonOptions" clearable placeholder="兼容旧 season 字段" />
+                      <n-select v-model:value="formMetadata.season" :options="seasonOptions" clearable placeholder="兼容旧 season 字段" />
                     </label>
                     <label class="field">
                       <span class="field-label">旧类别</span>
-                      <n-select v-model:value="metadata.category" :options="categoryOptions" clearable placeholder="兼容旧 category 字段" />
+                      <n-select v-model:value="formMetadata.category" :options="categoryOptions" clearable placeholder="兼容旧 category 字段" />
                     </label>
                     <label class="field">
                       <span class="field-label">旧校区</span>
-                      <n-select v-model:value="metadata.campus" :options="campusOptions" clearable placeholder="兼容旧 campus 字段" />
+                      <n-select v-model:value="formMetadata.campus" :options="campusOptions" clearable placeholder="兼容旧 campus 字段" />
                     </label>
                   </div>
                 </n-collapse-item>
@@ -547,7 +578,16 @@
                   我确认有权发布这些作品；涉及人像时已取得被摄者同意，并同意上述授权（必选）
                 </n-checkbox>
               </div>
-              <p v-if="!aigcReady" class="submit-hint">
+              <p v-if="preflightBusyCount" class="submit-hint">
+                <n-icon :component="SparklesOutline" :size="14" />
+                <span>
+                  还有 {{ preflightBusyCount }} 张正在预审。
+                  <button type="button" class="link-btn" @click="uploadStore.skipPendingPreflights">
+                    跳过等待并保留当前填写
+                  </button>
+                </span>
+              </p>
+              <p v-else-if="!aigcReady" class="submit-hint">
                 <n-icon :component="AlertCircleOutline" :size="14" />
                 <span>
                   请先完成 AI 生成声明{{ aigcConsentRequired && !aigc.consentConfirmed ? '，并确认已获得被摄者同意' : '' }}
@@ -609,6 +649,7 @@ import { useAuthStore } from '../stores/auth'
 import { fetchPublicPhotos, type PublicPhoto } from '../api/public'
 import { getPublicTaxonomy, type TaxonomyFacet } from '../api/taxonomy'
 import { FACET_LABELS, flattenTaxonomyOptions, sanitizeTaxonomySelection } from '../utils/taxonomy'
+import type { PhotoMetadataForm } from '../utils/uploadMetadata'
 import { SEASON_OPTIONS, CATEGORY_OPTIONS, CAMPUS_OPTIONS } from '../constants/options'
 
 const router = useRouter()
@@ -625,6 +666,7 @@ const {
   pendingCount,
   successCount,
   errorCount,
+  preflightBusyCount,
 } = storeToRefs(uploadStore)
 
 const publishConfirmed = ref(false)
@@ -692,12 +734,12 @@ function currentDraft(): UploadDraft {
   return {
     version: 1,
     savedAt: new Date().toISOString(),
-    title: metadata.value.title ?? '',
-    description: metadata.value.description ?? '',
-    season: metadata.value.season,
-    category: metadata.value.category,
-    campus: metadata.value.campus,
-    classifications: { ...metadata.value.classifications },
+    title: formMetadata.value.title ?? '',
+    description: formMetadata.value.description ?? '',
+    season: formMetadata.value.season,
+    category: formMetadata.value.category,
+    campus: formMetadata.value.campus,
+    classifications: { ...formMetadata.value.classifications },
   }
 }
 
@@ -745,6 +787,11 @@ function scheduleDraftSave() {
   draftTimer = setTimeout(saveDraft, 400)
 }
 
+function replaceFormMetadata(value: PhotoMetadataForm) {
+  if (activeItem.value) activeItem.value.metadata = value
+  else metadata.value = value
+}
+
 function restoreDraft() {
   draftReady = false
   if (!draftStorageKey.value) {
@@ -768,15 +815,15 @@ function restoreDraft() {
       }
     })
     draftSuspended = true
-    metadata.value = {
-      ...metadata.value,
+    replaceFormMetadata({
+      ...formMetadata.value,
       title: draft.title.slice(0, 200) || null,
       description: draft.description.slice(0, 500) || null,
       season: typeof draft.season === 'string' ? draft.season : null,
       category: typeof draft.category === 'string' ? draft.category : null,
       campus: typeof draft.campus === 'string' ? draft.campus : null,
       classifications,
-    }
+    })
     draftStatus.value = '已恢复本机草稿'
     queueMicrotask(() => {
       draftSuspended = false
@@ -793,22 +840,21 @@ function clearDraft() {
   draftSuspended = true
   if (draftTimer) clearTimeout(draftTimer)
   removeDraftStorage()
-  metadata.value = {
-    ...metadata.value,
+  replaceFormMetadata({
+    ...formMetadata.value,
     title: null,
     description: null,
     season: null,
     category: null,
     campus: null,
     classifications: {},
-  }
+  })
   draftStatus.value = '草稿已清除'
   queueMicrotask(() => {
     draftSuspended = false
   })
 }
 
-watch(metadata, scheduleDraftSave, { deep: true })
 watch(draftStorageKey, (key, previousKey) => {
   if (key && key !== previousKey) restoreDraft()
 })
@@ -853,6 +899,38 @@ const imgLoaded = ref(false)
 const activeItem = computed<FileItem | null>(() => {
   return fileList.value[activeIndex.value] ?? fileList.value[0] ?? null
 })
+
+const formMetadata = computed<PhotoMetadataForm>(() =>
+  activeItem.value?.metadata ?? metadata.value,
+)
+const activeTags = computed<string[]>({
+  get: () => activeItem.value?.tags ?? [],
+  set: (tags) => {
+    if (activeItem.value) activeItem.value.tags = tags
+  },
+})
+const preflightStatusText = computed(() => {
+  switch (activeItem.value?.preflightStatus) {
+    case 'queued': return '等待 AI 预审'
+    case 'running': return 'Agent 正在看图并填写信息…'
+    case 'completed': return 'AI 建议已填入，请逐项确认'
+    case 'failed': return activeItem.value?.preflightError || '预审失败，可手工填写或重试'
+    case 'skipped': return '已跳过预审，将使用当前填写的信息'
+    default: return ''
+  }
+})
+const activeRisk = computed(() => {
+  const suggestions = activeItem.value?.preflightResponse?.suggestions
+  if (!suggestions) return ''
+  const risks = []
+  if (suggestions.has_identifiable_person) risks.push('含可识别人像，发布后将进入人像分层')
+  if (suggestions.likely_aigc) risks.push('疑似 AI 生成，请核对下方的作者声明')
+  if (suggestions.sensitive_content || suggestions.suggested_tier === 'L2') risks.push('需要人工预审')
+  if (suggestions.copyright_risk === 'high' || suggestions.copyright_risk === 'medium') risks.push('存在版权确认事项')
+  return risks.join('；')
+})
+
+watch(formMetadata, scheduleDraftSave, { deep: true })
 
 watch(
   () => fileList.value.length,
@@ -923,7 +1001,7 @@ const uploadStageNote = computed(() => {
     return '服务器正在解码、生成预览并写入存储；收到成功响应后才会开始下一张。'
   }
   const loaded = formatFileSize(item.file.size * item.progress / 100)
-  return `已发送 ${loaded} / ${formatFileSize(item.file.size)}。请勿刷新；修改右侧信息会应用到尚未开始的图片。`
+  return `已发送 ${loaded} / ${formatFileSize(item.file.size)}。请勿刷新；切换缩略图可逐图修改，「应用至全部」用于批量设置。`
 })
 
 const allUploaded = computed(() => {
@@ -944,11 +1022,13 @@ const errorItems = computed(() =>
 const canSubmit = computed(() =>
   (pendingCount.value > 0 || errorCount.value > 0)
   && !uploading.value
+  && preflightBusyCount.value === 0
   && aigcReady.value
   && publishConfirmed.value,
 )
 const submitButtonText = computed(() => {
   if (uploading.value) return '正在上传…'
+  if (preflightBusyCount.value) return `AI 预审中 (${preflightBusyCount.value})`
   if (pendingCount.value) return `开始上传 (${pendingCount.value}/${fileList.value.length})`
   return `重试失败 (${errorCount.value})`
 })
@@ -1047,9 +1127,9 @@ function clearAll() {
 
 function sanitizeMetadata() {
   if (taxonomyFacets.value.length) {
-    metadata.value.classifications = sanitizeTaxonomySelection(
+    formMetadata.value.classifications = sanitizeTaxonomySelection(
       taxonomyFacets.value,
-      metadata.value.classifications,
+      formMetadata.value.classifications,
     )
   }
 }
@@ -1115,6 +1195,7 @@ onMounted(async () => {
   void loadRecentWorks()
   try {
     taxonomyFacets.value = await getPublicTaxonomy()
+    uploadStore.setTaxonomyFacets(taxonomyFacets.value)
   } catch (error) {
     console.error('加载分类失败:', error)
   }
@@ -1906,6 +1987,35 @@ onBeforeUnmount(() => {
   color: var(--faint);
   font-size: 11px;
   line-height: 1.6;
+}
+
+.draft-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 12px;
+}
+
+.preflight-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--sakura-wash);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.preflight-risk {
+  margin: 0 0 14px;
+  font-size: 12px;
+}
+
+.preflight-risk :deep(.n-alert-body) {
+  line-height: 1.65;
 }
 
 .field-grid {

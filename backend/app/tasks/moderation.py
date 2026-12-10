@@ -17,6 +17,11 @@ if celery_app is not None:
         photo_id: str,
         force: bool = False,
         review_id: str | None = None,
+        preflight_id: str | None = None,
     ) -> None:
         """Celery 入口：在 worker 进程里跑一次完整审核。"""
-        asyncio.run(run_moderation(photo_id, force=force, review_id=review_id))
+        asyncio.run(
+            run_moderation(
+                photo_id, force=force, review_id=review_id, preflight_id=preflight_id
+            )
+        )

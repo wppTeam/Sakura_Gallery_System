@@ -4,7 +4,7 @@
 通过这里的 `chat_json` 发起，以保证：
 
 - **一处解析 provider**：按 DB 默认/启用顺序尝试，最后才回退到 .env 渠道；
-- **一处兜底**：超时 / 429 / 5xx 可在有界总时限内切换渠道，4xx 与 JSON 业务错误不切；
+- **一处兜底**：超时 / 429 / 5xx 可在有界总时限内切换渠道；JSON 修复失败后也可切换，4xx 与响应信封错误不切；
 - **一处记量**：每个实际尝试的渠道写 `ai_usage_events`（flush 不 commit，随调用方事务提交）；
 - **一处预算**：按 operation 前缀匹配日调用上限（0 = 不限），超限抛 `AIBudgetExceeded`。
 
@@ -234,6 +234,7 @@ async def _resolve_target(
 
 _BUDGET_ATTRS: tuple[tuple[str, str], ...] = (
     ("moderation.", "MODERATION_DAILY_CALL_BUDGET"),
+    ("upload.preflight", "UPLOAD_PREFLIGHT_DAILY_CALL_BUDGET"),
     ("agent_search.", "AGENT_SEARCH_DAILY_CALL_BUDGET"),
     ("embedding.", "EMBEDDING_DAILY_CALL_BUDGET"),
 )
@@ -874,8 +875,18 @@ async def chat_json(
                 ref_type=ref_type,
                 ref_id=ref_id,
             )
-        except AIJSONError:
-            raise
+        except AIJSONError as exc:
+            # 当前渠道已完成 JSON 修复重试仍不可用；在总时限内尝试下一兼容渠道。
+            # 与 4xx / 非法响应信封不同，这属于模型输出不可用，不是业务参数错误。
+            last_error = exc
+            if index + 1 >= len(targets):
+                raise
+            next_target = targets[index + 1]
+            logger.info(
+                "ai_call failover after invalid JSON from_model=%s to_model=%s",
+                target.model_id,
+                next_target.model_id,
+            )
         except AICallFailed as exc:
             last_error = exc
             if not exc.retryable:

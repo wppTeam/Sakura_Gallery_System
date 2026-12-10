@@ -1,11 +1,17 @@
 import { defineStore } from 'pinia'
 import { ref, computed, reactive, watch } from 'vue'
-import { uploadPhoto } from '../api/photo'
-import type { AigcUploadDeclaration } from '../types/photo'
+import { preflightPhoto, uploadPhoto } from '../api/photo'
+import type { AigcUploadDeclaration, UploadPreflightResponse } from '../types/photo'
+import type { TaxonomyFacet } from '../api/taxonomy'
+import {
+  applyPreflightSuggestions,
+  createMetadata,
+  type PhotoMetadataForm,
+} from '../utils/uploadMetadata'
+import { createPreflightPreview } from '../utils/uploadPreflight'
 
 /** 投稿时的 AIGC 声明（法定要求，未选不允许提交） */
 export interface AigcDeclarationState {
-    /** null = 尚未选择，禁止提交 */
     declared: boolean | null
     model: string
     provider: string
@@ -29,65 +35,119 @@ function createAigcState(): AigcDeclarationState {
     }
 }
 
+export type PreflightStatus = 'queued' | 'running' | 'completed' | 'failed' | 'skipped'
 
 export interface FileItem {
     file: File
     preview: string | null
-    /** 原始像素尺寸，用于预览按真实比例展示（不裁切） */
     width: number | null
     height: number | null
     status: 'pending' | 'uploading' | 'success' | 'error'
     progress: number
     errorMsg?: string
-    // UUID for tracking identity if needed
     id: string
+    metadata: PhotoMetadataForm
+    tags: string[]
+    preflightId: string | null
+    preflightStatus: PreflightStatus
+    preflightResponse: UploadPreflightResponse | null
+    preflightError: string | null
 }
 
 export const useUploadStore = defineStore('upload', () => {
-    // State
     const fileList = ref<FileItem[]>([])
     const uploading = ref(false)
-    const metadata = ref({
-        title: null as string | null,
-        author: null as string | null,
-        season: null as string | null,
-        category: null as string | null,
-        campus: null as string | null,
-        classifications: {} as Record<string, number | number[]>,
-        description: null as string | null,
-    })
+    const metadata = ref<PhotoMetadataForm>(createMetadata())
     const aigc = ref<AigcDeclarationState>(createAigcState())
+    const preflightQueue: FileItem[] = []
+    let preflightActive = 0
+    let taxonomyFacets: TaxonomyFacet[] = []
 
-    // Getters
-    const pendingCount = computed(() => {
-        return fileList.value.filter(item => item.status === 'pending').length
-    })
+    const pendingCount = computed(() => fileList.value.filter(item => item.status === 'pending').length)
+    const successCount = computed(() => fileList.value.filter(item => item.status === 'success').length)
+    const errorCount = computed(() => fileList.value.filter(item => item.status === 'error').length)
+    const preflightBusyCount = computed(() =>
+        fileList.value.filter(item =>
+            ['queued', 'running'].includes(item.preflightStatus)
+            && ['pending', 'error'].includes(item.status),
+        ).length,
+    )
 
-    const successCount = computed(() => {
-        return fileList.value.filter(item => item.status === 'success').length
-    })
-
-    const errorCount = computed(() => {
-        return fileList.value.filter(item => item.status === 'error').length
-    })
-
-    /** 图生图 / 换脸类：必须确认已获得被摄者书面同意（后端 400 校验） */
     const aigcConsentRequired = computed(() => {
         return aigc.value.declared === true && (aigc.value.faceSwap || aigc.value.sourceWorkId.trim() !== '')
     })
-
-    /** 是否已满足 AIGC 法定声明要求，可用于提交 */
     const aigcDeclared = computed(() => aigc.value.declared !== null)
     const aigcReady = computed(() => {
         if (aigc.value.declared !== true) return aigc.value.declared === false
         return !aigcConsentRequired.value || aigc.value.consentConfirmed
     })
-
     const canUpload = computed(() => {
-        return pendingCount.value > 0 && !uploading.value && aigcReady.value
+        return pendingCount.value > 0 && !uploading.value && aigcReady.value && preflightBusyCount.value === 0
     })
 
-    // Actions
+    function applyPreflight(item: FileItem) {
+        if (!item.preflightResponse) return
+        const applied = applyPreflightSuggestions(
+            item.metadata,
+            item.tags,
+            item.preflightResponse,
+            taxonomyFacets,
+        )
+        item.metadata = applied.metadata
+        item.tags = applied.tags
+    }
+
+    function setTaxonomyFacets(facets: TaxonomyFacet[]) {
+        taxonomyFacets = facets
+        fileList.value.forEach(item => {
+            if (item.preflightStatus === 'completed') applyPreflight(item)
+        })
+    }
+
+    async function runPreflight(item: FileItem) {
+        if (!fileList.value.includes(item) || item.preflightStatus === 'skipped') return
+        item.preflightStatus = 'running'
+        item.preflightError = null
+        try {
+            const preview = await createPreflightPreview(item.file)
+            const response = await preflightPhoto(preview)
+            if (
+                !fileList.value.includes(item)
+                || (item.preflightStatus as PreflightStatus) === 'skipped'
+                || ['uploading', 'success'].includes(item.status)
+            ) return
+            item.preflightResponse = response
+            item.preflightStatus = response.status === 'completed' ? 'completed' : 'failed'
+            item.preflightId = response.status === 'completed' ? response.id : null
+            item.preflightError = response.error
+            if (response.status === 'completed') applyPreflight(item)
+        } catch (error: any) {
+            if (!fileList.value.includes(item) || (item.preflightStatus as PreflightStatus) === 'skipped') return
+            item.preflightStatus = 'failed'
+            item.preflightId = null
+            item.preflightError = error?.response?.data?.detail || 'AI 预审未完成，可以手工填写或点击重试'
+        }
+    }
+
+    function drainPreflight() {
+        while (preflightActive < 2 && preflightQueue.length) {
+            const item = preflightQueue.shift()!
+            if (!fileList.value.includes(item) || item.preflightStatus === 'skipped') continue
+            preflightActive += 1
+            void runPreflight(item).finally(() => {
+                preflightActive -= 1
+                drainPreflight()
+            })
+        }
+    }
+
+    function queuePreflight(item: FileItem) {
+        item.preflightStatus = 'queued'
+        item.preflightError = null
+        preflightQueue.push(item)
+        drainPreflight()
+    }
+
     function addFiles(files: File[]) {
         if (uploading.value) return
         files.forEach(file => {
@@ -99,8 +159,15 @@ export const useUploadStore = defineStore('upload', () => {
                 height: null,
                 status: 'pending',
                 progress: 0,
+                metadata: createMetadata(metadata.value),
+                tags: [],
+                preflightId: null,
+                preflightStatus: 'queued',
+                preflightResponse: null,
+                preflightError: null,
             })
             fileList.value.push(item)
+            queuePreflight(item)
 
             const reader = new FileReader()
             reader.onload = (e) => {
@@ -123,26 +190,50 @@ export const useUploadStore = defineStore('upload', () => {
 
     function removeFile(index: number) {
         if (uploading.value) return
+        const item = fileList.value[index]
+        if (item) item.preflightStatus = 'skipped'
         fileList.value.splice(index, 1)
     }
 
     function clearAll() {
         if (uploading.value) return
+        fileList.value.forEach(item => { item.preflightStatus = 'skipped' })
+        preflightQueue.length = 0
         fileList.value = []
-        metadata.value = {
-            title: null,
-            author: null,
-            season: null,
-            category: null,
-            campus: null,
-            classifications: {},
-            description: null,
-        }
+        metadata.value = createMetadata()
         aigc.value = createAigcState()
     }
 
+    function retryPreflight(index: number) {
+        const item = fileList.value[index]
+        if (!item || uploading.value || ['uploading', 'success'].includes(item.status)) return
+        if (['queued', 'running'].includes(item.preflightStatus)) return
+        queuePreflight(item)
+    }
+
+    function skipPreflight(index: number) {
+        const item = fileList.value[index]
+        if (item) item.preflightStatus = 'skipped'
+    }
+
+    function skipPendingPreflights() {
+        fileList.value.forEach(item => {
+            if (['queued', 'running'].includes(item.preflightStatus)) item.preflightStatus = 'skipped'
+        })
+        preflightQueue.length = 0
+    }
+
+    function applyMetadataToAll(source: PhotoMetadataForm, tags: string[]) {
+        fileList.value.forEach(item => {
+            if (['pending', 'error'].includes(item.status)) {
+                item.metadata = createMetadata(source)
+                item.tags = [...tags]
+            }
+        })
+    }
+
     async function runUpload(items: FileItem[], messageApi: any) {
-        if (uploading.value || !aigcReady.value) return
+        if (uploading.value || !aigcReady.value || preflightBusyCount.value > 0) return
         const queue = items.filter(item => item.status === 'pending')
         if (!queue.length) return
 
@@ -170,12 +261,9 @@ export const useUploadStore = defineStore('upload', () => {
         await runUpload(fileList.value.filter(item => item.status === 'pending'), messageApi)
     }
 
-    /** 组装上传用 AIGC 声明（选「否」时只发 declared=false，不夹带 AI 字段） */
     function toAigcPayload(): AigcUploadDeclaration {
         const state = aigc.value
-        if (state.declared !== true) {
-            return { declared: false }
-        }
+        if (state.declared !== true) return { declared: false }
         return {
             declared: true,
             model: state.model.trim() || undefined,
@@ -188,7 +276,6 @@ export const useUploadStore = defineStore('upload', () => {
         }
     }
 
-    // 取消「是」或取消图生图/换脸时，清掉不再需要的同意勾选，避免误提交
     watch(
         () => [aigc.value.declared, aigc.value.faceSwap, aigc.value.sourceWorkId],
         () => {
@@ -204,16 +291,21 @@ export const useUploadStore = defineStore('upload', () => {
         item.errorMsg = undefined
 
         try {
+            const current = item.metadata
             const metadataToSend: any = {}
-            if (metadata.value.title?.trim()) metadataToSend.title = metadata.value.title.trim()
-            if (metadata.value.author?.trim()) metadataToSend.author = metadata.value.author.trim()
-            if (metadata.value.season) metadataToSend.season = metadata.value.season
-            if (metadata.value.category) metadataToSend.category = metadata.value.category
-            if (metadata.value.campus) metadataToSend.campus = metadata.value.campus
-            if (Object.keys(metadata.value.classifications).length) {
-                metadataToSend.classifications = metadata.value.classifications
+            if (current.title?.trim()) metadataToSend.title = current.title.trim()
+            if (current.author?.trim()) metadataToSend.author = current.author.trim()
+            if (current.season) metadataToSend.season = current.season
+            if (current.category) metadataToSend.category = current.category
+            if (current.campus) metadataToSend.campus = current.campus
+            if (Object.keys(current.classifications).length) {
+                metadataToSend.classifications = current.classifications
             }
-            if (metadata.value.description) metadataToSend.description = metadata.value.description
+            if (current.description) metadataToSend.description = current.description
+            metadataToSend.tags = [...item.tags]
+            if (item.preflightStatus === 'completed' && item.preflightId) {
+                metadataToSend.preflightId = item.preflightId
+            }
             metadataToSend.aigc = toAigcPayload()
 
             await uploadPhoto(item.file, metadataToSend, (progressEvent: any) => {
@@ -251,7 +343,7 @@ export const useUploadStore = defineStore('upload', () => {
         await runUpload([item], messageApi)
     }
 
-    async function retryFailedUploads(messageApi?: any) {
+    async function retryFailedUploads(messageApi: any) {
         if (uploading.value) return
         const failedItems = fileList.value.filter(item => item.status === 'error')
         failedItems.forEach(item => {
@@ -272,6 +364,7 @@ export const useUploadStore = defineStore('upload', () => {
         pendingCount,
         successCount,
         errorCount,
+        preflightBusyCount,
         canUpload,
         addFiles,
         removeFile,
@@ -279,5 +372,10 @@ export const useUploadStore = defineStore('upload', () => {
         startUpload,
         retryUpload,
         retryFailedUploads,
+        retryPreflight,
+        skipPreflight,
+        skipPendingPreflights,
+        applyMetadataToAll,
+        setTaxonomyFacets,
     }
 })

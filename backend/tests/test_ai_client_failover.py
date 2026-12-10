@@ -319,7 +319,7 @@ def test_4xx_is_final_and_does_not_try_next_provider_or_persist_body(
         assert sensitive not in caplog.text
 
 
-def test_invalid_model_json_repairs_once_without_provider_failover_or_output_leak(
+def test_invalid_model_json_repairs_once_then_fails_over_without_output_leak(
     session_factory, monkeypatch, caplog
 ):
     _use_providers(
@@ -330,32 +330,35 @@ def test_invalid_model_json_repairs_once_without_provider_failover_or_output_lea
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(json.loads(request.content))
-        return _openai_response(f"not-json {_PRIVATE_OUTPUT}", prompt_tokens=3, completion_tokens=2)
+        if request.url.host == "invalid-json.test":
+            return _openai_response(f"not-json {_PRIVATE_OUTPUT}", prompt_tokens=3, completion_tokens=2)
+        return _openai_response('{"ok": true}', prompt_tokens=4, completion_tokens=3)
 
     _use_transport(monkeypatch, handler)
 
     async def scenario():
         async with session_factory() as session:
-            with pytest.raises(AIJSONError) as caught:
-                await ai_client.chat_json(
-                    session,
-                    operation="moderation.escalation",
-                    user=_PRIVATE_PROMPT,
-                    max_tokens=256,
-                )
-            return caught.value, await _events(session)
+            result = await ai_client.chat_json(
+                session,
+                operation="moderation.escalation",
+                user=_PRIVATE_PROMPT,
+                max_tokens=256,
+            )
+            return result, await _events(session)
 
-    error, events = asyncio.run(scenario())
-    assert len(calls) == 2
+    result, events = asyncio.run(scenario())
+    assert result.model_id == "model-b"
+    assert result.data == {"ok": True}
+    assert len(calls) == 3
     assert calls[0]["max_tokens"] == 256
     assert calls[1]["max_tokens"] == 768
     assert "上一次的输出不是合法 JSON" in calls[1]["messages"][-1]["content"]
-    assert [(event.model_id, event.success, event.total_tokens) for event in events] == [
-        ("model-a", False, 5),
-        ("model-a", False, 5),
+    assert [(event.model_id, event.success) for event in events] == [
+        ("model-a", False),
+        ("model-a", False),
+        ("model-b", True),
     ]
-    assert all(event.error == "unparsable JSON" for event in events)
-    assert _PRIVATE_OUTPUT not in str(error)
+    assert all(event.error == "unparsable JSON" for event in events[:2])
     assert _PRIVATE_OUTPUT not in caplog.text
     assert all(_PRIVATE_OUTPUT not in (event.error or "") for event in events)
 

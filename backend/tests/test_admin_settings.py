@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -12,6 +13,7 @@ from app.core.database import Base
 from app.core.security import create_access_token, get_password_hash
 from app.main import app
 from app.models import User
+from app.services import ai_providers
 
 
 def create_auth_headers(token: str) -> dict[str, str]:
@@ -139,3 +141,40 @@ def test_admin_can_test_and_toggle_provider(admin_client):
     )
     assert toggle_response.status_code == 200
     assert toggle_response.json()["enabled"] is False
+
+
+def test_provider_connection_checks_real_inference(monkeypatch):
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]},
+        )
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+
+    def client_factory(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(ai_providers.httpx, "AsyncClient", client_factory)
+    result = asyncio.run(
+        ai_providers.test_provider_connection(
+            provider_type="openai_compatible",
+            base_url="https://provider.test/v1",
+            model_id="deepseek-v4.1-flash-1017",
+            api_key="test-key",
+            timeout_seconds=5,
+        )
+    )
+
+    assert result.success is True
+    assert result.message == "Inference test succeeded."
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.url.path == "/v1/chat/completions"
+    assert request.method == "POST"
+    assert b"deepseek-v4.1-flash-1017" in request.content

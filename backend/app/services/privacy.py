@@ -135,6 +135,21 @@ async def mark_photo_sensitive(
     return await ensure_redacted_images(db, photo)
 
 
+def mark_photo_normal(photo: Photo, *, reason: str) -> None:
+    """撤销人像分级；保留既有脱敏文件，便于后续再次分级与审计。"""
+    photo.privacy_level = PRIVACY_NORMAL
+    meta = _privacy_meta(photo)
+    meta.update(
+        {
+            "level": PRIVACY_NORMAL,
+            "reason": reason,
+            "restored_at": datetime.utcnow().isoformat(timespec="seconds"),
+            "error": None,
+        }
+    )
+    _write_privacy_meta(photo, meta)
+
+
 __all__ = [
     "PRIVACY_NORMAL",
     "PRIVACY_SENSITIVE",
@@ -142,6 +157,7 @@ __all__ = [
     "has_redacted_media",
     "is_owner_or_reviewer",
     "is_sensitive",
+    "mark_photo_normal",
     "mark_photo_sensitive",
     "should_redact_for_viewer",
 ]

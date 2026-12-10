@@ -77,9 +77,10 @@ template_meta work_id, file_key, format, slides, ratio, fonts[],
    GPS 存在性、AIGC 软件元数据探测、EXIF 编辑器痕迹、16×16 dHash 查重
    （回看最近 200 张，汉明距离阈值 `MODERATION_DUPLICATE_HAMMING`）。
    命中 block 直接判 L2（如 `exif_gps_present`），不再调用模型。
-2. **快筛 VLM**：`qwen3-vl-plus`（实测 1.9–4.0s / 约 60–150 输出 tokens），输出结构化 JSON：
-   `has_identifiable_person / likely_aigc / sensitive / copyright_risk /
-   suggested_tier / reason / confidence`
+2. **快筛 VLM**：默认 `deepseek-v4.1-flash-1017`（Qwen 仅作故障备用），输出结构化 JSON：
+   `title / description / has_identifiable_person / likely_aigc / sensitive / copyright_risk /
+   suggested_tier / reason / confidence / caption / tags / facets`。
+   推理型快筛的 `MODERATION_PREFILTER_MAX_TOKENS` 默认 3072，避免思考过程吃光可见 JSON。
 3. **复核推理**：`deepseek-v4.1-flash-1017`，**只处理 L2 或置信度
    < `MODERATION_ESCALATION_CONFIDENCE` 的样本**。推理型，
    `MODERATION_ESCALATION_MAX_TOKENS=3072`（给小会被思维链吃光而截断）。
@@ -96,6 +97,17 @@ template_meta work_id, file_key, format, slides, ratio, fonts[],
    的节点名（提示词已附分类目录），解析不到安静跳过；打标失败只记 warning，绝不影响
    审核结论。实现见 `backend/app/services/auto_tagging.py`，存量回填用
    `scripts/backfill_auto_tags.py`（`--dry-run/--limit/--force`）。
+
+**选图即预审（2026-12-10 落地）**：投稿页为每张图生成内存/浏览器小预览，调用
+`POST /api/v1/photos/preflight`（登录、用户+IP 限流、每 worker 并发上限、独立日预算），
+一次 DeepSeek 读图同时返回标题、描述、标签、合法分类与风险建议；前端逐图展示并可编辑，
+AI 只补空字段，AIGC 声明与肖像/换脸同意绝不自动勾选。预审失败可手工填写或跳过，不阻塞投稿。
+预审图不落盘、不公开；`upload_preflights` 仅保存 24h 结构化建议、dHash 与用量。
+正式 `POST /photos/upload` 可带 `preflight_id` 和确认后的 tags，后端校验本人/有效期/未消费，
+并比较正式图 dHash（阈值 `UPLOAD_PREFLIGHT_DHASH_THRESHOLD`）；匹配则由审核 worker 复用结论，
+不再重复调用 VLM，不匹配/缺失则正常快筛。正式图仍执行完整规则层；作者已有分类不被打标覆盖。
+上传后不再创建重复的旧 `AIAnalysisTask`（历史任务端点保留），`processing_status` 由审核链路维护。
+迁移 `a1b2c3d4e5f7`，实现 `app/services/upload_preflight.py`。
 
 审核 API（`/api/v1/admin`，admin+auditor）：`GET /moderation/queue`、`GET /moderation/{photo_id}`、
 `POST /moderation/{photo_id}/run`、`POST /moderation/{photo_id}/decision`（approve/reject/hold，写 AuditLog + Notification）、
@@ -377,7 +389,12 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
 - 实现：`backend/app/services/privacy.py`（标记/生成/判定）、
   `backend/app/services/moderation.py`（审核命中自动标记）、
   `scripts/backfill_portrait_privacy.py`（存量回填）。
-- 脱敏失败不阻断审核，但公共端在缺脱敏图时拒绝返回该作品（宁可不展示）。
+- 脱敏失败不阻断审核，但公共端在缺脱敏图时拒绝返回该作品（宁可不展示）；列表 SQL 同步
+  排除缺脱敏图的 sensitive，序列化与媒体端点均不得回退原图/原变体。
+- 管理员可在照片库执行 `POST /api/v1/photos/{id}/privacy`（`level + reason`，写审计），
+  将作品可逆地转为 sensitive 或恢复 normal；转 sensitive 保留 approved、生成脱敏图并同步自动策展。
+- NAS 公开批次复扫用 `scripts/rescreen_portraits.py`：先生成可断点续跑报告，再 `--apply`
+  只将报告中的明确人像转为 sensitive；应用阶段不重复调用模型。
 - **人像纳入上传口径（2026-11-27）**：归档批量上传不再预筛剔除人像，
   人像作品正常入库 → 审核自动标 sensitive → 默认隐藏，白名单用户可见原图。
 
@@ -633,7 +650,7 @@ backend/.venv/bin/python scripts/check_ai.py
 backend/.venv/bin/python scripts/seed_demo.py --limit 63
 
 # NAS 归档批量上传生产（scan→select→screen→upload 四阶段，状态落 .tmp/nas_upload/state.json）
-# screen 用快筛 VLM 剔除人像并生成标题；upload 走正式接口（审核/打标/向量化自动）
+# screen 用快筛 VLM 标记人像并生成标题；upload 走正式接口（审核/打标/向量化自动）
 # 工作站网络注意：httpx 需强制 IPv4（local_address="0.0.0.0"）；CF 大图上行会卡死，
 # 用 SSH 隧道直连源站（nginx 18080 或 backend 容器 IP:8000 绕过 25m body 限制）
 backend/.venv/bin/python scripts/upload_nas_selection.py scan
@@ -706,11 +723,13 @@ Body: {"model":"qwen-image-3.0-pro",
 
 - 渠道默认走 OpenAI 兼容中转（`OPENAI_COMPATIBLE_BASE_URL`，见 `backend/.env.example`，凭据不入库）；
   渠道不可用时由 `ai_client` 走 env fallback，可换本地 magpie 代理
-- `AI_VISION_MODEL=qwen3-vl-plus`；`AI_TEXT_MODEL=deepseek-v4.1-flash-1017`
+- `AI_VISION_MODEL=deepseek-v4.1-flash-1017`；`AI_TEXT_MODEL=deepseek-v4.1-flash-1017`
+  （视觉故障备用为 `qwen3-vl-plus`，生图与 embedding 不随此默认值变化）
 - 统一原语 `backend/app/services/ai_client.py::chat_json()`：渠道解析（DB provider 优先 → env fallback）、
   预算闸门、超时/429/5xx 重试、JSON 解析失败自动重试一次、用量与成本写 `ai_usage_events`；
   支持有界跨 provider failover（默认最多 3 个、共享 `AI_FAILOVER_TIMEOUT` 总时限），固定模型渠道
-  不兼容时跳过，`model_id="*"` 表示多模型网关；4xx/JSON 业务错误不误切渠道，异常与用量字段脱敏。
+  不兼容时跳过，`model_id="*"` 表示多模型网关；4xx/响应信封错误不切渠道，JSON 修复失败后
+  可继续下一兼容渠道，异常与用量字段脱敏。后台渠道测试执行极短真实推理，不再只查 `/models`。
 - 成本：`AI_MODEL_PRICES`（USD / 1M tokens，前缀匹配）。实测单张审核：快筛 ≈$0.00037、复核 ≈$0.00067；
   63 张种子图里 7 条 L2 审核合计 ≈$0.0047。官方报价 2.1 元/千张（快筛单层）
 - **渠道是单点**：代理曾出现 `*-pro` / `wan2.7-*` 全部 502 且恰好 10.0s（上游 10s 超时）。

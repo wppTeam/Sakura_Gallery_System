@@ -67,10 +67,35 @@ export interface Photo {
   privacy_level?: 'normal' | 'sensitive' | string | null
   /** 当前响应里的图片是否为脱敏版本（非作者查看 sensitive 作品时为 true） */
   is_redacted?: boolean | null
+  /** sensitive 作品的两档脱敏媒体是否均已就绪 */
+  redacted_ready?: boolean | null
   /** 首页占位（后端 LQIP） */
   lqip?: string | null
   lqip_color?: string | null
   blurhash?: string | null
+}
+
+export interface UploadPreflightResponse {
+  id: string
+  status: 'completed' | 'failed' | string
+  suggestions: {
+    title?: string | null
+    description?: string | null
+    caption?: string | null
+    tags?: string[]
+    facets?: Record<string, string | null>
+    has_identifiable_person?: boolean
+    likely_aigc?: boolean
+    sensitive_content?: boolean
+    copyright_risk?: string
+    suggested_tier?: string
+    reason?: string
+    confidence?: number
+  } | null
+  model_id: string | null
+  latency_ms: number
+  expires_at: string
+  error: string | null
 }
 
 export interface PhotoUploadResponse {

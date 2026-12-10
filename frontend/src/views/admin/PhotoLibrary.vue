@@ -182,6 +182,15 @@
             <n-tag v-if="detail.privacy_level === 'sensitive'" size="small" type="warning" :bordered="false" round>
               人像敏感
             </n-tag>
+            <n-tag
+              v-if="detail.privacy_level === 'sensitive' && detail.redacted_ready === false"
+              size="small"
+              type="error"
+              :bordered="false"
+              round
+            >
+              脱敏未完成 · 匿名已隐藏
+            </n-tag>
           </div>
 
           <n-descriptions label-placement="left" :column="1" size="small" class="library-detail-desc">
@@ -228,6 +237,15 @@
             <h3>操作</h3>
             <n-space vertical size="small">
               <n-button size="small" secondary :loading="rerunning" @click="rerunModeration">重新 AI 审核</n-button>
+              <n-button
+                v-if="authStore.isAdmin"
+                size="small"
+                type="warning"
+                secondary
+                @click="openPrivacyDialog"
+              >
+                {{ detail.privacy_level === 'sensitive' ? '恢复普通展示' : '转为人像分层' }}
+              </n-button>
               <n-button size="small" secondary tag="a" :href="`/photo/${detail.id}`" target="_blank">
                 查看公开页
               </n-button>
@@ -239,6 +257,40 @@
         </template>
       </n-drawer-content>
     </n-drawer>
+
+    <!-- 人像分级 -->
+    <n-modal
+      v-model:show="privacyDialog.open"
+      preset="card"
+      :title="privacyDialog.level === 'sensitive' ? '转为人像分层' : '恢复普通展示'"
+      style="width: 500px; max-width: 92vw"
+      :mask-closable="!privacyDialog.running"
+    >
+      <n-space vertical size="medium">
+        <n-alert type="warning" :bordered="false">
+          {{ privacyDialog.level === 'sensitive'
+            ? '作品保持已通过状态；匿名立即隐藏，普通登录用户只能看脱敏图，作者、管理员与白名单仍可看原图。'
+            : '恢复后普通访客可按既有公开规则查看原图；既有脱敏文件会保留，操作可在审计日志追溯。' }}
+        </n-alert>
+        <n-input
+          v-model:value="privacyDialog.reason"
+          type="textarea"
+          :rows="3"
+          :maxlength="500"
+          show-count
+          placeholder="请填写分级或恢复理由（必填）"
+        />
+        <n-alert v-if="privacyDialog.error" type="error" :bordered="false">{{ privacyDialog.error }}</n-alert>
+      </n-space>
+      <template #footer>
+        <n-space justify="end">
+          <n-button secondary :disabled="privacyDialog.running" @click="privacyDialog.open = false">取消</n-button>
+          <n-button type="primary" :loading="privacyDialog.running" @click="runPrivacyUpdate">
+            确认{{ privacyDialog.level === 'sensitive' ? '转为分层' : '恢复展示' }}
+          </n-button>
+        </n-space>
+      </template>
+    </n-modal>
 
     <!-- 批量终判 -->
     <n-modal
@@ -315,6 +367,7 @@ import { ReloadOutline } from '@vicons/ionicons5'
 import {
   getPhotos,
   updatePhoto,
+  updatePhotoPrivacy,
   updatePhotoTags,
   batchDeletePhotos,
 } from '../../api/photo'
@@ -351,6 +404,14 @@ const titleDraft = ref('')
 const savingTitle = ref(false)
 const newTag = ref('')
 const rerunning = ref(false)
+
+const privacyDialog = reactive({
+  open: false,
+  level: 'sensitive' as 'normal' | 'sensitive',
+  reason: '',
+  running: false,
+  error: '',
+})
 
 const batchDialog = reactive({
   open: false,
@@ -546,6 +607,42 @@ async function rerunModeration() {
     message.error(extractError(err, '重新审核失败'))
   } finally {
     rerunning.value = false
+  }
+}
+
+function openPrivacyDialog() {
+  if (!detail.value) return
+  privacyDialog.level = detail.value.privacy_level === 'sensitive' ? 'normal' : 'sensitive'
+  privacyDialog.reason = ''
+  privacyDialog.error = ''
+  privacyDialog.open = true
+}
+
+async function runPrivacyUpdate() {
+  if (!detail.value || privacyDialog.running) return
+  if (privacyDialog.reason.trim().length < 2) {
+    privacyDialog.error = '请填写分级或恢复理由。'
+    return
+  }
+  privacyDialog.running = true
+  privacyDialog.error = ''
+  try {
+    const updated = await updatePhotoPrivacy(detail.value.id, {
+      level: privacyDialog.level,
+      reason: privacyDialog.reason.trim(),
+    })
+    replaceItem(updated)
+    detail.value = updated
+    privacyDialog.open = false
+    message.success(
+      updated.redacted_ready === false
+        ? '已转为人像分层并隐藏匿名访问；脱敏图生成失败，请稍后重试'
+        : privacyDialog.level === 'sensitive' ? '已转为人像分层' : '已恢复普通展示',
+    )
+  } catch (err) {
+    privacyDialog.error = extractError(err, '隐私分级更新失败，请稍后重试')
+  } finally {
+    privacyDialog.running = false
   }
 }
 

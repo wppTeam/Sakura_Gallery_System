@@ -202,11 +202,41 @@ async def test_provider_connection(
     try:
         async with httpx.AsyncClient(timeout=timeout_seconds) as client:
             if provider_type == AIProviderType.OLLAMA:
-                response = await client.get(f"{base_url.rstrip('/')}/api/tags")
+                response = await client.post(
+                    f"{base_url.rstrip('/')}/api/generate",
+                    headers=headers,
+                    json={
+                        "model": model_id,
+                        "prompt": "只输出 OK",
+                        "stream": False,
+                        "options": {"num_predict": 8},
+                    },
+                )
             else:
-                response = await client.get(f"{base_url.rstrip('/')}/models", headers=headers)
+                response = await client.post(
+                    f"{base_url.rstrip('/')}/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": model_id,
+                        "messages": [{"role": "user", "content": "只输出 OK"}],
+                        "max_tokens": 128,
+                        "temperature": 0,
+                        "stream": False,
+                    },
+                )
             response.raise_for_status()
-        return AIProviderTestResult(success=True, message="Connection test succeeded.", checked_at=checked_at)
+            payload = response.json()
+            if provider_type == AIProviderType.OLLAMA:
+                usable = isinstance(payload, dict) and "response" in payload
+            else:
+                usable = isinstance(payload, dict) and bool(payload.get("choices"))
+            if not usable:
+                return AIProviderTestResult(
+                    success=False,
+                    message="Inference test failed: invalid response structure.",
+                    checked_at=checked_at,
+                )
+        return AIProviderTestResult(success=True, message="Inference test succeeded.", checked_at=checked_at)
     except httpx.HTTPStatusError as exc:
         detail = f"HTTP {exc.response.status_code}"
         return AIProviderTestResult(success=False, message=f"Connection test failed: {detail}", checked_at=checked_at)

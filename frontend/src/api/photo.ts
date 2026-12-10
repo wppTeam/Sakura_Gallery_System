@@ -10,6 +10,7 @@ import type {
   PhotoUpdate,
   PhotoUploadResponse,
   SearchInterpretation,
+  UploadPreflightResponse,
 } from '../types/photo'
 
 export interface AIAnalysisTask {
@@ -86,6 +87,8 @@ export function uploadPhoto(
     category?: string
     campus?: string
     classifications?: Record<string, number | number[]>
+    tags?: string[]
+    preflightId?: string
     aigc?: AigcUploadDeclaration
   } = {},
   onProgress?: (progressEvent: any) => void,
@@ -101,6 +104,8 @@ export function uploadPhoto(
   if (metadata.classifications && Object.keys(metadata.classifications).length) {
     formData.append('classifications', JSON.stringify(metadata.classifications))
   }
+  if (metadata.tags) formData.append('tags', JSON.stringify(metadata.tags))
+  if (metadata.preflightId) formData.append('preflight_id', metadata.preflightId)
 
   // —— AIGC 法定标识：显式声明（true/false 字符串，FastAPI Form bool 可解析）——
   if (metadata.aigc?.declared !== undefined) {
@@ -126,8 +131,27 @@ export function uploadPhoto(
   })
 }
 
+export function preflightPhoto(file: Blob): Promise<UploadPreflightResponse> {
+  const formData = new FormData()
+  formData.append('file', file, 'preflight.jpg')
+  return request({
+    url: '/api/v1/photos/preflight',
+    method: 'post',
+    data: formData,
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 90000,
+  })
+}
+
 export function updatePhoto(id: string, data: PhotoUpdate): Promise<Photo> {
   return request({ url: `/api/v1/photos/${id}`, method: 'patch', data })
+}
+
+export function updatePhotoPrivacy(
+  id: string,
+  data: { level: 'normal' | 'sensitive'; reason: string },
+): Promise<Photo> {
+  return request({ url: `/api/v1/photos/${id}/privacy`, method: 'post', data })
 }
 
 export function deletePhoto(id: string): Promise<void> {

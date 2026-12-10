@@ -230,8 +230,16 @@ async def _apply_facets(
                         PhotoClassification.facet_id == facet.id,
                     )
                 )
-                if node.id not in set(existing.scalars().all()):
-                    changed_keys.append(facet_key)
+                existing_node_ids = set(existing.scalars().all())
+                if existing_node_ids:
+                    # 作者已经确认/修改过的分类优先，审核打标不得再次覆盖。
+                    names = await db.execute(
+                        select(TaxonomyNode.name).where(TaxonomyNode.id.in_(existing_node_ids))
+                    )
+                    current_names = [str(name) for name in names.scalars().all() if name]
+                    applied[facet_key] = "、".join(current_names) or raw_value
+                    continue
+                changed_keys.append(facet_key)
             await set_photo_classification(db, photo, facet_key, node)
             applied[facet_key] = node.name
         except Exception as exc:  # noqa: BLE001 - 单个分类失败不影响其它分类

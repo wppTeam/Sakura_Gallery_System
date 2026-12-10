@@ -100,8 +100,8 @@ class Settings(BaseSettings):
     EMBEDDING_DAILY_CALL_BUDGET: int = 0  # 0 = 不限
 
     # ---- AI 场景默认模型（审核 / Agent 检索共用，同一 OpenAI 兼容渠道）----
-    # 视觉模型：审核快筛、需要读图的场景
-    AI_VISION_MODEL: str = "qwen3-vl-plus"
+    # 文本与视觉默认统一使用 DeepSeek；固定模型渠道不兼容时跳过，故障时可用 Qwen 备用。
+    AI_VISION_MODEL: str = "deepseek-v4.1-flash-1017"
     # 文本/推理模型：难例复核、检索意图解析与结果解释
     # 注意：deepseek-v4.1-flash 是推理型，max_tokens 必须给足（≥2048），否则可见输出会被思维链吃光
     AI_TEXT_MODEL: str = "deepseek-v4.1-flash-1017"
@@ -146,11 +146,20 @@ class Settings(BaseSettings):
     AIGC_DRAFT_CLEANUP_INTERVAL_SECONDS: int = 3600
     AIGC_DRAFT_CLEANUP_BATCH: int = 200
 
+    # ---- 投稿前小图预审（与审核快筛共用模型和 JSON 契约）----
+    UPLOAD_PREFLIGHT_MAX_BYTES: int = 2 * 1024 * 1024
+    UPLOAD_PREFLIGHT_TIMEOUT: float = 45.0
+    UPLOAD_PREFLIGHT_CONCURRENCY: int = 2
+    UPLOAD_PREFLIGHT_TTL_SECONDS: int = 86400
+    UPLOAD_PREFLIGHT_USER_LIMIT: int = 30  # 每用户每 10 分钟
+    UPLOAD_PREFLIGHT_DAILY_CALL_BUDGET: int = 0
+    UPLOAD_PREFLIGHT_DHASH_THRESHOLD: int = 5
+
     # ---- Agent 审核（moderation）----
     MODERATION_ENABLED: bool = True
     MODERATION_PREFILTER_MODEL: str = ""  # 空 → AI_VISION_MODEL
     MODERATION_ESCALATION_MODEL: str = ""  # 空 → AI_TEXT_MODEL
-    MODERATION_PREFILTER_MAX_TOKENS: int = 1024
+    MODERATION_PREFILTER_MAX_TOKENS: int = 3072
     MODERATION_ESCALATION_MAX_TOKENS: int = 3072  # 推理型模型需要足够预算
     MODERATION_PREFILTER_IMAGE_MAX_EDGE: int = 1024  # 送 VLM 前压到长边 1024，省带宽与 token
     MODERATION_PREFILTER_TEMPERATURE: float = 0.1

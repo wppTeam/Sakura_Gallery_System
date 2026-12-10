@@ -24,6 +24,7 @@ from app.core.database import Base
 from app.core.security import create_access_token, get_password_hash
 from app.main import app
 from app.models import Photo, User
+from app.models.audit_log import AuditLog
 from app.services import privacy
 
 
@@ -56,6 +57,8 @@ def privacy_env(tmp_path: Path, monkeypatch):
     _write_jpeg(uploads / "thumbnails" / "normal-thumb.jpg", "pink")
     _write_jpeg(uploads / "originals" / "sens-orig.jpg", "pink")
     _write_jpeg(uploads / "thumbnails" / "sens-thumb.jpg", "pink")
+    _write_jpeg(uploads / "originals" / "sens-missing-orig.jpg", "pink")
+    _write_jpeg(uploads / "thumbnails" / "sens-missing-thumb.jpg", "pink")
     _write_jpeg(uploads / "redacted" / "sens_redacted.jpg", "gray")
     _write_jpeg(uploads / "redacted" / "sens_redacted_thumb.jpg", "gray")
 
@@ -128,6 +131,19 @@ def privacy_env(tmp_path: Path, monkeypatch):
                         privacy_level="sensitive",
                         redacted_path="redacted/sens_redacted.jpg",
                         redacted_thumb_path="redacted/sens_redacted_thumb.jpg",
+                        width=240,
+                        height=160,
+                    ),
+                    Photo(
+                        id="sensitive-missing",
+                        uploader_id=owner.id,
+                        filename="missing.jpg",
+                        title="脱敏未完成",
+                        original_path="originals/sens-missing-orig.jpg",
+                        thumb_path="thumbnails/sens-missing-thumb.jpg",
+                        compressed_path="thumbnails/sens-missing-thumb.jpg",
+                        status="approved",
+                        privacy_level="sensitive",
                         width=240,
                         height=160,
                     ),
@@ -271,6 +287,73 @@ def test_sensitive_media_serves_redacted_and_blocks_original(privacy_env):
         headers=_auth(privacy_env["owner_token"]),
     )
     assert owner_original.status_code == 200
+
+
+def test_sensitive_without_redacted_media_never_falls_back_to_original(privacy_env):
+    client = privacy_env["client"]
+    viewer_headers = _auth(privacy_env["viewer_token"])
+
+    listed = client.get(
+        "/api/v1/photos/public?include_sensitive=true", headers=viewer_headers
+    )
+    assert listed.status_code == 200
+    assert "sensitive-missing" not in [item["id"] for item in listed.json()["items"]]
+    assert client.get("/api/v1/photos/public/sensitive-missing").status_code == 404
+    assert (
+        client.get("/api/v1/photos/public/sensitive-missing", headers=viewer_headers).status_code
+        == 404
+    )
+    for media in ("thumbnail", "compressed", "original"):
+        assert (
+            client.get(
+                f"/api/v1/photos/sensitive-missing/image/{media}", headers=viewer_headers
+            ).status_code
+            in (403, 404)
+        )
+
+
+def test_admin_can_mark_sensitive_and_restore_with_audit(privacy_env):
+    client = privacy_env["client"]
+    admin_headers = _auth(privacy_env["admin_token"])
+    viewer_headers = _auth(privacy_env["viewer_token"])
+
+    forbidden = client.post(
+        "/api/v1/photos/normal-photo/privacy",
+        headers=viewer_headers,
+        json={"level": "sensitive", "reason": "含可识别人物"},
+    )
+    assert forbidden.status_code == 403
+
+    response = client.post(
+        "/api/v1/photos/normal-photo/privacy",
+        headers=admin_headers,
+        json={"level": "sensitive", "reason": "含可识别人物"},
+    )
+    assert response.status_code == 200
+    assert response.json()["privacy_level"] == "sensitive"
+    assert response.json()["redacted_ready"] is True
+    assert response.json()["status"] == "approved"
+    assert client.get("/api/v1/photos/public/normal-photo").status_code == 404
+
+    restored = client.post(
+        "/api/v1/photos/normal-photo/privacy",
+        headers=admin_headers,
+        json={"level": "normal", "reason": "人工确认非人像"},
+    )
+    assert restored.status_code == 200
+    assert restored.json()["privacy_level"] == "normal"
+    assert client.get("/api/v1/photos/public/normal-photo").status_code == 200
+
+    async def audits():
+        async with privacy_env["session_factory"]() as session:
+            rows = await session.execute(
+                select(AuditLog).where(AuditLog.action == "photo.privacy")
+            )
+            return list(rows.scalars().all())
+
+    entries = asyncio.run(audits())
+    assert len(entries) == 2
+    assert all(entry.resource_id == "normal-photo" for entry in entries)
 
 
 def test_mark_photo_sensitive_generates_redacted_files(privacy_env):
