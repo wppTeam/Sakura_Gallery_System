@@ -80,6 +80,7 @@
 8. 阿里云机清理 ~10.3G（未用镜像/构建缓存/journal，用户批准）；/www/backup 不动。
 9. 文档：AGENTS.md、docs/DEPLOY_2C4G.md §18 定稿、§15.3/15.9 标历史；记忆同步。
 10. 2026-12-10：hybrid 备份与磁盘修复；本地 uv/Python 3.12 环境落地，最终后端 459 passed、前端 vue-tsc/生产构建/搜索测试通过；真实 PG 空库迁移与上传/审核/检索 E2E、真实百炼向量检索、Docker 全栈 readiness 均通过。
+11. 2026-12-10：照片库缩略图修复与上轮 AI/体验优化上线（23e8535）。CI 全绿；手动 deploy 首次因境外 runner 推送 ACR 停滞而取消，未进入部署阶段，改用干净 worktree 本机构建 → SSH docker load → compose up → 同步镜像内 dist 到阿里边缘。发版前 PG 本地+COS 备份完成；生产 48 张缩略图全部真实解码、48 个媒体请求均为 image/*，无浏览器异常；post_deploy_check 通过。临时回滚可用旧镜像 ID 与本地保存的边缘旧 index.html。
 
 ## 7. 待办 / 遗留
 
