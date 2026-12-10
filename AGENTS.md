@@ -463,12 +463,13 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   `frontend/src/api/index.ts` 对幂等 GET 的网络层失败（无 response）静默重试一次。
   发版后必须跑 `python3 scripts/post_deploy_check.py`（校验线上 shell 引用的静态资源与
   本地 `frontend/dist` 一致 + 公开 API 200；`--purge` 已 no-op），任何失败退出码非 0。
-- **部署链路（2026-12-08 现状）**：ACR 个人版 sakurabuct（push 必须 `provenance:false sbom:false`）→
+- **部署链路（2026-12-10 启用手动 CD）**：GitHub Actions `deploy` 仅由 `workflow_dispatch`
+  手动触发（`gh workflow run deploy --ref master`），不在每次 push 时自动发生产。
+  工作流以 `provenance:false sbom:false` 构建并推送两镜像到 ACR 个人版 sakurabuct →
   腾讯 `scripts/ci_deploy.sh`（`TAG/ACR_USER/ACR_PASS` 环境变量）pull + tag latest + compose up →
-  dist 同步阿里云边缘。**GitHub Actions 触发暂不启用**（`.github/workflows/deploy.yml` 本地保留、
-  已 gitignore；gh OAuth 缺 workflow scope，解锁后 push 即启用）；当前发版 = 本机构建 →
-  `docker push` 两镜像 → ssh 跑 ci_deploy.sh → tar dist 到阿里云 → post_deploy_check。
-  回滚 = 重跑 ci_deploy.sh 传旧 tag。旧 scp tar 流与 `deploy/deploy-from-local.sh` 废弃。
+  dist 同步阿里云边缘 → post_deploy_check。本机构建 → `docker push` → ssh 跑 ci_deploy.sh
+  的链路保留作应急；回滚 = 重跑 ci_deploy.sh 传旧 tag 并同步对应版本的 dist。
+  旧 scp tar 流与 `deploy/deploy-from-local.sh` 废弃。
 - 模板走 S3 直传 + 预签名下载；预览由 LibreOffice headless 异步渲染
 - **备案后分层架构（2026-12-08 落地，京ICP备2026044958号）**：apex/www DNS-only A →
   **阿里云边缘机 47.122.108.88**（`ssh wpp-server`，root；备案接入商=阿里云故 443 不被 SNI 拦截；
@@ -560,7 +561,7 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   缩略图网格 + 状态/季节/搜索/标签筛选 + 多选批量通过/驳回（**走 moderation batch-decision
   终判路径**，带通知与策展同步；不要用 `/photos/batch-approve`——那条不发通知不同步策展）
   + 批量删除（admin，输入「删除」二次确认）+ 详情抽屉（标题/标签编辑、脱敏 EXIF、重跑 AI）。
-  缩略图走 `fetchAdminThumbUrl`（fetch+token blob，被驳回/敏感图匿名 404）。
+  缩略图走 `fetchAdminPhotoThumbUrl(photo.id)`（按 ID 请求鉴权媒体接口，fetch+token blob，被驳回/敏感图匿名 404）。
 - **创作者主页（公开）**：`GET /api/v1/creators/{username}` 一次返回「资料 + 第一页作品 + 作者作品集」，
   `GET /api/v1/creators/{username}/works?limit&offset` 供「加载更多」；触点是作品详情页作者名
   （公开序列化新增 `uploader_username`，学号与真实姓名仍恒为 null）。计数只统计已通过且非人像敏感

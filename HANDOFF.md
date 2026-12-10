@@ -33,24 +33,21 @@
 | CF purge | `.tmp/deploy/cf.env` | 已无用（CF 不代理），无 analytics 权限 |
 | 腾讯 COS | `.tmp/deploy/cos.env` | hybrid 冷路由 + PG 备份 |
 | ACR | GitHub Secrets：ACR_USERNAME/ACR_PASSWORD | 个人版 `crpi-fcic11vc8fp171hc.cn-heyuan.personal.cr.aliyuncs.com/sakurabuct`；push 必须 `provenance:false sbom:false` |
-| GitHub | 归档 `gh/hosts.yml`（OAuth token） | **缺 workflow scope**：push 含 `.github/workflows/` 的提交被拒；`gh auth refresh -s workflow` 解锁 |
+| GitHub | 归档 `gh/hosts.yml`（OAuth token） | 已补 workflow scope，可管理手动发布工作流 |
 | 生产登录 token | `.tmp/nas_upload/prod_token` | mint 模式见 `.tmp/deploy/mint_admin_token.py`（jose + token_version，无需密码） |
 | 本地演示账号 | `backend/.seed-demo-credentials.json` | 仅本地开发 |
 | 上传状态机 | `.tmp/nas_upload/state.json` | scan/selected/screened/kept/uploaded 全量 manifest |
 
-## 3. 发版 / 回滚 runbook（当前手动链路）
+## 3. 发版 / 回滚 runbook（2026-12-10 起使用手动 CD）
 
-1. 本机构建（**必须国内源 + 关 attestation**）：
-   `docker build --provenance=false --sbom=false -f deploy/Dockerfile.backend -t sakura-gallery-backend:latest --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple backend/`
-   `docker build --provenance=false --sbom=false -f deploy/Dockerfile.frontend -t sakura-gallery-frontend:latest --build-arg NPM_REGISTRY=https://registry.npmmirror.com .`
-2. tag+push 两镜像到 ACR（`:latest` 或 sha）。
-3. `scp scripts/ci_deploy.sh 腾讯:/tmp/` 后
-   `ssh 腾讯 "TAG=<tag> ACR_USER=<user> ACR_PASS=<pass> bash /tmp/ci_deploy.sh"`
-   （pull + tag latest + compose up；**密码走环境变量**，别和脚本 stdin 混用）。
-4. dist 同步阿里：`tar czf - -C frontend dist | ssh wpp-server 'tar xzf - -C /www/wwwroot/buct-sakura --strip-components=1'`（阿里无 rsync）。
-5. `python3 scripts/post_deploy_check.py`（`--purge` 已 no-op）+ `scripts/probe_ttfb.py`。
-- 回滚 = 第 3 步传旧 tag。compose/nginx 模板改动要**同步服务器 deploy 目录**（镜像只带 nginx.conf）。
-- GitHub Actions（`.github/workflows/deploy.yml`，本地保留已 gitignore）与 Secrets（含 ALIYUN_SSH_KEY、DEPLOY_SSH_PRIVATE_KEY、DEPLOY_HOST）已就绪；解锁 workflow scope 后 push 即启用自动 CD。
+1. CI 通过后执行 `gh workflow run deploy --ref master`；只支持手动 `workflow_dispatch`，push 不会自动发生产。
+2. 工作流以国内源、`provenance:false sbom:false` 构建两镜像并推送 ACR（tag=commit SHA）。
+3. 腾讯自动执行 `scripts/ci_deploy.sh`（pull + tag latest + compose up），随后把 dist 同步到阿里云边缘。
+4. 工作流自动执行 `scripts/post_deploy_check.py`；`gh run watch` 观察结果，失败不得视为上线完成。
+
+- 回滚：服务器侧 `ci_deploy.sh` 传旧 tag，并同步对应版本的 dist；不能只回滚后端而让边缘仍跑新前端。
+- 应急手动链路：本机用国内源构建两镜像，tag+push 到 ACR，scp `ci_deploy.sh` 到腾讯后执行，再用 tar 管道同步 dist。
+- compose/nginx 模板改动要**同步服务器 deploy 目录**（镜像只带 nginx.conf）。
 
 ## 4. 存储 / 备份 / 迁移
 
@@ -91,7 +88,7 @@
 - [ ] 2026-12-10 `npm ci` 报告 15 个依赖漏洞（3 moderate / 12 high）；需单独审阅依赖树与升级兼容性，本次未运行可能造成破坏的 `npm audit fix`。
 - [ ] COS 热前缀对象删除（需用户批准；现保留作回滚源）。
 - [ ] 腾讯云接入备案 → 切回腾讯 443（可选）。
-- [ ] `gh auth refresh -s workflow` → push workflow 启用自动 CD（可选）。
+- [x] `gh` 已具备 workflow scope，`deploy` 工作流已注册为手动触发（2026-12-10）。
 - [ ] 阿里云 1G 与 xzc 共存：监控 swap；勿在阿里加重活。
 
 ## 8. 新机恢复步骤

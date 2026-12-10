@@ -683,7 +683,7 @@ curl -I http://127.0.0.1/api/v1/photos/1/image/thumbnail
 7. **`AI_ENABLED=false` 默认**：模板不含真实 key，未配渠道前审核走规则+人工、检索走 fast；配好后改 `true` 并观察 `ai_usage_events` 成本。
 8. **限流参数为经验值**：`api_general 30r/s` 等按「校园 NAT 共享出口」保守估计；实际按 §10.4 调整。
 9. **构建期内存峰值**高于运行期：2c4g 必须带 swap（§3.1），否则首次构建可能被 OOM。
-10. **自动化边界**：已有每 5 分钟巡检与异常/恢复邮件；ACR 部署 workflow 尚未启用，当前仍手动构建、推送、部署并同步边缘 dist。
+10. **自动化边界**：已有每 5 分钟巡检与异常/恢复邮件；ACR 部署 workflow 仅支持手动 `workflow_dispatch`，push 不会自动发生产。
 11. **审核队列不引入额外常驻服务**：`MODERATION_QUEUE_MODE=durable` 时任务先落 `moderation_reviews`，
     API 进程内嵌 worker 每 5s 轮询（`MODERATION_WORKER_POLL_SECONDS`），PG 的 `FOR UPDATE SKIP LOCKED`
     保证 2 个 uvicorn worker 不会重复领取、滚动重启也不丢任务；`running` 超过 900s 自动回收重跑。
@@ -1483,13 +1483,15 @@ reloadcmd = 腾讯 reload + `scp` 两pem 到阿里云同路径 + 阿里 reload�
 - 备份：`backup.sh` hybrid 视同 s3 跳 uploads tar；PG dump 传 COS `backups/`（30 天）；
   热媒体可由 originals 经 backfill 再生。**COS 热前缀对象保留作回滚源，删除需用户批准**。
 
-### 18.4 部署（当前手动链路；Actions 触发暂不启用）
-1. 本机 `docker build --provenance=false --sbom=false`（ACR 个人版不收 OCI attestation）两镜像，
-   带国内源 build-arg；tag 为 `crpi-fcic11vc8fp171hc.cn-heyuan.personal.cr.aliyuncs.com/sakurabuct/<repo>:<tag>` 并 push。
-2. `ssh wppjkw@152.136.121.153 "TAG=<tag> ACR_USER=<user> ACR_PASS=<pass> bash /tmp/ci_deploy.sh"`
-   （脚本先 scp 上去；pull + tag latest + compose up；密码走环境变量避免与脚本 stdin 冲突）。
-3. dist 同步阿里云：`tar czf - -C frontend dist | ssh wpp-server 'tar xzf - -C /www/wwwroot/buct-sakura --strip-components=1'`（阿里无 rsync）。
-4. `python3 scripts/post_deploy_check.py`（`--purge` no-op）+ `scripts/probe_ttfb.py`。
+### 18.4 部署（2026-12-10 起启用 Actions 手动 CD）
+1. 常规发版先等 CI 通过，再执行 `gh workflow run deploy --ref master`。工作流以国内源和
+   `provenance:false sbom:false` 构建两镜像，tag=commit SHA，推送 ACR 后自动执行下面两步。
+2. 腾讯通过 `scripts/ci_deploy.sh` pull + tag latest + compose up；dist 同步到阿里云边缘
+   （无 rsync，使用 tar 管道）；随后自动执行 `scripts/post_deploy_check.py`。
+3. `gh run watch` 观察发布，任一阶段失败不得视为上线完成。
+4. 应急仍可本机 `docker build --provenance=false --sbom=false`（带国内源 build-arg）→
+   push 两镜像 → ssh 跑 `ci_deploy.sh` → 同步 dist → post_deploy_check。
+   回滚需同时恢复旧镜像 tag 与对应版本的 dist，避免前后端错位。
 - 回滚 = 第 2 步传旧 tag。`.github/workflows/deploy.yml` 与 GitHub Secrets 已就绪但**未入库启用**
   （gh OAuth 缺 workflow scope；解锁后 push 即自动触发）。旧 scp tar 流 / deploy-from-local.sh 废弃。
 

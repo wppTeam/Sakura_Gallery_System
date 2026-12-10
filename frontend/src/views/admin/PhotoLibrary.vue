@@ -318,7 +318,7 @@ import {
   updatePhotoTags,
   batchDeletePhotos,
 } from '../../api/photo'
-import { fetchAdminThumbUrl } from '../../api/admin_appeals'
+import { fetchAdminPhotoThumbUrl } from '../../utils/adminMedia'
 import { submitBatchDecision, runModeration } from '../../api/moderation'
 import { useAuthStore } from '../../stores/auth'
 import { formatInteger, formatDateTime } from '../../components/admin/reviewDisplay'
@@ -420,7 +420,7 @@ async function loadThumbs(photos: Photo[]) {
   await Promise.all(
     photos.map(async (photo) => {
       if (thumbUrls[photo.id]) return
-      const url = await fetchAdminThumbUrl(photo.thumb_path)
+      const url = await fetchAdminPhotoThumbUrl(photo.id)
       if (url) thumbUrls[photo.id] = url
     }),
   )
@@ -503,7 +503,7 @@ async function openDetail(photo: Photo) {
   drawerOpen.value = true
   detailThumb.value = thumbUrls[photo.id] || ''
   if (!detailThumb.value) {
-    const url = await fetchAdminThumbUrl(photo.thumb_path)
+    const url = await fetchAdminPhotoThumbUrl(photo.id)
     if (url && detail.value?.id === photo.id) detailThumb.value = url
   }
 }

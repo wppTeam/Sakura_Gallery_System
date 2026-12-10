@@ -80,4 +80,5 @@ jobs:
         run: |
           npm ci
           npm run test:search
+          npm run test:admin-media
           npm run build
