@@ -180,7 +180,7 @@
                 <n-input v-model:value="formData.full_name" placeholder="公开页展示的昵称" />
               </n-form-item>
               <n-form-item label="注册时间">
-                <n-text depth="3">{{ formatDate(authStore.user?.created_at) }}</n-text>
+                <n-text depth="3">{{ formatDate(authStore.user?.created_at ?? null) }}</n-text>
               </n-form-item>
               <n-form-item>
                 <n-space>
@@ -344,7 +344,7 @@ const message = useMessage()
 const authStore = useAuthStore()
 
 const PAGE_SIZE = 20
-const SKELETON_SHAPES = ['4 / 3', '1 / 1', '3 / 4', '4 / 3']
+const SKELETON_SHAPES = [4 / 3, 1, 3 / 4, 4 / 3]
 const DEFAULT_TITLE = '个人中心 · 视觉百花 Sakura Gallery'
 
 const activeTab = ref<'favorites' | 'submissions' | 'settings'>('favorites')

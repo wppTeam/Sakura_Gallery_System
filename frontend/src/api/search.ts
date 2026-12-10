@@ -178,6 +178,8 @@ export interface WorkSearchParams {
   category?: string | null
   campus?: string | null
   tag?: string | null
+  /** 清除筛选后只保留显式条件，不再使用规则或 planner 推断的 filters */
+  ignoreInferredFilters?: boolean | null
   /** 多轮追问上下文：上一轮提问，按时间顺序（最多 3 条，重复 query key 传输） */
   history?: string[] | null
 }
@@ -469,6 +471,7 @@ export async function searchWorks(params: WorkSearchParams): Promise<AgentSearch
         category: params.category,
         campus: params.campus,
         tag: params.tag,
+        ignore_inferred_filters: params.ignoreInferredFilters ? 'true' : null,
       },
       params.history,
     ),

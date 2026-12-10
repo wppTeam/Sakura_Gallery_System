@@ -70,6 +70,7 @@ import { computed, ref } from 'vue'
 const props = withDefaults(
   defineProps<{
     modelValue: string
+    id?: string
     placeholder?: string
     autocomplete?: string
     disabled?: boolean

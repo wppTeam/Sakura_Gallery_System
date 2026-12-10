@@ -3,15 +3,20 @@
 所有 AI 场景（审核快筛/复核、检索意图解析/结果解释、未来的打标/生图编排）都
 通过这里的 `chat_json` 发起，以保证：
 
-- **一处解析 provider**：优先用管理端配置的渠道（DB），否则回退到 .env 渠道；
-- **一处兜底**：超时 / 429 / 5xx 重试，4xx 立即失败；JSON 解析失败自动再要一次；
-- **一处记量**：每次调用写一条 `ai_usage_events`（flush 不 commit，随调用方事务提交）；
+- **一处解析 provider**：按 DB 默认/启用顺序尝试，最后才回退到 .env 渠道；
+- **一处兜底**：超时 / 429 / 5xx 可在有界总时限内切换渠道，4xx 与 JSON 业务错误不切；
+- **一处记量**：每个实际尝试的渠道写 `ai_usage_events`（flush 不 commit，随调用方事务提交）；
 - **一处预算**：按 operation 前缀匹配日调用上限（0 = 不限），超限抛 `AIBudgetExceeded`。
 
-设计约束（2c4g 小机器 + 渠道单点）：
+设计约束（2c4g 小机器 + 多渠道容灾）：
 - 不在模块顶层 import 任何重依赖（Pillow 在函数内 import）；
-- 单次调用自带超时，绝不无限等待；
-- 日志只记录用量元信息，不记录 prompt / 图片内容 / 密钥。
+- 单次 HTTP 与整次 failover 都有超时，provider 数量、重试和模型回退数量均有上限；
+- 日志只记录用量元信息，不记录 prompt / 图片内容 / 响应正文 / 密钥。
+
+模型解析规则：
+- 显式 ``model`` 优先；多模型渠道使用该值或场景默认模型，再考虑 ``fallback_models``；
+- DB 的具体 ``model_id`` 是固定单模型，请求其它模型时直接跳过，不盲试；
+- DB 的 ``model_id="*"`` 明确表示多模型网关；旧 env 渠道保持多模型兼容。
 
 用法::
 
@@ -47,7 +52,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models.ai_usage import AIUsageEvent
-from app.services.ai_providers import resolve_db_providers, resolve_env_provider
+from app.services.ai_providers import (
+    ResolvedAIProvider,
+    resolve_db_providers,
+    resolve_env_provider,
+)
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -69,6 +78,10 @@ class AIBudgetExceeded(AIError):
 
 class AICallFailed(AIError):
     """调用失败（网络、HTTP 错误、响应结构异常等）。"""
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class AIJSONError(AICallFailed):
@@ -104,18 +117,58 @@ class _Target:
     timeout_seconds: float
     max_retries: int
     source: str
+    model_is_fixed: bool = False
 
 
 # ---------------------------------------------------------------------------
 # provider 解析
 # ---------------------------------------------------------------------------
 
-async def _resolve_target(
+def _provider_target(
+    provider: ResolvedAIProvider,
+    *,
+    requested_model: str | None,
+    default_model: str,
+) -> _Target | None:
+    configured_model = (provider.model_id or "").strip()
+    fixed = bool(
+        getattr(provider, "model_is_fixed", provider.source == "db")
+        and configured_model != "*"
+    )
+    if fixed:
+        model_id = requested_model or configured_model
+        if model_id != configured_model:
+            return None
+    else:
+        configured_default = "" if configured_model == "*" else configured_model
+        model_id = requested_model or configured_default or default_model
+    model_id = model_id.strip()
+    if not model_id:
+        return None
+    return _Target(
+        provider_type=provider.provider_type,
+        base_url=provider.base_url,
+        model_id=model_id,
+        api_key=provider.api_key,
+        headers=dict(provider.extra_headers or {}),
+        timeout_seconds=float(provider.timeout_seconds or settings.AI_TIMEOUT),
+        max_retries=int(
+            provider.max_retries
+            if provider.max_retries is not None
+            else settings.AI_MAX_RETRIES
+        ),
+        source=provider.source or "db",
+        model_is_fixed=fixed,
+    )
+
+
+async def _resolve_targets(
     db: AsyncSession | None,
     *,
     model: str | None,
     image_base64: str | None,
-) -> _Target:
+) -> list[_Target]:
+    requested_model = (model or "").strip() or None
     default_model = (
         (settings.AI_VISION_MODEL if image_base64 else settings.AI_TEXT_MODEL) or ""
     ).strip()
@@ -128,38 +181,51 @@ async def _resolve_target(
             logger.warning("resolve_db_providers failed, fallback to env provider", exc_info=True)
             db_providers = []
 
-    if db_providers:
-        provider = db_providers[0]
-        return _Target(
-            provider_type=provider.provider_type,
-            base_url=provider.base_url,
-            model_id=(model or provider.model_id or default_model),
-            api_key=provider.api_key,
-            headers=dict(provider.extra_headers or {}),
-            timeout_seconds=float(provider.timeout_seconds or settings.AI_TIMEOUT),
-            max_retries=int(provider.max_retries or settings.AI_MAX_RETRIES),
-            source=provider.source or "db",
+    targets: list[_Target] = []
+    for provider in db_providers:
+        target = _provider_target(
+            provider, requested_model=requested_model, default_model=default_model
         )
+        if target is not None:
+            targets.append(target)
 
-    model_id = (model or default_model).strip()
-    if not model_id:
-        raise AIConfigError("no model configured: set AI_TEXT_MODEL / AI_VISION_MODEL")
-    provider = resolve_env_provider(settings.AI_PROVIDER, model_id)
-    if provider is None:
+    env_model = requested_model or default_model
+    if env_model:
+        provider = resolve_env_provider(settings.AI_PROVIDER, env_model)
+        if provider is not None:
+            target = _provider_target(
+                provider, requested_model=requested_model, default_model=default_model
+            )
+            if target is not None:
+                target.source = provider.source or "env"
+                target.model_is_fixed = False
+                targets.append(target)
+
+    if not targets:
+        if requested_model and db_providers:
+            raise AIConfigError(f"no enabled provider supports requested model {requested_model}")
+        if not env_model:
+            raise AIConfigError("no model configured: set AI_TEXT_MODEL / AI_VISION_MODEL")
         raise AIConfigError(
             f"no usable AI provider: AI_PROVIDER={settings.AI_PROVIDER} "
             "and OPENAI_COMPATIBLE_BASE_URL / DASHSCOPE_API_KEY / OLLAMA_API_URL all unavailable"
         )
-    return _Target(
-        provider_type=provider.provider_type,
-        base_url=provider.base_url,
-        model_id=model_id,
-        api_key=provider.api_key,
-        headers=dict(provider.extra_headers or {}),
-        timeout_seconds=float(provider.timeout_seconds or settings.AI_TIMEOUT),
-        max_retries=int(provider.max_retries or settings.AI_MAX_RETRIES),
-        source=provider.source or "env",
-    )
+
+    try:
+        limit = max(1, int(settings.AI_FAILOVER_MAX_PROVIDERS))
+    except (TypeError, ValueError, AttributeError):
+        limit = 3
+    return targets[:limit]
+
+
+async def _resolve_target(
+    db: AsyncSession | None,
+    *,
+    model: str | None,
+    image_base64: str | None,
+) -> _Target:
+    """兼容旧的单目标调用方；实际调用使用 ``_resolve_targets``。"""
+    return (await _resolve_targets(db, model=model, image_base64=image_base64))[0]
 
 
 # ---------------------------------------------------------------------------
@@ -329,21 +395,26 @@ async def _post_once(
         headers.setdefault("Authorization", f"Bearer {target.api_key}")
 
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds)) as client:
-            response = await client.post(url, json=payload, headers=headers)
-    except (httpx.TimeoutException, httpx.TransportError) as exc:
-        raise _RetryableError(f"transport error: {exc.__class__.__name__}") from exc
+        # HTTPX 负责真实 socket 超时；外层硬截止同时约束自定义 transport 与客户端关闭。
+        async with asyncio.timeout(timeout_seconds):
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds)) as client:
+                response = await client.post(url, json=payload, headers=headers)
+    except (httpx.TimeoutException, httpx.TransportError, TimeoutError) as exc:
+        raise _RetryableError(f"transport error: {exc.__class__.__name__}") from None
 
     if response.status_code == 429 or response.status_code >= 500:
         raise _RetryableError(f"HTTP {response.status_code}")
     if response.status_code >= 400:
-        body = response.text[:300].replace("\n", " ")
-        raise AICallFailed(f"HTTP {response.status_code} from {target.model_id}: {body}")
+        # 上游可能把 prompt 或密钥回显在错误正文里；只保留状态码与模型元信息。
+        raise AICallFailed(f"HTTP {response.status_code} from {target.model_id}")
 
     try:
-        return response.json()
-    except ValueError as exc:
-        raise AICallFailed(f"invalid JSON envelope: {exc}") from exc
+        payload = response.json()
+    except ValueError:
+        raise AICallFailed("invalid JSON envelope") from None
+    if not isinstance(payload, dict):
+        raise AICallFailed("invalid JSON envelope: expected an object")
+    return payload
 
 
 async def _request_with_retry(
@@ -352,23 +423,38 @@ async def _request_with_retry(
     max_tokens: int,
     temperature: float,
     timeout_seconds: float,
+    deadline: float,
 ) -> dict[str, Any]:
     attempts = max(1, min(target.max_retries, 3) + 1)
+    actual_attempts = 0
     last: Exception | None = None
     for idx in range(attempts):
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            last = _RetryableError("provider time budget exhausted")
+            break
+        actual_attempts += 1
+        request_timeout = max(0.001, min(timeout_seconds, remaining))
         try:
-            return await _post_once(target, messages, max_tokens, temperature, timeout_seconds)
+            return await _post_once(
+                target, messages, max_tokens, temperature, request_timeout
+            )
         except _RetryableError as exc:
             last = exc
             if idx == attempts - 1:
                 break
-            wait = min(0.5 * (2**idx), 4.0)
+            wait = min(0.5 * (2**idx), 4.0, max(0.0, deadline - time.perf_counter()))
+            if wait <= 0:
+                break
             logger.info(
-                "ai_call retry op_target=%s model=%s attempt=%d wait=%.1fs reason=%s",
-                target.provider_type, target.model_id, idx + 1, wait, exc.message,
+                "ai_call retry provider=%s model=%s source=%s attempt=%d wait=%.3fs reason=%s",
+                target.provider_type, target.model_id, target.source, idx + 1, wait, exc.message,
             )
             await asyncio.sleep(wait)
-    raise AICallFailed(f"AI call failed after {attempts} attempts: {last}")
+    raise AICallFailed(
+        f"AI call failed after {actual_attempts} attempts for {target.model_id}: {last}",
+        retryable=True,
+    )
 
 
 def _extract_content(response: dict[str, Any], provider_type: str) -> tuple[str, dict[str, int], str | None]:
@@ -504,6 +590,223 @@ async def _record_usage(
 # 对外主入口
 # ---------------------------------------------------------------------------
 
+_MAX_MODELS_PER_PROVIDER = 3
+
+
+def _expand_model_targets(
+    providers: list[_Target], fallback_models: list[str] | None
+) -> list[_Target]:
+    targets: list[_Target] = []
+    for provider in providers:
+        models = [provider.model_id]
+        if not provider.model_is_fixed:
+            for candidate in fallback_models or []:
+                candidate = (candidate or "").strip()
+                if candidate and candidate not in models:
+                    models.append(candidate)
+                if len(models) >= _MAX_MODELS_PER_PROVIDER:
+                    break
+        for model_id in models[:_MAX_MODELS_PER_PROVIDER]:
+            targets.append(
+                _Target(
+                    provider_type=provider.provider_type,
+                    base_url=provider.base_url,
+                    model_id=model_id,
+                    api_key=provider.api_key,
+                    headers=dict(provider.headers),
+                    timeout_seconds=provider.timeout_seconds,
+                    max_retries=provider.max_retries,
+                    source=provider.source,
+                    model_is_fixed=provider.model_is_fixed,
+                )
+            )
+    return targets
+
+
+def _failover_deadline(started: float, timeout: float | None) -> float:
+    try:
+        total = float(getattr(settings, "AI_FAILOVER_TIMEOUT", 120.0) or 120.0)
+    except (TypeError, ValueError):
+        total = 120.0
+    if timeout is not None:
+        total = min(total, float(timeout))
+    return started + max(0.001, total)
+
+
+async def _call_target(
+    db: AsyncSession | None,
+    *,
+    started: float,
+    deadline: float,
+    target: _Target,
+    operation: str,
+    user: str,
+    system: str | None,
+    image_base64: str | None,
+    image_mime: str,
+    max_tokens: int,
+    temperature: float,
+    timeout: float | None,
+    ref_type: str | None,
+    ref_id: str | None,
+) -> AIJSONResult:
+    messages = _build_messages(
+        system, user, image_base64, image_mime, target.provider_type
+    )
+    timeout_seconds = float(
+        timeout if timeout is not None else (target.timeout_seconds or settings.AI_TIMEOUT)
+    )
+    current_max_tokens = max_tokens
+    last_json_error: AIJSONError | None = None
+
+    for json_attempt in range(2):
+        if json_attempt and time.perf_counter() >= deadline:
+            break
+        payload_messages = list(messages)
+        if json_attempt == 1:
+            payload_messages.append(
+                {
+                    "role": "user",
+                    "content": "你上一次的输出不是合法 JSON。现在只输出一个 JSON 对象，"
+                    "不要 markdown 代码块，不要任何解释文字。",
+                }
+            )
+        request_started = time.perf_counter()
+        try:
+            response = await _request_with_retry(
+                target,
+                payload_messages,
+                current_max_tokens,
+                temperature,
+                timeout_seconds,
+                deadline,
+            )
+        except AICallFailed as exc:
+            await _record_usage(
+                db,
+                operation=operation,
+                target=target,
+                ref_type=ref_type,
+                ref_id=ref_id,
+                prompt_tokens=0,
+                completion_tokens=0,
+                cost_usd=0.0,
+                latency_ms=int((time.perf_counter() - request_started) * 1000),
+                success=False,
+                error=str(exc),
+            )
+            raise
+
+        try:
+            text, usage, finish_reason = _extract_content(response, target.provider_type)
+        except AICallFailed:
+            await _record_usage(
+                db,
+                operation=operation,
+                target=target,
+                ref_type=ref_type,
+                ref_id=ref_id,
+                prompt_tokens=0,
+                completion_tokens=0,
+                cost_usd=0.0,
+                latency_ms=int((time.perf_counter() - request_started) * 1000),
+                success=False,
+                error="invalid response structure",
+            )
+            raise
+        except (AttributeError, TypeError, ValueError):
+            await _record_usage(
+                db,
+                operation=operation,
+                target=target,
+                ref_type=ref_type,
+                ref_id=ref_id,
+                prompt_tokens=0,
+                completion_tokens=0,
+                cost_usd=0.0,
+                latency_ms=int((time.perf_counter() - request_started) * 1000),
+                success=False,
+                error="invalid response structure",
+            )
+            raise AICallFailed("invalid response structure") from None
+
+        parsed = parse_json_text(text)
+        prompt_tokens = usage["prompt_tokens"]
+        completion_tokens = usage["completion_tokens"]
+        request_latency_ms = int((time.perf_counter() - request_started) * 1000)
+        cost = _estimate_cost(target.model_id, prompt_tokens, completion_tokens)
+
+        if parsed is not None:
+            await _record_usage(
+                db,
+                operation=operation,
+                target=target,
+                ref_type=ref_type,
+                ref_id=ref_id,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cost_usd=cost,
+                latency_ms=request_latency_ms,
+                success=True,
+            )
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            logger.info(
+                "ai_call op=%s provider=%s model=%s source=%s ok=1 latency=%dms tokens=%d/%d",
+                operation,
+                target.provider_type,
+                target.model_id,
+                target.source,
+                latency_ms,
+                prompt_tokens,
+                completion_tokens,
+            )
+            return AIJSONResult(
+                data=parsed,
+                text=text,
+                provider=target.provider_type,
+                model_id=target.model_id,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=prompt_tokens + completion_tokens,
+                cost_usd=cost,
+                latency_ms=latency_ms,
+                source=target.source,
+                raw=response,
+            )
+
+        truncated = finish_reason == "length" or not text.strip()
+        reason = "empty content (likely reasoning ate the token budget)" if truncated else "unparsable JSON"
+        await _record_usage(
+            db,
+            operation=operation,
+            target=target,
+            ref_type=ref_type,
+            ref_id=ref_id,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cost_usd=cost,
+            latency_ms=request_latency_ms,
+            success=False,
+            error=reason,
+        )
+        logger.info(
+            "ai_call op=%s provider=%s model=%s source=%s ok=0 reason=%s latency=%dms",
+            operation,
+            target.provider_type,
+            target.model_id,
+            target.source,
+            reason,
+            request_latency_ms,
+        )
+        last_json_error = AIJSONError(f"{reason} from {target.model_id}")
+        if json_attempt == 0:
+            current_max_tokens = min(
+                max(current_max_tokens * 2, current_max_tokens + 512), 8192
+            )
+
+    raise last_json_error or AIJSONError(f"unparsable JSON from {target.model_id}")
+
+
 async def chat_json(
     db: AsyncSession | None = None,
     *,
@@ -526,123 +829,69 @@ async def chat_json(
         operation: 场景标识，如 ``moderation.prefilter`` / ``agent_search.plan``。
         user: 用户消息（提示词正文）。
         system: 系统提示词。
-        model: 覆盖默认模型；为空时按是否带图自动选 ``AI_TEXT_MODEL`` / ``AI_VISION_MODEL``。
+        model: 覆盖默认模型；固定单模型 DB 渠道不匹配时直接跳过。
         image_base64: 带图调用时的 base64（不含 data: 前缀）。
         max_tokens: 输出上限。推理型模型（deepseek-v4.1-flash）建议 ≥2048。
-        fallback_models: 主模型失败后依次尝试的模型（同一渠道）。
+        timeout: 单次 HTTP 上限，同时把整次 failover 总时限收紧到不超过此值。
+        fallback_models: 多模型渠道内的备用模型，最多两个；固定模型渠道不盲试。
         ref_type / ref_id: 关联业务对象，写入用量表便于排障。
 
     Raises:
-        AIConfigError: 没有可用渠道。
+        AIConfigError: 没有可用或兼容的渠道。
         AIBudgetExceeded: 当日预算用完。
         AICallFailed: 网络/HTTP/结构错误。
         AIJSONError: 有返回但解析不出 JSON。
     """
     started = time.perf_counter()
     await _enforce_budget(db, operation)
-    target = await _resolve_target(db, model=model, image_base64=image_base64)
+    providers = await _resolve_targets(db, model=model, image_base64=image_base64)
+    targets = _expand_model_targets(providers, fallback_models)
+    deadline = _failover_deadline(started, timeout)
 
-    models_to_try = [target.model_id]
-    for candidate in fallback_models or []:
-        candidate = (candidate or "").strip()
-        if candidate and candidate not in models_to_try:
-            models_to_try.append(candidate)
-
-    messages = _build_messages(system, user, image_base64, image_mime, target.provider_type)
-    timeout_seconds = float(timeout or target.timeout_seconds or settings.AI_TIMEOUT)
-
-    last_error: Exception | None = None
-    for model_id in models_to_try:
-        attempt_target = _Target(
-            provider_type=target.provider_type,
-            base_url=target.base_url,
-            model_id=model_id,
-            api_key=target.api_key,
-            headers=target.headers,
-            timeout_seconds=target.timeout_seconds,
-            max_retries=target.max_retries,
-            source=target.source,
-        )
-        current_max_tokens = max_tokens
-        for json_attempt in range(2):
-            payload_messages = list(messages)
-            if json_attempt == 1:
-                payload_messages.append(
-                    {
-                        "role": "user",
-                        "content": "你上一次的输出不是合法 JSON。现在只输出一个 JSON 对象，"
-                        "不要 markdown 代码块，不要任何解释文字。",
-                    }
-                )
-            try:
-                response = await _request_with_retry(
-                    attempt_target, payload_messages, current_max_tokens, temperature, timeout_seconds
-                )
-            except AICallFailed as exc:
-                last_error = exc
-                break
-
-            text, usage, finish_reason = _extract_content(response, target.provider_type)
-            parsed = parse_json_text(text)
-            prompt_tokens = usage["prompt_tokens"]
-            completion_tokens = usage["completion_tokens"]
-            latency_ms = int((time.perf_counter() - started) * 1000)
-
-            if parsed is not None:
-                cost = _estimate_cost(model_id, prompt_tokens, completion_tokens)
-                await _record_usage(
-                    db,
-                    operation=operation,
-                    target=attempt_target,
-                    ref_type=ref_type,
-                    ref_id=ref_id,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    cost_usd=cost,
-                    latency_ms=latency_ms,
-                    success=True,
-                )
-                logger.info(
-                    "ai_call op=%s model=%s ok=1 latency=%dms tokens=%d/%d",
-                    operation, model_id, latency_ms, prompt_tokens, completion_tokens,
-                )
-                return AIJSONResult(
-                    data=parsed,
-                    text=text,
-                    provider=attempt_target.provider_type,
-                    model_id=model_id,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    total_tokens=prompt_tokens + completion_tokens,
-                    cost_usd=cost,
-                    latency_ms=latency_ms,
-                    source=attempt_target.source,
-                    raw=response,
-                )
-
-            # 解析失败：若因输出被截断，下一轮加倍预算；记录本轮失败
-            truncated = finish_reason == "length" or not text.strip()
-            latency_ms = int((time.perf_counter() - started) * 1000)
-            reason = "empty content (likely reasoning ate the token budget)" if truncated else "unparsable JSON"
-            await _record_usage(
+    last_error: AICallFailed | None = None
+    for index, target in enumerate(targets):
+        now = time.perf_counter()
+        remaining = deadline - now
+        if remaining <= 0:
+            last_error = AICallFailed("AI failover time budget exhausted", retryable=True)
+            break
+        # 给后续候选预留时间，避免首个慢渠道吞掉整次调用预算；快速失败会释放份额。
+        target_deadline = min(deadline, now + remaining / (len(targets) - index))
+        try:
+            return await _call_target(
                 db,
+                started=started,
+                deadline=target_deadline,
+                target=target,
                 operation=operation,
-                target=attempt_target,
+                user=user,
+                system=system,
+                image_base64=image_base64,
+                image_mime=image_mime,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                timeout=timeout,
                 ref_type=ref_type,
                 ref_id=ref_id,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                cost_usd=_estimate_cost(model_id, prompt_tokens, completion_tokens),
-                latency_ms=latency_ms,
-                success=False,
-                error=f"{reason}: {text[:200]}",
             )
-            logger.info(
-                "ai_call op=%s model=%s ok=0 reason=%s latency=%dms",
-                operation, model_id, reason, latency_ms,
-            )
-            last_error = AIJSONError(f"{reason} from {model_id}: {text[:200]}")
-            if json_attempt == 0:
-                current_max_tokens = min(max(current_max_tokens * 2, current_max_tokens + 512), 8192)
+        except AIJSONError:
+            raise
+        except AICallFailed as exc:
+            last_error = exc
+            if not exc.retryable:
+                raise
+            if index + 1 < len(targets):
+                next_target = targets[index + 1]
+                logger.info(
+                    "ai_call failover from_provider=%s from_model=%s "
+                    "to_provider=%s to_model=%s to_source=%s",
+                    target.provider_type,
+                    target.model_id,
+                    next_target.provider_type,
+                    next_target.model_id,
+                    next_target.source,
+                )
 
-    raise last_error if isinstance(last_error, AIError) else AICallFailed(str(last_error or "unknown AI error"))
+    if last_error is not None:
+        raise last_error
+    raise AICallFailed("no AI call was attempted")

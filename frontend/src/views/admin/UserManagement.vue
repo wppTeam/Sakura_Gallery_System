@@ -352,7 +352,7 @@ import {
   PeopleOutline,
   SearchOutline,
 } from '@vicons/ionicons5'
-import type { User, UserRole, UserUpdateRequest } from '../../types/user'
+import type { User, UserRole, UserCreateRequest, UserUpdateRequest } from '../../types/user'
 import * as usersApi from '../../api/users'
 import type { AdminUserStats, AdminUserDetail } from '../../api/users'
 import { fetchAdminThumbUrl } from '../../api/admin_appeals'

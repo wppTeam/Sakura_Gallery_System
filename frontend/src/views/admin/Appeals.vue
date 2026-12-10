@@ -25,7 +25,6 @@ import {
   type AdminAppealItem,
   type AdminAppealStats,
   type AppealDecision,
-  type AppealStatus,
 } from '../../api/admin_appeals'
 
 type TabKey = 'pending' | 'accepted' | 'rejected'

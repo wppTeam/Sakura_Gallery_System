@@ -28,6 +28,11 @@ import ImageSearchPanel from '../components/search/ImageSearchPanel.vue'
 import ResultMasonry from '../components/search/ResultMasonry.vue'
 import SearchEmptyState from '../components/search/SearchEmptyState.vue'
 import SearchStepsTimeline from '../components/search/SearchStepsTimeline.vue'
+import {
+  effectiveSearchConditions,
+  searchFallbackMessage,
+  shouldOfferAgentRetry,
+} from '../utils/searchExperience'
 import '../styles/search.css'
 
 const PAGE_SIZE = 24
@@ -46,20 +51,13 @@ const MODE_LABELS: Record<string, string> = {
   lexical: '关键词检索',
 }
 
-const FALLBACK_LABELS: Record<string, string> = {
-  fast_mode: '当前为快速检索模式',
-  ai_disabled: 'Agent 模型未启用，已降级为关键词检索',
-  planner_failed: '意图解析失败，已降级为关键词检索',
-  agent_search_disabled: 'Agent 检索已关闭，已降级为关键词检索',
-  disabled: 'Agent 检索已关闭，已降级为关键词检索',
-}
-
 interface RouteState {
   q: string
   mode: SearchMode
   season: string
   category: string
   campus: string
+  ignoreInferredFilters: boolean
 }
 
 const route = useRoute()
@@ -72,6 +70,7 @@ const mode = ref<SearchMode>('agent')
 const season = ref('')
 const category = ref('')
 const campus = ref('')
+const ignoreInferredFilters = ref(false)
 
 const works = ref<SearchWork[]>([])
 const total = ref(0)
@@ -114,6 +113,13 @@ let programmaticQuery = false
 onClickOutside(searchBox, () => closeSuggestions())
 
 const hasActiveFilters = computed(() => Boolean(season.value || category.value || campus.value))
+const effectiveFilters = computed(() =>
+  result.value ? effectiveSearchConditions(result.value).filters : [],
+)
+const canClearSearchFilters = computed(() => hasActiveFilters.value || effectiveFilters.value.length > 0)
+const canRetryAgent = computed(() =>
+  result.value ? shouldOfferAgentRetry(mode.value, result.value) : false,
+)
 const hasFacets = computed(
   () =>
     facets.value.season.length > 0 ||
@@ -166,11 +172,7 @@ function formatCount(value: number): string {
   return new Intl.NumberFormat('zh-CN').format(value ?? 0)
 }
 
-const fallbackNotice = computed(() => {
-  const reason = result.value?.fallbackReason
-  if (!reason) return ''
-  return FALLBACK_LABELS[reason] || `检索已降级（${reason}）`
-})
+const fallbackNotice = computed(() => searchFallbackMessage(result.value?.fallbackReason))
 
 const fallbackTone = computed<'info' | 'warning'>(() =>
   result.value?.searchMode === 'fast' || result.value?.fallbackReason === 'fast_mode' ? 'info' : 'warning',
@@ -192,6 +194,7 @@ function currentState(): RouteState {
     season: season.value,
     category: category.value,
     campus: campus.value,
+    ignoreInferredFilters: ignoreInferredFilters.value,
   }
 }
 
@@ -204,6 +207,7 @@ function pushUrl() {
   if (state.season) query.season = state.season
   if (state.category) query.category = state.category
   if (state.campus) query.campus = state.campus
+  if (state.ignoreInferredFilters) query.filters = 'explicit'
   void router.replace({ path: '/search', query })
 }
 
@@ -214,6 +218,7 @@ function applyRoute(force = false) {
     season: stringQuery('season'),
     category: stringQuery('category'),
     campus: stringQuery('campus'),
+    ignoreInferredFilters: stringQuery('filters') === 'explicit',
   }
   const key = JSON.stringify(state)
   if (!force && key === appliedKey) return
@@ -229,6 +234,7 @@ function applyRoute(force = false) {
   season.value = state.season
   category.value = state.category
   campus.value = state.campus
+  ignoreInferredFilters.value = state.ignoreInferredFilters
 
   if (state.q) {
     void performSearch()
@@ -258,6 +264,7 @@ function facetParams() {
     season: season.value || null,
     category: category.value || null,
     campus: campus.value || null,
+    ignoreInferredFilters: ignoreInferredFilters.value || null,
   }
 }
 
@@ -282,7 +289,7 @@ function describeError(raw: unknown): { message: string; kind: 'error' | 'timeou
     return { message: '检索请求太频繁了，请稍等片刻再试。', kind: 'error' }
   }
   if (status >= 500) {
-    return { message: `检索服务暂时不可用（${status}），请稍后重试。`, kind: 'error' }
+    return { message: '检索服务暂时不可用，请稍后重试。', kind: 'error' }
   }
   if (status === 400) {
     return { message: '检索条件有误，请调整关键词后重试。', kind: 'error' }
@@ -341,6 +348,7 @@ async function performSearch() {
 function resetToIdle() {
   searchSeq += 1
   contextHistory.value = []
+  ignoreInferredFilters.value = false
   visualResult.value = null
   activeResultIndex.value = -1
   emptySuggestions.value = []
@@ -383,6 +391,15 @@ async function loadMore() {
 
 function retry() {
   retrying.value = true
+  void performSearch()
+}
+
+function retryAgent() {
+  retrying.value = true
+  if (mode.value !== 'agent') {
+    mode.value = 'agent'
+    pushUrl()
+  }
   void performSearch()
 }
 
@@ -524,11 +541,13 @@ function submitSearch(raw?: string) {
   queryInput.value = next
   if (!next) {
     contextHistory.value = []
+    ignoreInferredFilters.value = false
     q.value = ''
     pushUrl()
     resetToIdle()
     return
   }
+  if (previous !== next) ignoreInferredFilters.value = false
   if (mode.value === 'agent' && previous && previous !== next) {
     contextHistory.value = [...contextHistory.value.filter((item) => item !== previous), previous].slice(-CONTEXT_LIMIT)
   }
@@ -577,6 +596,7 @@ function setFacet(key: 'season' | 'category' | 'campus', value: string) {
 
 function clearFilters() {
   contextHistory.value = []
+  ignoreInferredFilters.value = true
   season.value = ''
   category.value = ''
   campus.value = ''
@@ -718,7 +738,7 @@ onBeforeUnmount(() => {
         </p>
         <h1 class="search-title">描述你想要的画面</h1>
         <p class="search-lead">
-          一句话就够了。Agent 会拆解意图、多步检索，并解释这些作品为什么与你的描述相关。
+          一句话就够了。简单关键词直接检索，复杂描述再由 Agent 理解意图；结果说明即时生成。
         </p>
 
         <div ref="searchBox" class="search-box">
@@ -795,7 +815,7 @@ onBeforeUnmount(() => {
             <n-icon :component="SparklesOutline" :size="16" />
             <span class="mode-option__text">
               <strong>Agent 智能检索</strong>
-              <small>理解意图 · 多步检索 · 给出解释</small>
+              <small>按需理解 · 多步检索 · 即时说明</small>
             </span>
           </button>
           <button
@@ -827,7 +847,14 @@ onBeforeUnmount(() => {
         @clear="clearFilters"
       />
 
-      <SearchStepsTimeline v-if="result && !loading && !visualResult" :result="result" />
+      <SearchStepsTimeline
+        v-if="result && !loading && !visualResult"
+        :result="result"
+        :can-retry-agent="canRetryAgent"
+        :can-clear-filters="canClearSearchFilters"
+        @clear-filters="clearFilters"
+        @retry-agent="retryAgent"
+      />
 
       <ClarifyCard
         v-if="result?.clarify && !loading && !visualResult"
@@ -879,7 +906,7 @@ onBeforeUnmount(() => {
             <span class="results-count">{{ totalText }}</span>
             <span v-if="result && !loading" class="results-meta">{{ resultMeta }}</span>
           </div>
-          <button v-if="hasActiveFilters" type="button" class="results-clear" @click="clearFilters">
+          <button v-if="canClearSearchFilters" type="button" class="results-clear" @click="clearFilters">
             清除筛选
           </button>
         </div>
@@ -904,7 +931,7 @@ onBeforeUnmount(() => {
           v-else-if="!visualResult && !loading && searched && works.length === 0"
           variant="empty"
           :query="q"
-          :can-clear="hasActiveFilters"
+          :can-clear="canClearSearchFilters"
           :suggestions="emptySuggestions"
           @pick="submitSearch"
           :retrying="retrying"

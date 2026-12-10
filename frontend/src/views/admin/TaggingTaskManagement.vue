@@ -63,7 +63,7 @@
           :columns="columns"
           :data="task.items"
           :bordered="false"
-          :row-key="(row) => row.id"
+          :row-key="(row: TaggingTaskItem) => row.id"
           size="small"
         />
       </n-card>
@@ -527,7 +527,7 @@ function classificationValue(facetKey: string, value: any): string {
       : Array.isArray(value.node_ids)
         ? value.node_ids
         : [value]
-  return values.map((item) => classificationItemLabel(facetKey, item)).filter(Boolean).join('、')
+  return values.map((item: any) => classificationItemLabel(facetKey, item)).filter(Boolean).join('、')
 }
 
 function classificationItemLabel(facetKey: string, value: any): string {

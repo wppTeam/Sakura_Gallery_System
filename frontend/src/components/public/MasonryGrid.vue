@@ -17,6 +17,7 @@
           :photo="item.photo"
           :show-caption="showCaption"
           :show-author="showAuthor"
+          :show-aigc-meta="showAigcMeta"
           :variant="variant"
           :eager="eager && item.index < 2"
         />
@@ -40,6 +41,7 @@ const props = withDefaults(
     skeletonRows?: number
     showCaption?: boolean
     showAuthor?: boolean
+    showAigcMeta?: boolean
     variant?: 'default' | 'compact'
     /** 首屏图片优先加载 */
     eager?: boolean
@@ -50,6 +52,7 @@ const props = withDefaults(
     skeletonRows: 3,
     showCaption: true,
     showAuthor: true,
+    showAigcMeta: false,
     variant: 'default',
     eager: false,
     loading: false,
@@ -109,8 +112,8 @@ const displayColumns = computed<MasonryItem[][]>(() => {
   const gapPx = gap.value
   const budget = Math.max(320, width.value) - gapPx * (cols - 1)
   const columnWidth = budget / cols
-  /* 说明文字高度影响列高估算：约 55px（标题 + 副行 + 间距） */
-  const captionHeight = props.showCaption ? 55 : 0
+  /* 普通说明与 AIGC 信息区可独立开关，分别计入列高估算 */
+  const captionHeight = (props.showCaption ? 55 : 0) + (props.showAigcMeta ? 95 : 0)
 
   if (props.loading && props.items.length === 0) {
     const skeletons: MasonryItem[] = Array.from({ length: cols * props.skeletonRows }, (_, i) => ({

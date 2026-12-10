@@ -3,7 +3,7 @@
 # -----------------------------------------------------------------------------
 # 构建上下文必须是 backend/（见 deploy/docker-compose.prod.yml）：
 #   docker build -f deploy/Dockerfile.backend -t sakura-gallery-backend:latest backend/
-# 镜像只装 requirements.txt（base + ai），不含 torch / Milvus / Celery：
+# 镜像只装 requirements.lock（由 requirements.txt = base + ai 经 uv 生成），不含 torch / Milvus / Celery：
 #   2c4g 单机跑不动向量库与 worker 集群，后台任务用进程内 BackgroundTasks + DB outbox。
 #
 # 基础镜像可用 --build-arg PYTHON_IMAGE=... 替换（国内服务器换镜像源，见
@@ -43,9 +43,11 @@ WORKDIR /app
 # 依赖层：先装依赖，再拷代码。只改业务代码时可复用这一层缓存（构建 <30s）。
 # ---------------------------------------------------------------------------
 ARG PIP_INDEX_URL=https://pypi.org/simple
-COPY requirements.txt requirements-base.txt requirements-ai.txt ./
-RUN pip install --upgrade pip \
-    && pip install --index-url "${PIP_INDEX_URL}" -r requirements.txt \
+# requirements.lock 由 uv pip compile 生成，固定完整传递依赖闭包及发行文件 SHA-256。
+# 更新：cd backend && uv pip compile requirements.txt -o requirements.lock \
+#   --format requirements.txt --generate-hashes --universal --python-version 3.12
+COPY requirements.lock ./
+RUN pip install --index-url "${PIP_INDEX_URL}" --require-hashes -r requirements.lock \
     && find /usr/local -name '__pycache__' -type d -prune -exec rm -rf {} +
 
 # 依赖版本注意（已在 backend 侧修掉，这里只留说明）：

@@ -39,6 +39,22 @@ class AigcConfigResponse(BaseModel):
     prompt_max: int = 300
     daily_limit: int
     est_seconds: int = 60
+    success_retention_days: int = 7
+    failed_retention_days: int = 3
+
+
+class AigcPromptPolishRequest(BaseModel):
+    """润色一段文生图提示词，不创建生成任务。"""
+
+    prompt: str = Field(..., min_length=2, max_length=300)
+
+
+class AigcPromptPolishResponse(BaseModel):
+    """可直接替换到编辑框的提案，以及供用户核对的原意要点。"""
+
+    original_prompt: str
+    polished_prompt: str = Field(..., min_length=2, max_length=300)
+    preserved_elements: list[str] = Field(default_factory=list, max_length=8)
 
 
 class AigcGenerationCreate(BaseModel):

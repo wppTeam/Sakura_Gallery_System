@@ -4,15 +4,15 @@
 # -----------------------------------------------------------------------------
 # 备份内容：
 #   1) PostgreSQL 全库逻辑备份（pg_dump -Fc，可 pg_restore 精确到表/行恢复）
-#   2) uploads 数据卷（仅 STORAGE_BACKEND=local 时有意义；S3/COS 模式下自动跳过，
-#      媒体请用对象存储的版本控制/生命周期规则做备份）
+#   2) uploads 数据卷（仅 STORAGE_BACKEND=local 时备份；s3/hybrid 模式跳过，
+#      对象存储保留原图，hybrid 热媒体可由原图再生）
 # 默认保留 7 天，可用环境变量覆盖：
 #   BACKUP_DIR（默认 /var/backups/sakura-gallery）
 #   BACKUP_KEEP_DAYS（默认 7）
 #   ENV_FILE（默认 <repo>/deploy/.env.prod）
-#   BACKUP_UPLOADS（auto|1|0，默认 auto：local→备份，s3→跳过）
+#   BACKUP_UPLOADS（auto|1|0，默认 auto：local→备份，s3/hybrid→跳过）
 #
-# 异地备份：STORAGE_BACKEND=s3 且有 S3_ACCESS_KEY 时，PG 备份会自动再上传到
+# 异地备份：STORAGE_BACKEND=s3|hybrid 且有 S3_ACCESS_KEY 时，PG 备份会自动再上传到
 #   对象存储 backups/ 前缀（详见步骤 2.5；可用 BACKUP_REMOTE=0 关闭）。
 #
 # 手动执行：
@@ -47,7 +47,7 @@ if [ -f "$SERVER_OVERRIDE" ]; then
 fi
 compose() { docker compose "${COMPOSE_ARGS[@]}" --env-file "$ENV_FILE" "$@"; }
 
-# 判断是否要备份 uploads：S3/COS 模式下媒体在对象存储，本地卷只是暂存，跳过省空间。
+# 判断是否备份 uploads：local 模式打包；s3/hybrid 模式跳过，避免重复占用源站磁盘。
 if [ "$BACKUP_UPLOADS" = "auto" ]; then
   storage_backend="$(grep -E '^STORAGE_BACKEND=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]' || true)"
   if [ "$storage_backend" = "s3" ] || [ "$storage_backend" = "hybrid" ]; then
@@ -90,7 +90,7 @@ fi
 [ -s "$UPLOADS_TAR" ] || { rm -f "$UPLOADS_TAR"; die "uploads 打包失败"; }
 log "uploads 备份完成：$UPLOADS_TAR ($(du -h "$UPLOADS_TAR" | cut -f1))"
 else
-  log "STORAGE_BACKEND=s3，跳过 uploads（媒体在对象存储，请用 COS 版本控制/生命周期备份）"
+  log "STORAGE_BACKEND=${storage_backend}，跳过 uploads（对象存储保留原图，hybrid 热媒体可由原图再生）"
 fi
 
 # ---------------------------------------------------------------------------
@@ -106,7 +106,7 @@ REMOTE_KEEP_DAYS="${BACKUP_REMOTE_KEEP_DAYS:-30}"
 if [ "$REMOTE_BACKUP" = "auto" ]; then
   storage_backend="$(grep -E '^STORAGE_BACKEND=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]' || true)"
   s3_key="$(grep -E '^S3_ACCESS_KEY=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]' || true)"
-  if [ "$storage_backend" = "s3" ] && [ -n "$s3_key" ]; then
+  if { [ "$storage_backend" = "s3" ] || [ "$storage_backend" = "hybrid" ]; } && [ -n "$s3_key" ]; then
     REMOTE_BACKUP=1
   else
     REMOTE_BACKUP=0
@@ -117,21 +117,22 @@ if [ "$REMOTE_BACKUP" = "1" ]; then
   log "上传 PG 备份到对象存储 ${REMOTE_PREFIX}/ ..."
   BACKEND_CID="$(compose ps -q backend 2>/dev/null | head -1 || true)"
   if [ -z "$BACKEND_CID" ]; then
-    log "警告：backend 容器未运行，跳过对象存储备份（本地备份仍在 $PG_DUMP）"
-  else
-    REMOTE_NAME="$(basename "$PG_DUMP")"
-    # 用 docker cp 传脚本（小文件），dump 走 stdin，避免容器内 uid 不同导致的权限问题
-    docker cp "$ROOT/deploy/backup_upload.py" "$BACKEND_CID:/tmp/backup_upload.py" >/dev/null
-    if cat "$PG_DUMP" | docker exec -i "$BACKEND_CID" python /tmp/backup_upload.py \
-        --file - \
-        --key "${REMOTE_PREFIX}/${REMOTE_NAME}" \
-        --keep-days "$REMOTE_KEEP_DAYS"; then
-      log "对象存储备份完成：s3://<bucket>/${REMOTE_PREFIX}/${REMOTE_NAME}"
-    else
-      log "警告：对象存储上传失败（本地备份仍在 $PG_DUMP）"
-    fi
-    docker exec "$BACKEND_CID" rm -f /tmp/backup_upload.py >/dev/null 2>&1 || true
+    die "已要求异地备份，但 backend 容器未运行，无法上传 PG 备份"
   fi
+  REMOTE_NAME="$(basename "$PG_DUMP")"
+  # 用 docker cp 传脚本（小文件），dump 走 stdin，避免容器内 uid 不同导致的权限问题
+  docker cp "$ROOT/deploy/backup_upload.py" "$BACKEND_CID:/tmp/backup_upload.py" >/dev/null
+  upload_failed=0
+  if cat "$PG_DUMP" | docker exec -i "$BACKEND_CID" python /tmp/backup_upload.py \
+      --file - \
+      --key "${REMOTE_PREFIX}/${REMOTE_NAME}" \
+      --keep-days "$REMOTE_KEEP_DAYS"; then
+    log "对象存储备份完成：s3://<bucket>/${REMOTE_PREFIX}/${REMOTE_NAME}"
+  else
+    upload_failed=1
+  fi
+  docker exec "$BACKEND_CID" rm -f /tmp/backup_upload.py >/dev/null 2>&1 || true
+  [ "$upload_failed" = "0" ] || die "对象存储上传失败（本地备份仍在 $PG_DUMP）"
 fi
 
 # ---------------------------------------------------------------------------

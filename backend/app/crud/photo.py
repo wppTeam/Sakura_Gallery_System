@@ -99,6 +99,7 @@ async def get_photos(
     documentary_topic: Optional[str] = None,
     period: Optional[str] = None,
     interpretation: Optional["SearchInterpretation"] = None,
+    kind: Optional[str] = None,
 ) -> tuple[List[Photo], int]:
     query = select(Photo)
     count_query = select(func.count(Photo.id.distinct()))
@@ -110,6 +111,14 @@ async def get_photos(
     if status:
         query = query.where(Photo.status == status)
         count_query = count_query.where(Photo.status == status)
+
+    if kind == "aigc":
+        query = query.where(Photo.is_aigc.is_(True))
+        count_query = count_query.where(Photo.is_aigc.is_(True))
+    elif kind == "photo":
+        condition = or_(Photo.is_aigc.is_(None), Photo.is_aigc.is_(False))
+        query = query.where(condition)
+        count_query = count_query.where(condition)
 
     if period:
         # 拍摄时段（晨/昼/暮/夜）：与「光的一日」策展同一份小时区间。

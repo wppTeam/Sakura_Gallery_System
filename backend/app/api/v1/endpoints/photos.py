@@ -7,7 +7,7 @@ import logging
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
@@ -488,6 +488,9 @@ async def list_public_photos(
     category: Optional[str] = None,
     campus: Optional[str] = None,
     period: Optional[str] = None,
+    kind: Optional[Literal["photo", "aigc"]] = Query(
+        None, description="作品类型筛选；aigc 频道仅返回非敏感的 AI 生成作品"
+    ),
     building: Optional[str] = None,
     landmark: Optional[str] = None,
     source_type: Optional[str] = None,
@@ -528,6 +531,7 @@ async def list_public_photos(
     # 人像隐私：sensitive 作品默认不展示，只有显式 include_sensitive=true 且
     # 当前访问者达到 portrait_visibility 要求时才纳入（并且仍然只给脱敏图）。
     # 白名单用户（sensitive_access，管理员授予）默认纳入且看原图。
+    # AIGC 频道是例外：kind=aigc 始终只列非敏感作品；详情与普通列表规则不变。
     show_sensitive = privacy.has_sensitive_access(current_user)
     if include_sensitive and not show_sensitive:
         if portrait_visibility == PortraitVisibility.PUBLIC:
@@ -584,8 +588,9 @@ async def list_public_photos(
         documentary_topic=documentary_topic,
         search=search,
         tag=tag,
+        kind=kind,
         exclude_categories=["Portrait"] if should_filter_portrait else None,
-        exclude_sensitive=not show_sensitive,
+        exclude_sensitive=kind == "aigc" or not show_sensitive,
         sort_by=sort_by,
         sort_order=sort_order,
         interpretation=interpretation,

@@ -49,7 +49,7 @@
         </div>
 
         <div v-if="photo.aigc || photo.privacyLevel === 'sensitive'" class="badge-stack">
-          <span v-if="photo.aigc" class="aigc-badge">AI 生成</span>
+          <span v-if="photo.aigc" class="aigc-badge">{{ photo.aigcLabel || 'AI 生成' }}</span>
           <span
             v-if="photo.privacyLevel === 'sensitive'"
             class="privacy-badge"
@@ -98,11 +98,41 @@
         <span v-if="placeText" class="place">{{ placeText }}</span>
       </p>
     </div>
+
+    <section
+      v-if="showAigcMeta && photo.aigc"
+      class="aigc-meta"
+      :aria-label="`${photo.title} 的 AI 生成信息`"
+    >
+      <p class="aigc-model" :title="aigcModelText">
+        <span class="aigc-model-label">模型</span>
+        <span class="aigc-model-value">{{ aigcModelText }}</span>
+      </p>
+      <p v-if="photo.aigcPrompt" class="aigc-prompt" :title="photo.aigcPrompt">
+        {{ photo.aigcPrompt }}
+      </p>
+      <p v-else class="aigc-prompt aigc-prompt--private">作者未公开提示词</p>
+      <div class="aigc-card-actions">
+        <button
+          v-if="photo.aigcPrompt"
+          type="button"
+          class="aigc-copy"
+          :class="{ 'is-copied': copyState === 'copied' }"
+          :disabled="copyState === 'copying'"
+          :aria-label="`复制《${photo.title}》的公开提示词`"
+          @click="copyPublicPrompt"
+        >
+          {{ copyButtonText }}
+        </button>
+        <RouterLink class="aigc-create" to="/create">去创作台 <span aria-hidden="true">→</span></RouterLink>
+      </div>
+      <span class="sr-only" role="status" aria-live="polite">{{ copyAnnouncement }}</span>
+    </section>
   </article>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { buildSrcset, type PublicPhoto } from '../../api/public'
 import { seasonKicker } from '../../constants/public'
 
@@ -111,12 +141,14 @@ const props = withDefaults(
     photo: PublicPhoto
     showCaption?: boolean
     showAuthor?: boolean
+    showAigcMeta?: boolean
     eager?: boolean
     variant?: 'default' | 'compact'
   }>(),
   {
     showCaption: true,
     showAuthor: true,
+    showAigcMeta: false,
     eager: false,
     variant: 'default',
   },
@@ -148,6 +180,65 @@ const thumbStyle = computed(() => {
 const seasonMeta = computed(() => seasonKicker(props.photo.season))
 const placeText = computed(() => props.photo.place || props.photo.campus || '')
 const authorInitial = computed(() => (props.photo.author || '匿').slice(0, 1))
+const aigcModelText = computed(() =>
+  [props.photo.aigcModel || '模型未标注', props.photo.aigcProvider].filter(Boolean).join(' · '),
+)
+
+type CopyState = 'idle' | 'copying' | 'copied' | 'failed'
+const copyState = ref<CopyState>('idle')
+const copyButtonText = computed(() => ({
+  idle: '复制公开提示词',
+  copying: '复制中…',
+  copied: '已复制',
+  failed: '复制失败，重试',
+})[copyState.value])
+const copyAnnouncement = computed(() => {
+  if (copyState.value === 'copied') return '公开提示词已复制'
+  if (copyState.value === 'failed') return '复制失败，请重试或进入详情页手动复制'
+  return ''
+})
+let copyResetTimer: number | undefined
+
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // 剪贴板权限被拒绝时尝试兼容路径
+  }
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  try {
+    textarea.select()
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+  }
+}
+
+async function copyPublicPrompt() {
+  const prompt = props.photo.aigcPrompt
+  if (!prompt || copyState.value === 'copying') return
+  if (copyResetTimer !== undefined) window.clearTimeout(copyResetTimer)
+  copyState.value = 'copying'
+  copyState.value = (await writeClipboard(prompt)) ? 'copied' : 'failed'
+  copyResetTimer = window.setTimeout(() => {
+    copyState.value = 'idle'
+    copyResetTimer = undefined
+  }, 2200)
+}
+
+onBeforeUnmount(() => {
+  if (copyResetTimer !== undefined) window.clearTimeout(copyResetTimer)
+})
 
 /** 读屏用：作品标题 + 作者，不重复装饰性信息 */
 const imgAlt = computed(() =>
@@ -484,6 +575,110 @@ const imgAlt = computed(() =>
 .place {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---------- AIGC 频道附加信息（普通卡片默认不渲染） ---------- */
+.aigc-meta {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+
+.aigc-model {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+.aigc-model-label {
+  flex: none;
+  color: var(--faint);
+}
+
+.aigc-model-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aigc-prompt {
+  display: -webkit-box;
+  margin-top: 7px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.aigc-prompt--private {
+  color: var(--faint);
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.aigc-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 9px;
+}
+
+.aigc-copy {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--sakura-wash);
+  color: var(--sakura-deep);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.aigc-copy:hover:not(:disabled) {
+  border-color: var(--sakura);
+  background: var(--sakura-pale);
+}
+
+.aigc-copy.is-copied {
+  border-color: var(--summer);
+  color: var(--summer);
+}
+
+.aigc-copy:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.aigc-create {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--sakura-deep);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.aigc-create:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (pointer: coarse) {
+  .aigc-copy,
+  .aigc-create {
+    min-height: 44px;
+  }
 }
 
 .photo-card--compact .meta {

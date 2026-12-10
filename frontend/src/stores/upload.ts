@@ -89,40 +89,45 @@ export const useUploadStore = defineStore('upload', () => {
 
     // Actions
     function addFiles(files: File[]) {
+        if (uploading.value) return
         files.forEach(file => {
-            // Create preview
+            const item = reactive<FileItem>({
+                id: Math.random().toString(36).slice(2, 11),
+                file,
+                preview: null,
+                width: null,
+                height: null,
+                status: 'pending',
+                progress: 0,
+            })
+            fileList.value.push(item)
+
             const reader = new FileReader()
             reader.onload = (e) => {
                 const preview = e.target?.result as string
-                const item = reactive<FileItem>({
-                    id: Math.random().toString(36).substr(2, 9),
-                    file,
-                    preview,
-                    width: null,
-                    height: null,
-                    status: 'pending',
-                    progress: 0,
-                })
-                fileList.value.push(item)
-                // 读取真实像素尺寸，供预览舞台按原始比例渲染（预览不裁切）
+                item.preview = preview
                 const probe = new Image()
                 probe.onload = () => {
-                    // 必须通过 reactive 代理写入，否则模板不会重渲染
                     item.width = probe.naturalWidth || null
                     item.height = probe.naturalHeight || null
                 }
                 probe.src = preview
+            }
+            reader.onerror = () => {
+                item.status = 'error'
+                item.errorMsg = '浏览器无法读取该文件，请重新选择'
             }
             reader.readAsDataURL(file)
         })
     }
 
     function removeFile(index: number) {
+        if (uploading.value) return
         fileList.value.splice(index, 1)
     }
 
     function clearAll() {
-        // Revoke object URLs if we used URL.createObjectURL (here we used dataURL so strict cleanup isn't as critical but good memory hygiene to reset)
+        if (uploading.value) return
         fileList.value = []
         metadata.value = {
             title: null,
@@ -134,29 +139,35 @@ export const useUploadStore = defineStore('upload', () => {
             description: null,
         }
         aigc.value = createAigcState()
-        uploading.value = false
+    }
+
+    async function runUpload(items: FileItem[], messageApi: any) {
+        if (uploading.value || !aigcReady.value) return
+        const queue = items.filter(item => item.status === 'pending')
+        if (!queue.length) return
+
+        uploading.value = true
+        try {
+            for (const item of queue) {
+                if (item.status === 'pending' && fileList.value.includes(item)) {
+                    await uploadSingleFile(item)
+                }
+            }
+        } finally {
+            uploading.value = false
+        }
+
+        const succeeded = queue.filter(item => item.status === 'success').length
+        const failed = queue.filter(item => item.status === 'error').length
+        if (!failed) {
+            if (messageApi) messageApi.success(succeeded === 1 ? '上传成功！' : `全部上传成功，共 ${succeeded} 张！`)
+        } else if (messageApi) {
+            messageApi.warning(`本次上传结束：成功 ${succeeded} 张，失败 ${failed} 张。输入内容已保留，可重试失败作品。`)
+        }
     }
 
     async function startUpload(messageApi: any) {
-        if (uploading.value) return
-        uploading.value = true
-
-        const pendingFiles = fileList.value.filter(item => item.status === 'pending')
-
-        // Upload one by one to avoid overwhelming server/browser
-        // Also allows better progress tracking
-        for (const item of pendingFiles) {
-            // Check if we should stop? (optional feature for later)
-            await uploadSingleFile(item)
-        }
-
-        uploading.value = false
-
-        if (successCount.value === fileList.value.length) {
-            if (messageApi) messageApi.success('全部上传成功！')
-        } else {
-            if (messageApi) messageApi.warning(`上传完成，成功 ${successCount.value} 张，失败 ${fileList.value.length - successCount.value} 张`)
-        }
+        await runUpload(fileList.value.filter(item => item.status === 'pending'), messageApi)
     }
 
     /** 组装上传用 AIGC 声明（选「否」时只发 declared=false，不夹带 AI 字段） */
@@ -190,6 +201,7 @@ export const useUploadStore = defineStore('upload', () => {
     async function uploadSingleFile(item: FileItem) {
         item.status = 'uploading'
         item.progress = 0
+        item.errorMsg = undefined
 
         try {
             const metadataToSend: any = {}
@@ -204,11 +216,11 @@ export const useUploadStore = defineStore('upload', () => {
             if (metadata.value.description) metadataToSend.description = metadata.value.description
             metadataToSend.aigc = toAigcPayload()
 
-            // Pass progress callback
             await uploadPhoto(item.file, metadataToSend, (progressEvent: any) => {
-                if (progressEvent.total) {
-                    const percentCompleted = Math.round((progressEvent.loaded * 100) / progressEvent.total)
-                    item.progress = percentCompleted
+                if (progressEvent.total > 0) {
+                    item.progress = Math.min(100, Math.round((progressEvent.loaded * 100) / progressEvent.total))
+                } else if (typeof progressEvent.progress === 'number') {
+                    item.progress = Math.min(100, Math.round(progressEvent.progress * 100))
                 }
             })
 
@@ -217,27 +229,36 @@ export const useUploadStore = defineStore('upload', () => {
         } catch (error: any) {
             item.status = 'error'
             item.progress = 0
-            item.errorMsg = error?.response?.data?.detail || '上传失败'
+            const detail = error?.response?.data?.detail
+            if (typeof detail === 'string' && detail.trim()) {
+                item.errorMsg = detail
+            } else if (error?.code === 'ECONNABORTED') {
+                item.errorMsg = '上传或服务器处理超时，请检查网络后重试'
+            } else if (!error?.response) {
+                item.errorMsg = '网络连接中断，请检查网络后重试'
+            } else {
+                item.errorMsg = `上传失败（${error.response.status}），请稍后重试`
+            }
         }
     }
 
-    async function retryUpload(index: number) {
+    async function retryUpload(index: number, messageApi?: any) {
+        if (uploading.value) return
         const item = fileList.value[index]
-        if (item && item.status === 'error') {
+        if (item?.status !== 'error') return
+        item.status = 'pending'
+        item.errorMsg = undefined
+        await runUpload([item], messageApi)
+    }
+
+    async function retryFailedUploads(messageApi?: any) {
+        if (uploading.value) return
+        const failedItems = fileList.value.filter(item => item.status === 'error')
+        failedItems.forEach(item => {
             item.status = 'pending'
             item.errorMsg = undefined
-            // If we are not currently global uploading, just upload this one
-            if (!uploading.value) {
-                uploading.value = true
-                await uploadSingleFile(item)
-                uploading.value = false
-            } else {
-                // If already uploading loop, just mark as pending and the loop (if implemented to pick up new pending) or next start will pick it up
-                // Since our loop only picked "pendingFiles" at start, we might need to manually trigger this one.
-                // Simple approach: just upload it now.
-                await uploadSingleFile(item)
-            }
-        }
+        })
+        await runUpload(failedItems, messageApi)
     }
 
     return {
@@ -256,6 +277,7 @@ export const useUploadStore = defineStore('upload', () => {
         removeFile,
         clearAll,
         startUpload,
-        retryUpload
+        retryUpload,
+        retryFailedUploads,
     }
 })

@@ -26,7 +26,7 @@ from fastapi import (
     Request,
     status,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +52,7 @@ router = APIRouter(prefix="/moderation", tags=["AI 审核"])
 settings = get_settings()
 
 MODERATION_OPERATION_PREFIX = "moderation."
+MODERATION_BATCH_RERUN_LIMIT = 100
 
 # 媒体地址与 photos 路由保持一致；前端 getImageUrl 会自行补 API base
 MEDIA_URL_PREFIX = "/api/v1/photos"
@@ -127,6 +128,44 @@ class ModerationRunResponse(BaseModel):
     review_id: Optional[str] = None
     status: str = "queued"
     message: str = "审核任务已入队"
+
+
+class ModerationBatchRerunRequest(BaseModel):
+    """批量重跑目标：明确 IDs，或当前最新状态为 failed 的筛选。"""
+
+    photo_ids: Optional[list[str]] = Field(
+        default=None,
+        min_length=1,
+        max_length=MODERATION_BATCH_RERUN_LIMIT,
+        description="照片 ID 列表；与 status 二选一",
+    )
+    status_filter: Optional[Literal["failed"]] = Field(
+        default=None,
+        alias="status",
+        description="失败筛选；不传 photo_ids 时选择当前全部失败记录",
+    )
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        if (self.photo_ids is None) == (self.status_filter is None):
+            raise ValueError("photo_ids 与 status=failed 必须且只能提供一个")
+        return self
+
+
+class ModerationBatchRerunItemResult(BaseModel):
+    photo_id: str
+    ok: bool
+    review_id: Optional[str] = None
+    status: Optional[str] = None
+    error: Optional[str] = None
+
+
+class ModerationBatchRerunResponse(BaseModel):
+    ok: bool = True
+    processed: int
+    succeeded: int
+    failed: int
+    items: list[ModerationBatchRerunItemResult]
 
 
 class ModerationDecisionRequest(BaseModel):
@@ -451,6 +490,152 @@ async def get_moderation_detail(
 # ---------------------------------------------------------------------------
 # 重跑 / 人工终判
 # ---------------------------------------------------------------------------
+
+@router.post(
+    "/batch-rerun",
+    response_model=ModerationBatchRerunResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="批量重跑失败的 AI 审核",
+)
+async def batch_rerun_moderation(
+    payload: ModerationBatchRerunRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_auditor_user),
+):
+    """把失败作品逐条写入持久化队列；不在请求内执行 AI，也不自动重跑新失败。"""
+    if not settings.MODERATION_ENABLED:
+        raise HTTPException(status_code=409, detail="AI 审核未启用（MODERATION_ENABLED=false）")
+
+    if payload.photo_ids is not None:
+        target_ids = payload.photo_ids
+    else:
+        failed_latest = _queue_base().where(ModerationReview.status == "failed").subquery()
+        failed_total = (
+            await db.execute(select(func.count()).select_from(failed_latest))
+        ).scalar_one()
+        if int(failed_total or 0) > MODERATION_BATCH_RERUN_LIMIT:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"当前失败 {failed_total} 条，超过单次上限 "
+                    f"{MODERATION_BATCH_RERUN_LIMIT}，请使用明确 photo_ids 分批重跑"
+                ),
+            )
+        target_ids = list(
+            (
+                await db.execute(
+                    select(failed_latest.c.photo_id)
+                    .order_by(failed_latest.c.created_at.desc(), failed_latest.c.id.desc())
+                    .limit(MODERATION_BATCH_RERUN_LIMIT)
+                )
+            ).scalars()
+        )
+
+    results: list[ModerationBatchRerunItemResult] = []
+    seen: set[str] = set()
+    current_user_id = current_user.id
+    for photo_id in target_ids:
+        if photo_id in seen:
+            results.append(
+                ModerationBatchRerunItemResult(
+                    photo_id=photo_id, ok=False, error="重复的照片 ID，已跳过"
+                )
+            )
+            continue
+        seen.add(photo_id)
+        try:
+            # PG 锁定照片行，串行化同一作品的并发批量重跑，避免重复新建 queued。
+            photo = (
+                await db.execute(
+                    select(Photo).where(Photo.id == photo_id).with_for_update()
+                )
+            ).scalar_one_or_none()
+            if photo is None:
+                await db.rollback()
+                results.append(
+                    ModerationBatchRerunItemResult(
+                        photo_id=photo_id, ok=False, error="照片不存在"
+                    )
+                )
+                continue
+
+            previous = await get_latest_review(db, photo_id)
+            if previous is None:
+                await db.rollback()
+                results.append(
+                    ModerationBatchRerunItemResult(
+                        photo_id=photo_id, ok=False, error="该照片暂无审核记录"
+                    )
+                )
+                continue
+            if previous.final_decision in ("approve", "reject"):
+                await db.rollback()
+                results.append(
+                    ModerationBatchRerunItemResult(
+                        photo_id=photo_id, ok=False, error="该照片已有终判，不能重跑"
+                    )
+                )
+                continue
+            if photo.status != "pending":
+                await db.rollback()
+                results.append(
+                    ModerationBatchRerunItemResult(
+                        photo_id=photo_id, ok=False, error="仅允许重跑待审核作品"
+                    )
+                )
+                continue
+            if previous.status != "failed":
+                previous_status = previous.status
+                await db.rollback()
+                results.append(
+                    ModerationBatchRerunItemResult(
+                        photo_id=photo_id,
+                        ok=False,
+                        error=f"仅支持重跑最新审核失败的作品（当前状态：{previous_status}）",
+                    )
+                )
+                continue
+
+            review = ModerationReview(photo_id=photo_id, status="queued")
+            db.add(review)
+            await db.flush()
+            await log_audit(
+                db,
+                user_id=current_user_id,
+                action="moderation.batch_rerun",
+                resource_type="photo",
+                resource_id=photo_id,
+                detail=json.dumps(
+                    {"review_id": review.id, "previous_review_id": previous.id},
+                    ensure_ascii=False,
+                ),
+            )
+            await db.commit()
+            results.append(
+                ModerationBatchRerunItemResult(
+                    photo_id=photo_id,
+                    ok=True,
+                    review_id=review.id,
+                    status=review.status,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - 单条入队失败不影响其它作品
+            await db.rollback()
+            logger.warning("批量重跑入队失败 photo=%s: %s", photo_id, exc, exc_info=True)
+            results.append(
+                ModerationBatchRerunItemResult(
+                    photo_id=photo_id, ok=False, error="入队失败，请稍后重试"
+                )
+            )
+
+    succeeded = sum(1 for item in results if item.ok)
+    return ModerationBatchRerunResponse(
+        processed=len(results),
+        succeeded=succeeded,
+        failed=len(results) - succeeded,
+        items=results,
+    )
+
 
 @router.post(
     "/{photo_id}/run",

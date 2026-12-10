@@ -100,6 +100,7 @@ template_meta work_id, file_key, format, slides, ratio, fonts[],
 审核 API（`/api/v1/admin`，admin+auditor）：`GET /moderation/queue`、`GET /moderation/{photo_id}`、
 `POST /moderation/{photo_id}/run`、`POST /moderation/{photo_id}/decision`（approve/reject/hold，写 AuditLog + Notification）、
 `POST /moderation/batch-decision`（批量终判，逐条独立提交并返回每条 ok/error）、
+`POST /moderation/batch-rerun`（仅失败且 pending 的最新记录，明确 ids 或 status=failed，单次 ≤100，逐条入队并写审计）、
 `GET /moderation/stats`、`POST /moderation/drain`（运维手动消费队列）。所有模型调用统一走 `backend/app/services/ai_client.py` 的 `chat_json()`
 （渠道解析、预算闸门、重试、JSON 修复、用量与成本落 `ai_usage_events`）。
 AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usage_events`
@@ -129,7 +130,9 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
 - **AI 策展助手**（`POST /api/v1/collections/assistant`，需登录）：作者写一句话主题
   （≤200 字），模型只从**本人 approved 且非 sensitive** 的作品里挑 3–24 张、按观展节奏
   排序，返回标题/副标题/简介/每张的挑选理由（`picks[].reason`），**只出提案、不落库**，
-  前端在编辑页确认后才调 `POST /collections` 创建。候选上限 60 张（按发布时间倒序），
+  前端在编辑页确认后才调 `POST /collections` 创建。候选上限 60 张；不超过 60 时保持最新优先，
+  超过时先按主题做标题/标签/search_document 词法召回，再以 dHash 去近重复、限制单一校区/时段占比；
+  词法异常回退最新作品，不额外增加模型调用。
   目录行格式 `P01 | 标题 | 季节·时段·校区 | 标签 | 画面描述`，模型用编号引用；不认识的
   编号/重复编号会被丢弃。实现 `backend/app/services/curation_assistant.py`，
   每次调用约 3.7k prompt + 0.5–1.6k completion tokens（≈$0.001）、6–10 秒；
@@ -146,7 +149,8 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
 - 接口（前缀 `/api/v1`，均需登录）：
   `GET /aigc/config`（开关、尺寸档位、基础每日额度）、`GET /aigc/quota`（我的额度余量）、
   `POST /aigc/generations`（202 + 后台任务，3 次/分钟）、`GET /aigc/generations`（我的记录 + 额度）、
-  `GET /aigc/generations/{id}`（前端轮询状态）、`GET /aigc/generations/{id}/image`
+  `GET /aigc/generations/{id}`（前端轮询状态）、`POST /aigc/prompt-polish`
+  （登录 + 5 次/分钟，只返回可编辑润色提案，不扣生图额度）、`GET /aigc/generations/{id}/image`
   （草稿图，仅本人/管理员）、`DELETE /aigc/generations/{id}`。
 - 草稿图只落本地 `uploads/generated/`，不进作品表、不对外公开；
 - **额度模型（2026-11-26）**：每日基础 `AIGC_IMAGE_DAILY_LIMIT`（默认 **3**，东八区日切，
@@ -163,7 +167,14 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   `AIGC_IMAGE_PRICE_USD` 估算（默认 0，按实际渠道价填写）；
 - 生成图大小上限 `AIGC_IMAGE_MAX_BYTES`（默认 20MB），尺寸档位
   `AIGC_IMAGE_SIZES`（方图 1328*1328 / 横图 1664*928 / 竖图 928*1664，百炼用 `*` 分隔）；
-- 服务重启导致卡在 queued/running 的任务，由状态接口按超时自动标 failed；
+- 成功草稿默认保留 7 天、失败草稿 3 天（`AIGC_DRAFT_*_RETENTION_DAYS`，0=不清理），
+  由同一生图 worker 按 `AIGC_DRAFT_CLEANUP_INTERVAL_SECONDS` 节流清理；只允许删除严格匹配
+  `generated/<记录 id>.<png|jpeg|webp>` 的文件，绝不触碰已发布作品；
+- 公共 AIGC 浏览：`/aigc` + `GET /api/v1/photos/public?kind=aigc`，只含 approved 非敏感作品，
+  公开提示词仍受 `prompt_public` 白名单约束；
+- **任务持久化恢复（2026-12-10）**：提交渠道任务后立即保存 `provider_task_id`；内嵌 worker
+  通过条件 UPDATE 原子领取 queued，启动时接管已有渠道 ID 的 running 任务，只轮询原任务不重复提交；
+  无渠道 ID 的中断任务为避免重复计费会失败关闭；终态条件更新确保并发恢复只记一次用量。
 - 迁移 `a7b8c9d0e1f2`（表 `aigc_generations`）、`d5e6f7a8b9c0`（赠送台账 + quota_source）。
 
 公开接口：`GET /api/v1/collections/public`（只返回至少 1 张公开作品的专题）、
@@ -417,6 +428,9 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   热前缀（thumbnails/compressed/variants/redacted/generated/旧 uploads/）→ 服务器本地
   `FileResponse`。省 COS 流量费（热媒体占 99% 请求）；原图 20G 留 COS 冷存（磁盘装不下）。
   热媒体可由 originals 经 backfill 脚本再生 → 异地备份只需 PG dump + originals（COS backups/）。
+  **备份脚本必须同时识别 s3/hybrid**：两种模式都跳过 uploads 日打包并自动上传 PG dump；
+  服务器侧 `deploy/backup.sh` 改后必须同步。2026-12-10 已修复该判断，删除两份误生成的
+  3.8G 本地热媒体包，源站磁盘从 96% 降至 84%（可用约 10G），最新 COS dump 哈希校验一致。
   迁移脚本 `scripts/migrate_cos_to_local.py`（容器内 root 跑；**COS head/list 的 Size/ETag
   实测与 GET 实际字节不一致**，完整性以 GET 自洽长度 + 抽样双 GET sha256 为准）。
 - 图片交付：hybrid/local 模式 `FileResponse`（immutable + ETag/304）；s3/hybrid 冷原图
@@ -483,7 +497,9 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   （`ts_rank_cd` + `similarity` + ILIKE + 结构化加权），facet 一条聚合 SQL；
   测试用 SQLite 时降级 LIKE
 - **Agent 搜索**（`backend/app/services/agent_search/`）：planner（1 次 `chat_json`）→ 意图/关键词/facet →
-  词法必选 + facet 必选 + 向量可选（0.7/0.3 融合）→ explainer（1 次）；预算
+  词法必选 + facet 必选 + 向量可选；向量走 `embedding_client.embed_text()` + `photo_embeddings`
+  + numpy 余弦，词法/向量按 0.7/0.3 的加权 RRF（k=60）融合，候选仅 approved 非 sensitive，
+  最多 2 万条；fast 模式不调用远程 embedding。预算
   `AGENT_SEARCH_LATENCY_BUDGET_MS=3000`，超预算跳过 LLM 解释、用确定性中文兜底；
   任何异常降级 fast 模式、不 500；trace 落 `agent_search_traces`
 - API：`GET /api/v1/search?q=&mode=agent|fast`、`/search/facets`、`/search/suggest`、
@@ -592,15 +608,17 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
 ## 9. 本地开发
 
 ```bash
-# 后端（Python 3.10+）
-cd backend && python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt          # base + ai，不含 torch
-alembic upgrade head
+# 后端（uv + Python 3.12，与生产镜像一致）
+cd backend && uv venv --python 3.12 .venv
+uv pip install --python .venv -r requirements-dev.txt
+# macOS/Linux: source .venv/bin/activate；Windows Git Bash: source .venv/Scripts/activate
 uvicorn app.main:app --reload --port 8000
+# 本地 SQLite 首次启动自动 create_all；不要对全新 SQLite 跑历史 Alembic 全量迁移。
+# PostgreSQL / 生产仍用 alembic upgrade head。
 # 可选：requirements-vector.txt（Milvus/bge，默认不装）、requirements-worker.txt（Celery/Redis，默认不用）
 
 # 前端
-cd frontend && npm install && npm run dev
+cd frontend && npm ci && npm run dev
 # 生产构建验收（dist + /api 代理到 8001，用来验证拆包/按需引入后的真实产物）
 cd frontend && npm run build && npm run preview
 
@@ -624,8 +642,8 @@ backend/.venv/bin/python scripts/upload_nas_selection.py scan
 backend/.venv/bin/python scripts/shot.py <url> <out.png> --width 1440 --full --wait 3
 ```
 
-依赖已分层：`requirements-base.txt` / `-ai.txt` / `-vector.txt` / `-worker.txt`，
-外部贡献者不会被强制安装 torch。一键起用 `deploy/docker-compose.prod.yml`；
+依赖已分层：`requirements-base.txt` / `-ai.txt` / `-vector.txt` / `-worker.txt` / `-dev.txt`，
+外部贡献者不会被强制安装 torch。2026-12-10 最终本地验证：后端 459 passed，前端 vue-tsc、生产构建与搜索可执行测试通过。一键起用 `deploy/docker-compose.prod.yml`；
 调研背景见 [`docs/research/2026-11-23-small-vps-deploy.md`](docs/research/2026-11-23-small-vps-deploy.md)。
 
 **2c4g 性能约定（改代码时别破坏）**
@@ -689,7 +707,9 @@ Body: {"model":"qwen-image-3.0-pro",
   渠道不可用时由 `ai_client` 走 env fallback，可换本地 magpie 代理
 - `AI_VISION_MODEL=qwen3-vl-plus`；`AI_TEXT_MODEL=deepseek-v4.1-flash-1017`
 - 统一原语 `backend/app/services/ai_client.py::chat_json()`：渠道解析（DB provider 优先 → env fallback）、
-  预算闸门、超时/429/5xx 重试、JSON 解析失败自动重试一次、用量与成本写 `ai_usage_events`
+  预算闸门、超时/429/5xx 重试、JSON 解析失败自动重试一次、用量与成本写 `ai_usage_events`；
+  支持有界跨 provider failover（默认最多 3 个、共享 `AI_FAILOVER_TIMEOUT` 总时限），固定模型渠道
+  不兼容时跳过，`model_id="*"` 表示多模型网关；4xx/JSON 业务错误不误切渠道，异常与用量字段脱敏。
 - 成本：`AI_MODEL_PRICES`（USD / 1M tokens，前缀匹配）。实测单张审核：快筛 ≈$0.00037、复核 ≈$0.00067；
   63 张种子图里 7 条 L2 审核合计 ≈$0.0047。官方报价 2.1 元/千张（快筛单层）
 - **渠道是单点**：代理曾出现 `*-pro` / `wan2.7-*` 全部 502 且恰好 10.0s（上游 10s 超时）。

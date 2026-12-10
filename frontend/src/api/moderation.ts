@@ -89,6 +89,7 @@ export interface ModerationPhoto {
   width: number
   height: number
   thumbUrl: string
+  isRedacted: boolean
   /** 管理端可见的上传者展示名（公开身份，非真实姓名/学号） */
   displayName: string
   username: string
@@ -267,6 +268,7 @@ function normalizePhoto(raw: unknown): ModerationPhoto | null {
     height: toNumber(raw.height),
     // pending 照片的缩略图端点需要鉴权，统一走 getPhotoUrl 拼 access_token
     thumbUrl: getPhotoUrl(id, 'thumbnail') || resolveThumbUrl(firstString(raw.thumb_url, raw.thumbUrl, raw.thumb_path)),
+    isRedacted: toBoolean(raw.is_redacted ?? raw.isRedacted),
     displayName: firstString(uploader.display_name, uploader.displayName),
     username: firstString(uploader.username),
     createdAt: firstString(raw.created_at, raw.createdAt),
@@ -632,6 +634,60 @@ export async function submitBatchDecision(payload: BatchDecisionPayload): Promis
   })
   return {
     ok: toBoolean(raw.ok) !== false,
+    processed: toNumber(raw.processed, items.length),
+    succeeded: toNumber(raw.succeeded, items.filter((item) => item.ok).length),
+    failed: toNumber(raw.failed, items.filter((item) => !item.ok).length),
+    items,
+  }
+}
+
+
+// ────────────────────────────────────────────────────────────
+// 批量重跑失败审核（POST /api/v1/admin/moderation/batch-rerun）
+// ────────────────────────────────────────────────────────────
+
+export interface BatchRerunPayload {
+  photoIds?: string[]
+  status?: 'failed'
+}
+
+export interface BatchRerunItem {
+  photoId: string
+  ok: boolean
+  reviewId: string
+  status: string
+  error: string
+}
+
+export interface BatchRerunResponse {
+  ok: boolean
+  processed: number
+  succeeded: number
+  failed: number
+  items: BatchRerunItem[]
+}
+
+/** 单次最多 100 个明确 IDs；也可只传 status=failed 选择当前失败记录。 */
+export async function submitBatchRerun(payload: BatchRerunPayload): Promise<BatchRerunResponse> {
+  const body: UnknownRecord = payload.photoIds !== undefined
+    ? { photo_ids: payload.photoIds }
+    : { status: payload.status }
+  const raw = await request.post<UnknownRecord>('/api/v1/admin/moderation/batch-rerun', body, {
+    timeout: 60000,
+  })
+  const itemsRaw = Array.isArray(raw.items) ? raw.items : []
+  const items: BatchRerunItem[] = itemsRaw.map((entry) => {
+    const item = isRecord(entry) ? entry : {}
+    return {
+      photoId: firstString(item.photo_id, item.photoId),
+      ok: toBoolean(item.ok),
+      reviewId: firstString(item.review_id, item.reviewId),
+      status: firstString(item.status),
+      error: firstString(item.error, item.detail, item.message),
+    }
+  })
+  return {
+    ok: toBoolean(raw.ok),
     processed: toNumber(raw.processed, items.length),
     succeeded: toNumber(raw.succeeded, items.filter((item) => item.ok).length),
     failed: toNumber(raw.failed, items.filter((item) => !item.ok).length),

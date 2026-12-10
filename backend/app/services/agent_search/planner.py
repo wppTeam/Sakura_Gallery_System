@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Optional, Sequence
 
@@ -67,6 +68,62 @@ _FOLLOW_UP_PREFIXES = (
     "这个",
     "那个",
     "刚刚",
+)
+
+# 只有短而完整的单体查询才跳过模型。季节、校区、类别和组合条件仍交给
+# planner，避免规则漏掉已有筛选与同义扩展而缩窄召回。
+_SIMPLE_QUERY_MAX_CHARS = 8
+_SIMPLE_QUERY_SEPARATOR_RE = re.compile(
+    r"[\s,，、;；:：!?！？。…·\-|/\\()（）\[\]【】\"'“”‘’]"
+)
+_COMPLEX_QUERY_MARKERS = (
+    "春天",
+    "春日",
+    "春季",
+    "夏天",
+    "夏日",
+    "夏季",
+    "秋天",
+    "秋日",
+    "秋季",
+    "冬天",
+    "冬日",
+    "冬季",
+    "昌平",
+    "朝阳",
+    "海淀",
+    "校区",
+    "人像",
+    "纪实",
+    "风光",
+    "建筑",
+    "风景",
+    "活动",
+    "的",
+    "里",
+    "中",
+    "下",
+    "上",
+    "旁",
+    "前",
+    "后",
+    "附近",
+    "和",
+    "与",
+    "或",
+    "以及",
+    "并且",
+    "同时",
+    "不要",
+    "没有",
+    "除了",
+    "想",
+    "找",
+    "好看",
+    "哪些",
+    "什么",
+    "怎么",
+    "为什么",
 )
 
 PLANNER_SYSTEM_PROMPT = """你是「视觉百花 / Sakura Gallery」校园摄影站的检索意图解析器。
@@ -157,6 +214,22 @@ def _looks_like_follow_up(text: str) -> bool:
     if cleaned.endswith(("呢", "吗")):
         return True
     return any(cleaned.startswith(prefix) for prefix in _FOLLOW_UP_PREFIXES)
+
+
+def can_use_rule_based_search(
+    query: str, history: Optional[Sequence[str]] = None
+) -> bool:
+    """判断是否能用原始查询直接检索，而不必先等待推理 planner。"""
+    cleaned = (query or "").strip()
+    if not cleaned or _looks_like_follow_up(cleaned):
+        return False
+    # 单说「黄昏」且带上文，通常是在修改上一轮条件，而非开启新话题。
+    if normalize_history(history, exclude=cleaned) and normalize_period(cleaned):
+        return False
+    max_chars = 24 if cleaned.isascii() else _SIMPLE_QUERY_MAX_CHARS
+    if len(cleaned) > max_chars or _SIMPLE_QUERY_SEPARATOR_RE.search(cleaned):
+        return False
+    return not any(marker in cleaned for marker in _COMPLEX_QUERY_MARKERS)
 
 
 def heuristic_intent(

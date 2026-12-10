@@ -906,6 +906,33 @@ async def count_matched(
     return int(row[0] or 0) if row is not None else 0
 
 
+async def list_public_photo_ids(
+    db: AsyncSession,
+    *,
+    filters: Optional[Mapping[str, Any]] = None,
+    limit: int = 20_000,
+) -> list[str]:
+    """按公开检索的同一套筛选条件取候选 id，供向量余弦检索使用。"""
+    caps = await get_dialect_caps(db)
+    query_parts = _prepare_query(caps, None, None, filters, DEFAULT_WEIGHTS)
+    # 即使内部调用方误传 status，也不能扩大公开检索范围。
+    params = dict(query_parts.params)
+    params["status"] = APPROVED_STATUS
+    params["limit"] = max(1, min(int(limit or 20_000), 20_000))
+    rows = (
+        await db.execute(
+            text(
+                "SELECT p.id FROM photos p "
+                f"WHERE {query_parts.where_sql} "
+                "ORDER BY COALESCE(p.published_at, p.created_at) DESC, p.id "
+                "LIMIT :limit"
+            ),
+            params,
+        )
+    ).scalars().all()
+    return [str(photo_id) for photo_id in rows if photo_id]
+
+
 async def get_hits_by_ids(
     db: AsyncSession,
     photo_ids: Sequence[str],

@@ -97,7 +97,7 @@ openapi_tags = [
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """应用生命周期：启动时建表 + 启动内嵌审核队列 worker。"""
+    """应用生命周期：启动时建表 + 启动内嵌审核、生图恢复与草稿清理 worker。"""
     await init_db()
     logger.info("数据库表已同步")
 
@@ -112,16 +112,32 @@ async def lifespan(app: FastAPI):
                 settings.MODERATION_WORKER_POLL_SECONDS,
                 settings.MODERATION_WORKER_BATCH,
             )
+
+    aigc_worker_task = None
+    if (
+        settings.AIGC_GENERATION_ENABLED
+        or settings.AIGC_DRAFT_SUCCESS_RETENTION_DAYS > 0
+        or settings.AIGC_DRAFT_FAILED_RETENTION_DAYS > 0
+    ):
+        from app.services.aigc_generation import start_embedded_worker as start_aigc_worker
+
+        aigc_worker_task = start_aigc_worker()
+        if aigc_worker_task is not None:
+            logger.info("AI 生图恢复与草稿清理 worker 已启动")
     try:
         yield
     finally:
+        for task in (worker_task, aigc_worker_task):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
         if worker_task is not None:
-            worker_task.cancel()
-            try:
-                await worker_task
-            except asyncio.CancelledError:
-                pass
             logger.info("审核队列 worker 已停止")
+        if aigc_worker_task is not None:
+            logger.info("AI 生图恢复与草稿清理 worker 已停止")
 
 
 app = FastAPI(

@@ -44,7 +44,7 @@ const title = computed(() => {
 
 const lead = computed(() => {
   if (props.variant === 'idle') {
-    return '用一句自然语言描述画面、季节或情绪即可。Agent 会拆解意图、多步检索，并解释为什么这些作品相关。'
+    return '描述画面、季节或情绪即可。简单关键词会直接检索，复杂描述再由 Agent 理解，并即时说明匹配原因。'
   }
   if (props.variant === 'empty') {
     return props.query

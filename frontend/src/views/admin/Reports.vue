@@ -71,9 +71,7 @@
 
         <n-alert v-if="error" type="error" closable class="list-alert" @close="error = ''">
           {{ error }}
-          <template #action>
-            <n-button size="small" secondary @click="fetchList(true)">重试</n-button>
-          </template>
+          <n-button size="small" secondary @click="fetchList(true)">重试</n-button>
         </n-alert>
 
         <template v-if="loading && !reports.length">
@@ -280,7 +278,6 @@ import {
   RefreshOutline,
 } from '@vicons/ionicons5'
 import {
-  REPORT_REASON_LABELS,
   REPORT_STATUS_LABELS,
   REPORT_TARGET_LABELS,
   fetchReportStats,

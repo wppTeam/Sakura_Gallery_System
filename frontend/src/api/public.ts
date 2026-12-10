@@ -51,6 +51,11 @@ export interface PublicPhoto {
   createdAt: string | null
   /** AIGC 显式角标（法定要求）：由后端 is_aigc / kind / aigc_label 归一化 */
   aigc: boolean
+  aigcLabel: string | null
+  /** 公开生成信息；aigcPrompt 仅在作者明确公开提示词时由后端返回 */
+  aigcModel: string | null
+  aigcProvider: string | null
+  aigcPrompt: string | null
   /** 人像隐私分级：sensitive 作品默认不在公共列表展示 */
   privacyLevel: 'normal' | 'sensitive'
   /** 当前图片是否为脱敏版本（非作者查看 sensitive 作品时 true） */
@@ -76,6 +81,8 @@ export interface PublicPhoto {
 export interface PublicPhotoQuery {
   skip?: number
   limit?: number
+  /** 明确的作品类型筛选；AIGC 频道使用 aigc */
+  kind?: 'photo' | 'aigc'
   season?: string
   campus?: string
   category?: string
@@ -247,6 +254,7 @@ export function toPublicPhoto(photo: Photo): PublicPhoto {
   const isRedacted = extra.is_redacted === true
   const privacyLevel: 'normal' | 'sensitive' =
     extra.privacy_level === 'sensitive' || isRedacted ? 'sensitive' : 'normal'
+  const aigcMeta = extra.aigc_meta && typeof extra.aigc_meta === 'object' ? extra.aigc_meta : null
 
   return {
     id: photo.id,
@@ -268,6 +276,10 @@ export function toPublicPhoto(photo: Photo): PublicPhoto {
     capturedAt: photo.captured_at,
     createdAt: photo.published_at || photo.created_at,
     aigc: aigcDeclared,
+    aigcLabel: textOrNull(extra.aigc_label) || (aigcDeclared ? 'AI 生成' : null),
+    aigcModel: textOrNull(aigcMeta?.model),
+    aigcProvider: textOrNull(aigcMeta?.provider),
+    aigcPrompt: textOrNull(aigcMeta?.prompt),
     privacyLevel,
     isRedacted,
     aiCaption: typeof extra.ai_caption === 'string' && extra.ai_caption.trim() ? extra.ai_caption.trim() : null,

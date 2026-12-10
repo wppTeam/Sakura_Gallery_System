@@ -51,7 +51,7 @@
 | 发布 | 先审后发，等管理员 | **三级发布**：原创免审即发，推荐位需评审，高风险强制前审 |
 | 构图 | 统一裁成 3:2 / 2:3 | **原图不裁切**，瀑布流按真实比例排列 |
 | 作者 | 学号 + 真名对外可见 | **用户名 + 署名 + 授权协议**，学号永不公开 |
-| 类型 | 单一摄影 | `works` 基表 + `kind`：摄影 / AIGC / 模板共用一套机制 |
+| 类型 | 单一摄影 | 目标模型为 `works` 基表 + `kind`；当前摄影/AIGC 已可用，统一基表与模板分型仍待迁移 |
 | 审核 | 人工逐张 | **Agent 辅助**：规则前置 + VLM 快筛 + 推理复核，人做终判 |
 | 合规 | 事后补 | **内建**：AIGC 法定标识、隐私白名单、字体风险标注 |
 | 部署 | 单机手工部署 | 开放 API、可自部署，向「`docker compose up` 一键起」收拢 |
@@ -86,7 +86,7 @@
 | **AIGC** | `aigc` | AI 生成图像，带法定显式与隐式标识，可公开提示词与参数 | 主 |
 | **模板** | `template` | PPT 等模板素材，自动预览、字体清单与授权风险标注 | 次 |
 
-统一的 `works` 基表 + `kind` 判别 + 分类型元数据表。
+目标是统一的 `works` 基表 + `kind` 判别 + 分类型元数据表；当前实现仍以 `photos` 表承载摄影与 AIGC。
 一个作品从上传、审核、检索到详情页的体验一致，但摄影的 EXIF、AIGC 的提示词、模板的字体清单各自有自己的位置。
 
 ## 核心机制
@@ -162,7 +162,7 @@ flowchart TB
 | 前端 | Vue 3.5 + Vite 7 + TypeScript + Naive UI + Tailwind 4；admin 后台沿用 Naive UI |
 | 后端 | FastAPI + SQLAlchemy 2 + Alembic 迁移；RBAC、审计日志、通知、收藏已具备 |
 | 数据 | PostgreSQL（生产），本地开发默认 SQLite；`pg_trgm` + `tsvector` 做跨类型全文检索 |
-| 资产 | MinIO / S3 对象存储；图片变体预生成，Nginx 反代或预签名 URL 直出，不经 Python 流式转发 |
+| 资产 | 本地 / S3 / hybrid 三种存储；生产由原图 COS 冷存 + 热媒体源站本地交付组成；图片变体预生成，热媒体 FileResponse 长缓存，冷原图预签名 307 跳转 |
 | 可选增强 | Redis + Celery（默认 BackgroundTasks）；Milvus 语义检索缺失时优雅降级 |
 | AI | 统一原语 `backend/app/services/ai_client.py::chat_json()`（渠道解析 / 预算闸门 / 重试 / JSON 修复 / 用量落库）；快筛 VLM `qwen3-vl-plus` + 难例复核 `deepseek-v4.1-flash-1017`；生图走百炼异步 |
 | 交付 | `deploy/docker-compose.prod.yml` 一键起（PostgreSQL + uvicorn --workers 2 + nginx）；面向 2c4g 单机，逐步上机文档见 [`docs/DEPLOY_2C4G.md`](docs/DEPLOY_2C4G.md) |
@@ -176,25 +176,31 @@ flowchart TB
 
 ```bash
 cd backend
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-alembic upgrade head
+uv venv --python 3.12 .venv
+uv pip install --python .venv -r requirements-dev.txt
+
+# 激活环境（三选一）
+source .venv/bin/activate          # macOS / Linux
+source .venv/Scripts/activate      # Windows Git Bash
+# .venv\Scripts\Activate.ps1       # Windows PowerShell
+
 uvicorn app.main:app --reload --port 8000
 ```
 
-本地默认使用 SQLite，无需先装 PostgreSQL。创建管理员（口令从环境变量读取，
-未提供则随机生成并打印一次；在**仓库根目录**执行，脚本会自行定位 `backend/`）：
+本地默认使用 SQLite，首次启动会自动建表，无需先装 PostgreSQL。**全新 SQLite 库不要执行历史
+`alembic upgrade head`**：早期迁移含 PostgreSQL 专用约束操作；Alembic 全量迁移用于 PostgreSQL
+和生产环境。需要管理员时，在**仓库根目录**执行下面脚本（口令从环境变量读取，未提供则随机生成并打印一次）：
 
 ```bash
 ADMIN_EMAIL=you@example.edu.cn ADMIN_PASSWORD='your-strong-password' \
-  python3 scripts/create_admin.py
+  python scripts/create_admin.py
 ```
 
 ### 前端
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -221,7 +227,7 @@ npm run dev
 ### 测试
 
 ```bash
-cd backend && pytest
+cd backend && python -m pytest -q
 ```
 
 更多部署细节见 [`DEPLOY.md`](DEPLOY.md)，接口清单见 [`docs/API.md`](docs/API.md)，
@@ -261,7 +267,7 @@ cd backend && pytest
 | AIGC 法定标识 | ✅ 上传强制声明 + 显式角标/详情 + 下载 XMP 隐式标识 + 图生图/换脸限制（M2 四件套） |
 | 性能优化（媒体直连） | ✅ 2026-11-26 公开 JSON 内联对象存储预签名直链（`thumb_url`/`compressed_url`/`variants`），图片从「API 307 往返 2–3s」变 COS 直连 ≈0.3s；季节插画响应式 `-sm.webp`（-60% 体积）；`/tags/public/popular` 微缓存 |
 | 视觉相似 / 以图搜图 | ✅ 2026-11-25 dhash + 光谱色卡 + 构图/标签/季节/校区加权，详情页「视觉相似」带中文理由；`POST /api/v1/search/visual` 上传图内存算签名直接搜（不落盘/不花 AI 钱） |
-| 边缘缓存 | Cloudflare Cache Rules：SPA 壳 20s + 匿名公开 API 30s，媒体仍直连 COS；发版后 `scripts/purge_cloudflare_cache.py` 清 HTML | ✅ 已上线（2026-11-26 实测 HIT） |
+| 缓存与静态交付 | ✅ 当前为阿里云边缘 nginx 直出 SPA/静态资源 + 腾讯源站匿名只读微缓存；`index.html` no-cache、`/assets/` immutable。Cloudflare 仅保留 DNS，不再代理或执行 purge |
 | 画面笔记 / 检索语料 | ✅ 2026-11-25 详情页 AI 画面描述 + 标签检索语料（`search_document` + trigger），公开热门关键词接口；旧图跑 `scripts/backfill_search_documents.py` |
 | 按光找图 | ✅ 2026-11-25 `/search` 与 `/photos/public` 接受 `period=dawn|noon|dusk|night`，探索页「光」筛选条与 URL 同步，agent 能识别「黄昏/清晨」等口语 |
 | 多轮追问 | ✅ 2026-11-25 `/search` 接受重复参数 `history`（最近 3 轮），planner 在省略式追问（「那黄昏呢」「还有春天的吗」）时承接上文条件，规则兜底不依赖模型 |
@@ -276,8 +282,9 @@ cd backend && pytest
 | AI 策展助手 | ✅ 2026-11-25 一句话主题 → 从作者自己的 approved 作品里挑 3–24 张、按观展顺序给理由，返回可编辑专辑提案（不落库，编辑页确认后创建） |
 | 策展自动归档 | ✅ 2026-11-25 过审/自动放行自动加入「光的一日」「樱色光谱」，驳回/下架自动移出；敏感作品不归档；`scripts/sync_curation_membership.py` 幂等回填 |
 | AI 创作台 | ✅ 2026-11-25 站内提示词生图（百炼 qwen-image-3.0-pro，约 50–60s/张）→ 草稿预览 → 用普通上传发布为待审 AIGC 作品；每日额度、3/min 限流、草稿不对外公开 |
-| 2c4g 部署包 / 云主机上线 | ✅ compose / Dockerfile / nginx / env 模板 / 迁移入口 / 备份脚本；**已在腾讯云 2C4G 云主机上线**（Docker + 腾讯 COS + Cloudflare Tunnel + 自带域名，见 docs §15）；**容量已用 cgroup 模拟 2 vCPU 压测**（混合读 49→301 req/s，上传峰值 472MB，见 docs §14）；**S3/COS 路径已全链路验证**（307 预签名 + 对象元数据 + AIGC 下载写 XMP，见 docs §6.5） |
-| 生产可靠性 | ✅ 2026-11-24 就绪检查 `/health/ready`（DB 不可达 503）；COS 异地备份 + 从对象存储恢复演练通过；每 5 分钟可用性巡检（异常/恢复邮件告警）；HSTS 等安全响应头 |
+| 生产部署 / 混合存储 | ✅ 已于 2026-12-08 切换为**阿里云边缘 + 腾讯源站 + hybrid 存储**（热媒体本地、原图 COS、备案悬挂），CF Tunnel 已于 12-09 回收；通用 Compose 与容量压测见 `docs/DEPLOY_2C4G.md`，当前拓扑见 §18 |
+| 生产可靠性 | ✅ 就绪检查 `/health/ready`（DB 不可达 503）；每日 PG dump 在 s3/hybrid 下自动上传 COS；每 5 分钟可用性巡检（异常/恢复邮件告警）；HSTS 等安全响应头。2026-12-10 修复 hybrid 备份判定并清除两份误生成的本地热媒体包，源站磁盘余量由 2.5G 恢复至约 10G |
+| 本地验证 | ✅ 2026-12-10 Windows + uv/Python 3.12：最终后端 **459 passed**，前端 vue-tsc、生产构建及搜索可执行测试通过；真实 PostgreSQL 空库迁移、注册/登录/上传/审核/公开检索、真实百炼向量 Agent 检索及 Docker 全栈 readiness 均通过 |
 | 旧版单类型系统 | ✅ 摄影类型下可用，admin 后台保留 |
 | 模板专区 | ◻️ M6：S3 直传 + LibreOffice 预览 + 字体清单 |
 | 开源 v1.0 | ◻️ M7：凭据轮换、git 历史清洗、CI、LICENSE |
@@ -304,9 +311,10 @@ RBAC、审计日志、站内通知、收藏、浏览统计。
 
 **关键路径**：M0 → M1 → M5。资产管线不先做完，真瀑布流没有素材可排；M2 与 M1 可并行，M4 与 M3 可并行。
 
-**实际进度（2026-11）**：M1（公共端）、M2（AIGC 法定标识四件套）、M3（Agent 审核）、M4（Agent 检索）
-的核心能力已提前交付并带测试；M0 的 `works` 基表重构与 M6（模板）仍待做；
-M7 的"一键起"已由 `deploy/docker-compose.prod.yml` 覆盖（上机步骤见 `docs/DEPLOY_2C4G.md`）。
+**实际进度（2026-12-10）**：M1（公共端）、M2（AIGC 法定标识四件套）、M3（Agent 审核）、M4（Agent 检索）
+以及 M5 的详情页、创作者主页、收藏、举报、通知等核心能力已提前交付并带测试；评论、关注等社区能力未完整落地。
+M0 的 `works` 基表重构与 M6（模板）仍待做；M7 的"一键起"已由 `deploy/docker-compose.prod.yml` 覆盖，
+但凭据轮换、历史清洗、LICENSE 与完整 CI 尚未完成。
 
 ## 设计系统
 
@@ -338,7 +346,8 @@ M7 的"一键起"已由 `deploy/docker-compose.prod.yml` 覆盖（上机步骤�
 
 ## 安全说明
 
-**本仓库工作区已脱敏**，不含服务器地址、账号、口令或密钥。
+**纳入版本控制的文件不得包含服务器地址、账号、口令或密钥。** 本地未跟踪的交接目录可能包含运维凭据，
+只限本人使用，不得提交、上传或分享。
 
 ⚠️ **但 git 历史中仍存有早期提交的真实凭据，且本仓库曾公开。**
 如果你 fork 或克隆过 2026-11 之前的版本，请视为凭据已泄露：

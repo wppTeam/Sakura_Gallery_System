@@ -6,6 +6,10 @@
 >
 > **本文件与 deploy/ 下所有模板均不含任何真实凭据、服务器 IP 或密钥。**
 > 真实值只写在 `deploy/.env.prod`（已被 `deploy/.gitignore` 忽略，权限 600）。
+>
+> **阅读顺序（2026-12-10 更新）**：§1–§14 是通用 Compose 部署与验证；§15–§17 含带日期的历史实测；
+> 当前线上分层架构、hybrid 存储与 ACR 发版以 **§18 + 根 `HANDOFF.md`** 为准。
+> Cloudflare Tunnel / CF 缓存段落仅作历史参考，不要据此执行 purge 或重建 tunnel。
 
 ---
 
@@ -60,13 +64,14 @@
 | [`deploy/entrypoint.sh`](../deploy/entrypoint.sh) | 环境自检 → 等 PG → `alembic upgrade head` → `exec uvicorn` | 与 Dockerfile heredoc 内容逐字节一致 |
 | [`deploy/.env.prod.example`](../deploy/.env.prod.example) | 全部环境变量模板（占位值） | 复制为 `.env.prod` 后填值 |
 | [`deploy/.gitignore`](../deploy/.gitignore) | 确保 `.env.prod` 永不入库 | |
-| [`deploy/backup.sh`](../deploy/backup.sh) | PG 逻辑备份 + uploads 卷打包，保留 7 天 | 配合 cron |
+| [`deploy/backup.sh`](../deploy/backup.sh) | PG 本地 dump + s3/hybrid 异地上传；仅 local 默认打包 uploads | 配合 cron；改后须同步服务器 |
 | [`backend/.dockerignore`](../backend/.dockerignore) | 后端构建上下文排除（`.venv`/`uploads`/`.env`/tests…） | 889MB uploads 不进上下文 |
 | [`frontend/.dockerignore`](../frontend/.dockerignore) | 前端独立构建时的排除清单 | 生产镜像走 deploy 里的专用 ignore |
 | `docs/DEPLOY_2C4G.md`（本文件） | 部署 / 运维 / 排障手册 | |
 
-> 仓库里旧的 `deploy/deploy.sh`、`deploy/nginx.conf`、`deploy/.env.production.example`、根 `DEPLOY.md`
-> 属于上一代方案（裸机 + systemd + 宿主 nginx），本轮**未改动**，仅作历史参考；请勿与新方案混用。
+> 仓库里旧的 `deploy/deploy.sh`、`deploy/nginx.conf`、`deploy/.env.production.example`
+> 属于上一代方案（裸机 + systemd + 宿主 nginx），仅作历史参考；请勿与新方案混用。
+> 根 `DEPLOY.md` 已改为当前部署入口，不再包含旧操作命令。
 
 ---
 
@@ -304,7 +309,8 @@ dmesg -T | grep -i -E 'oom|killed process' | tail   # 查 cgroup OOM 记录
 | 模式 | 配置 | 图片路径 | 适用 |
 |------|------|----------|------|
 | **local（默认）** | `STORAGE_BACKEND=local` | 后端 `/api/v1/photos/{id}/image/*` → 容器 `uploads/` 卷 | 试运行/低流量；简单但吃后端 CPU |
-| **S3 兼容（推荐）** | `STORAGE_BACKEND=s3` + `S3_*` | 预签名直连对象存储，不经过 Python | 公网正常运营 |
+| **S3 兼容** | `STORAGE_BACKEND=s3` + `S3_*` | 预签名直连对象存储，不经过 Python | 媒体全量对象存储时 |
+| **hybrid（当前生产）** | `STORAGE_BACKEND=hybrid` + `S3_*` | originals 冷存 COS；热媒体源站本地 FileResponse | 节省热媒体对象存储流量，须控制本地磁盘 |
 | 自建 MinIO | 额外 compose 服务或外部主机 | 同 S3 | 2c4g 不推荐（内存 + 运维成本） |
 
 ### 6.1 Cloudflare R2（推荐：egress 免费）
@@ -494,9 +500,9 @@ HSTS 头已在 `nginx.prod.conf` 里注释好，确认 HTTPS 稳定一周后再�
 
 ## 8. 备份与恢复
 
-**备份同一块盘不算备份**：每天本地备份 + 每周异地（rclone 到 R2 / 另一台机器 / 拉到本机）。备份文件含用户数据，脚本已 `umask 077`（600/700）。
+**备份同一块盘不算备份**：每日本地 PG dump + 每日 COS 异地副本。备份文件含用户数据，脚本已 `umask 077`（600/700）。
 
-### 8.1 手动 / 定时备份（2026-11-24 已在生产实测）
+### 8.1 手动 / 定时备份（hybrid 已于 2026-12-10 复验）
 
 ```bash
 # 生产（服务器 ~/sakura-gallery；脚本会自动叠加 deploy/docker-compose.server.yml）
@@ -504,8 +510,16 @@ cd ~/sakura-gallery && BACKUP_DIR=$HOME/sakura-backups bash deploy/backup.sh
 ```
 
 产出 `pg-YYYYmmdd-HHMMSS.dump`（`pg_dump -Fc`，可精确到表/行恢复）。
-**`STORAGE_BACKEND=s3` 时脚本自动跳过 uploads 卷**（媒体在 COS，本地卷只是暂存；用 COS 版本控制/生命周期备份），
-local 模式才会打 `uploads-*.tar.gz`；也可用 `BACKUP_UPLOADS=1|0` 强制。
+
+| STORAGE_BACKEND | uploads 本地打包 | PG 异地备份 |
+|---|---|---|
+| `local` | 默认打包 | 默认不启用，可用 `BACKUP_REMOTE=1` 显式启用 |
+| `s3` | 默认跳过 | 有 `S3_ACCESS_KEY` 时自动上传 COS |
+| `hybrid` | **默认跳过**；热媒体可由 COS originals 再生 | 有 `S3_ACCESS_KEY` 时自动上传 COS |
+
+本地 PG dump 默认保留 7 天，COS `backups/` 默认保留 30 天；可用
+`BACKUP_KEEP_DAYS` / `BACKUP_REMOTE_KEEP_DAYS` 调整。`BACKUP_UPLOADS=1|0` 和
+`BACKUP_REMOTE=1|0` 可显式覆盖自动判断。
 
 定时（`crontab -e`，每日 03:17，避开整点）：
 
@@ -513,11 +527,9 @@ local 模式才会打 `uploads-*.tar.gz`；也可用 `BACKUP_UPLOADS=1|0` 强制
 17 3 * * * cd $HOME/sakura-gallery && BACKUP_DIR=$HOME/sakura-backups bash deploy/backup.sh >> $HOME/sakura-backup.log 2>&1
 ```
 
-异地（可选，推荐）：
-
-```bash
-rclone copy ~/sakura-backups r2:sakura-backups/$(hostname)/ --include 'pg-*.dump' --max-age 8d
-```
+**修改 `deploy/backup.sh` 后必须同步服务器侧文件并核对哈希**，镜像构建不会更新宿主机脚本。
+2026-12-10 已修复 hybrid 未启用异地备份且旧服务器脚本重复打包热媒体的问题；手动备份的
+COS GET 字节数与 SHA-256 和本地 dump 一致，清理两份旧 uploads 包后源站可用空间约 10G。
 
 ### 8.2 恢复 PostgreSQL（演练步骤，2026-11-24 已在生产验证）
 
@@ -540,8 +552,10 @@ docker exec -i sakura-prod-pg psql -U sakura -d postgres -c "DROP DATABASE sakur
 
 ### 8.3 媒体（COS）恢复
 
-S3/COS 模式没有 uploads 卷备份：请在 COS 控制台开启**版本控制**（误删可恢复）并配置**生命周期 / 跨地域复制**；
-迁移或回滚时以对象存储为准，DB 里的 key 路径必须一致（`originals/…`、`thumbnails/…`、`compressed/…`、`variants/…`、`redacted/…`）。
+S3/COS 与 hybrid 模式都不每日打包 uploads：COS 保留 originals，hybrid 热媒体可用回填脚本再生。
+请在 COS 控制台开启**版本控制**（误删可恢复）并配置**生命周期 / 跨地域复制**；
+迁移或回滚时以对象存储 key 与 DB 路径一致为前提（`originals/…`、`thumbnails/…`、`compressed/…`、`variants/…`、`redacted/…`）。
+COS 热前缀旧对象目前保留作回滚源，删除需另行批准。
 
 > 恢复演练：每季度实际恢复一次；只看「备份成功」不等于「备份可用」。
 
@@ -669,7 +683,7 @@ curl -I http://127.0.0.1/api/v1/photos/1/image/thumbnail
 7. **`AI_ENABLED=false` 默认**：模板不含真实 key，未配渠道前审核走规则+人工、检索走 fast；配好后改 `true` 并观察 `ai_usage_events` 成本。
 8. **限流参数为经验值**：`api_general 30r/s` 等按「校园 NAT 共享出口」保守估计；实际按 §10.4 调整。
 9. **构建期内存峰值**高于运行期：2c4g 必须带 swap（§3.1），否则首次构建可能被 OOM。
-10. **未做的自动化**：无 CI 自动构建/推送镜像、无监控告警、无 CDN 回源配置——建议后续加 uptime 探活（定时 `curl /healthz` + 告警）与日志采集。
+10. **自动化边界**：已有每 5 分钟巡检与异常/恢复邮件；ACR 部署 workflow 尚未启用，当前仍手动构建、推送、部署并同步边缘 dist。
 11. **审核队列不引入额外常驻服务**：`MODERATION_QUEUE_MODE=durable` 时任务先落 `moderation_reviews`，
     API 进程内嵌 worker 每 5s 轮询（`MODERATION_WORKER_POLL_SECONDS`），PG 的 `FOR UPDATE SKIP LOCKED`
     保证 2 个 uvicorn worker 不会重复领取、滚动重启也不丢任务；`running` 超过 900s 自动回收重跑。
@@ -814,7 +828,7 @@ CPU 份额按 `SIM_BACKEND_CPUS` / `SIM_NGINX_CPUS` / `SIM_PG_CPUS` 分配（默
 - 已知未覆盖：HTTPS/TLS、对象存储预签名、AVIF/WebP 全量编码的 CPU（本轮采样已含 5 档变体）、
   并发审核（AI 调用是外部延迟，不占本机 CPU）。
 
-## 15. 在已有服务的云主机上部署（实测记录）
+## 15. 在已有服务的云主机上部署（2026-11 历史实测；当前入口以 §18 为准）
 
 目标场景：一台 **2 vCPU / 3.5 GiB 内存 / 60 GB 盘**的腾讯云轻量主机，已经跑着别的业务
 （宿主 nginx 占用 80/443、另有若干容器），部署账号只有普通用户 + docker 权限，**不能改宿主 nginx 配置**。
@@ -1127,6 +1141,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -X DELETE \
 
 ### 15.9 Cloudflare 边缘缓存（2026-11-26 落地）（历史口径：**2026-12-08 起被 §18 取代**，CF 不再代理，purge 脚本已删）
 
+> **整段仅作历史排障参考。** 当前不要创建 CF Cache Rule、不要执行 purge，也不要恢复 tunnel；
+> 当前发版与自检命令见 §18 和 `HANDOFF.md`。
+
 #### 发版自检（必跑）
 
 ```bash
@@ -1226,8 +1243,8 @@ curl -sI https://buct-sakura.cn/assets/index-*.js | grep -iE 'cf-cache-status|ag
   curl -s https://buct-sakura.cn/photo/<work-id> | head -c 100   # 普通 UA 仍是 SPA
   ```
   注意：rewrite 正则里的 `{}` 量词**必须加引号**，否则 nginx 会把 `{` 当 block 开始导致 `nginx -t` 失败。
-- **注意**：Cloudflare 代理下 sitemap 响应会带 `X-Cache-Status: BYPASS`（nginx 层不缓存，后端自身 1h 缓存头）；
-  若发现 sitemap 不更新，先在 Cloudflare 面板对该路径 Purge。
+- **缓存注意**：当前 CF 仅 DNS，不做 sitemap purge；阿里边缘将 `/sitemap.xml` 反代到源站，后端响应缓存 1h。
+  若发现更新延迟，先检查该 TTL 与两端反代链路。
 
 ### 15.5 邮箱验证码与发信通道（2026-11-24）
 
@@ -1287,10 +1304,12 @@ curl -s -X POST https://buct-sakura.cn/api/v1/auth/email-code \
 
 ### 17.1 就绪检查 `/health/ready`
 
-`/healthz` 是 nginx 静态 200（只证明容器活着，不碰数据库）；真正的就绪检查走后端：
+`/healthz` 是 nginx 静态 200（只证明容器活着，不碰数据库）；真正的就绪检查走后端。
+当前阿里边缘只反代 `/api/`、`/sitemap.xml` 与 `/robots.txt`，**公网 `/health/ready` 会落回 SPA**；
+运维检查应在腾讯源站容器网络内执行：
 
 ```bash
-curl -s https://buct-sakura.cn/health/ready
+docker exec sakura-prod-nginx wget -qO- http://backend:8000/health/ready
 # {"status":"ready","checks":{"database":true,"storage":"ok"},"version":"1.0.0"}
 ```
 
@@ -1303,17 +1322,17 @@ curl -s https://buct-sakura.cn/health/ready
 `deploy/backup.sh` 现在会在本地 `pg_dump` 后自动把备份上传到桶内 `backups/` 前缀：
 
 ```bash
-# 生产实测（STORAGE_BACKEND=s3 时自动启用；BACKUP_REMOTE=0 可关）
+# STORAGE_BACKEND=s3|hybrid 时自动启用；BACKUP_REMOTE=0 可关
 BACKUP_DIR=~/sakura-backups bash deploy/backup.sh
-# [backup] uploaded s3://smartphoto-1328781951/backups/pg-20261124-212135.dump (184303 bytes)
-# [backup] remote prune: deleted=0 (keep_days=30)
+# 日志应包含「上传 PG 备份到对象存储 backups/」与「对象存储备份完成」
 ```
 
 - 实现：`deploy/backup_upload.py` 在 backend 容器内执行（复用容器里的 boto3 与 `S3_*` 环境），宿主机无需装依赖；dump 通过 **stdin** 传入，避免 `docker cp` 的 uid 权限问题；
 - 远端保留 `BACKUP_REMOTE_KEEP_DAYS`（默认 30 天），按前缀 `backups/` 清理过期对象；
 - **恢复演练（从对象存储拉回，2026-11-24 实测）**：容器内 `download_file` → 恢复到临时库 `sakura_remote_restore` → `photos=64 / users=4 / collections=12 / moderation_reviews=11` → 删库清理，全流程通过；
 - COS 侧踩坑：① `put_object` 需关掉 AWS 新版默认流式 CRC 校验（`request_checksum_calculation="when_required"`），否则 `UnseekableStreamError`；② 用 `ContentLength` 显式给长度；
-- 媒体（S3 模式）不随数据库走 tar 备份，请在 COS 桶上开启 **版本控制 + 生命周期规则** 作为媒体侧保护（见 §6.4）。
+- 媒体（s3/hybrid）不随数据库每日打 tar；COS 保留 originals，热媒体可再生，桶上应开启 **版本控制 + 生命周期规则**（见 §6.4）。
+- **2026-12-10 hybrid 复验**：`pg-20261210-105742.dump` 上传后重新 GET，7871551 字节与 SHA-256 均和本地一致；`pg_restore --list` 识别为 CUSTOM、289 个 TOC entries。
 
 ### 17.3 可用性巡检与告警
 
@@ -1331,9 +1350,20 @@ python3 deploy/uptime_check.py
 */5 * * * * cd $HOME/sakura-gallery && ALERT_EMAIL_TO=<你的邮箱> python3 deploy/uptime_check.py >> $HOME/sakura-uptime.log 2>&1
 ```
 
+可选运维检查（默认关闭，生产建议打开）：
+
+```cron
+*/5 * * * * cd $HOME/sakura-gallery && ALERT_EMAIL_TO=<你的邮箱> UPTIME_DISK_MAX_PERCENT=90 BACKUP_DIR=$HOME/sakura-backups UPTIME_PG_DUMP_MAX_AGE_HOURS=26 UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS=26 python3 deploy/uptime_check.py >> $HOME/sakura-uptime.log 2>&1
+```
+
+- `UPTIME_DISK_MAX_PERCENT`：源站本地磁盘水位；
+- `UPTIME_PG_DUMP_MAX_AGE_HOURS` + `BACKUP_DIR`：本地最新 PG dump 年龄；
+- `UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS`：通过 backend 容器只读检查 COS 最新 dump，宿主无需 boto3；
+- 缺失、空备份、过旧和检查执行异常都进入现有告警/恢复流程；`backup.sh` 在要求异地备份但上传失败时非零退出。
+
 ### 17.4 安全响应头（HSTS）
 
-站点由 Cloudflare 提供 HTTPS（`always_use_https=on`），源站 nginx 现在同时下发：
+当前由**阿里云边缘 nginx**终止 HTTPS（证书由腾讯侧 acme.sh 签发/续期并中继到边缘），源站 nginx 同时下发：
 
 ```
 Strict-Transport-Security: max-age=31536000; includeSubDomains
@@ -1344,7 +1374,7 @@ Referrer-Policy: strict-origin-when-cross-origin
 
 注意 nginx `add_header` 的继承规则：location 里一旦声明 `add_header`，server 级头不再继承，因此每个自定义 location 都重复声明（已在配置里逐处补齐）。
 
-### 17.5 当前生产状态（2026-11-24 21:26 验证）
+### 17.5 历史生产快照（2026-11-24 21:26；数量与架构不代表当前）
 
 | 项目 | 状态 |
 |---|---|
@@ -1443,6 +1473,8 @@ reloadcmd = 腾讯 reload + `scp` 两pem 到阿里云同路径 + 阿里 reload�
 
 ### 18.3 存储 hybrid 与迁移
 - `STORAGE_BACKEND=hybrid`：热前缀本地、`originals/` COS。S3_* 配置保留（冷路由+备份）。
+- hybrid 与 s3 均默认跳过 uploads 日打包并上传 PG dump 到 COS；改 `deploy/backup.sh` 后必须同步服务器。
+  2026-12-10 清理两份误生成热媒体包后，源站磁盘使用率 84%、可用约 10G；不得为继续清理而直接全量 prune 共享 Docker 资源。
 - 迁移 `scripts/migrate_cos_to_local.py`：容器内 `docker exec -u 0` 跑；**跑完必须
   `chown -R 10001:10001 /app/uploads`**（root 迁移会改属主，backend 非 root 写热媒体会 500）。
   COS head/list 的 Size/ETag 与 GET 实际字节实测不一致 ⇒ 校验以 GET 自洽长度 + 抽样双 GET

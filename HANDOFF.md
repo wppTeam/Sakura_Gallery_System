@@ -1,4 +1,4 @@
-# Sakura Gallery 运维交接文档（2026-12-09）
+# Sakura Gallery 运维交接文档（2026-12-09；2026-12-10 更新备份与本地环境）
 
 > 配套归档：`~/sakura-handoff-20261209.tar.gz`（含本仓库全量 + 凭据 + 记忆，**内含明文密钥，仅限本人迁移使用，勿上传/分享**）。
 > 本文不含密钥值，只写位置与用法。
@@ -57,7 +57,8 @@
 - `STORAGE_BACKEND=hybrid`（腾讯 `.env.prod`）：热前缀本地、`originals/` COS；S3_* 保留。
 - 迁移脚本 `scripts/migrate_cos_to_local.py`：容器内 `docker exec -u 0 -w /app … python /tmp/…`；**跑完必须 `chown -R 10001:10001 /app/uploads`**（root 迁移改属主 → backend 写热媒体 500）。
 - **COS head/list 的 Size/ETag 与 GET 实际字节实测不一致** ⇒ 校验以 GET 自洽长度 + `--reverify N` 抽样双 GET sha256；`cos-internal` endpoint GET 报 InvalidArgument，用公网；worker≤8（backend 512m 限额防 OOM）。
-- 备份：cron 03:17 `deploy/backup.sh`（hybrid 视同 s3 跳 uploads tar）→ PG dump 传 COS `backups/`（30 天）；热媒体可由 originals 经 `scripts/backfill_variants.py` 等再生。
+- 备份：cron 03:17 `deploy/backup.sh`；`s3`/`hybrid` 都跳过 uploads 日打包，PG dump 自动上传 COS `backups/`（30 天），本地保留 7 天；热媒体可由 originals 经 `scripts/backfill_variants.py` 等再生。
+- **2026-12-10 已修复 hybrid 漏判并同步服务器**：最新 `pg-20261210-105742.dump` 已完成 COS GET 字节数 + SHA-256 校验；删除 12-09/12-10 两份误生成的 3.8G uploads 包后，源站磁盘从 96% 降到 84%（可用约 10G）。旧服务器脚本备份在源站 `.tmp/backup.sh.pre-hybrid-20261210`。
 - **COS 热前缀对象保留作回滚源，删除需用户批准**（未删）。
 
 ## 5. 陷阱清单（实测踩过）
@@ -81,10 +82,13 @@
 7. 生产 bug 修复：COS multipart botocore checksums、审核竞态 StaleDataError、DJI EXIF NaN、宝塔上游 h2 404。
 8. 阿里云机清理 ~10.3G（未用镜像/构建缓存/journal，用户批准）；/www/backup 不动。
 9. 文档：AGENTS.md、docs/DEPLOY_2C4G.md §18 定稿、§15.3/15.9 标历史；记忆同步。
+10. 2026-12-10：hybrid 备份与磁盘修复；本地 uv/Python 3.12 环境落地，最终后端 459 passed、前端 vue-tsc/生产构建/搜索测试通过；真实 PG 空库迁移与上传/审核/检索 E2E、真实百炼向量检索、Docker 全栈 readiness 均通过。
 
 ## 7. 待办 / 遗留
 
-- [ ] 877 张待人工终判（/admin/photos 或 /admin/review 批量）。
+- [ ] 877 张待处理（/admin/photos 或 /admin/review 批量）：652 张已有 AI 结论待人工终判，225 张最新审核失败需先重跑。
+- [ ] 源站 Docker 另有约 24.6G 标记可回收，但机器承载多个项目；必须逐项目盘点，不能直接全量 prune。
+- [ ] 2026-12-10 `npm ci` 报告 15 个依赖漏洞（3 moderate / 12 high）；需单独审阅依赖树与升级兼容性，本次未运行可能造成破坏的 `npm audit fix`。
 - [ ] COS 热前缀对象删除（需用户批准；现保留作回滚源）。
 - [ ] 腾讯云接入备案 → 切回腾讯 443（可选）。
 - [ ] `gh auth refresh -s workflow` → push workflow 启用自动 CD（可选）。
@@ -94,7 +98,7 @@
 
 1. 解档到目标目录；`ssh/` 内密钥放 `~/.ssh/` chmod 600，config 合并（wpp-server 条目）。
 2. `gh/hosts.yml` 放 `~/.config/gh/`（或重新 gh auth login）。
-3. 后端：`cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`；前端：`cd frontend && npm install`（归档不含 node_modules/.venv，可再生）。
-4. 本地开发：`backend/.env` 已在归档；`alembic upgrade head`；`uvicorn app.main:app --reload`。
+3. 后端：`cd backend && uv venv --python 3.12 .venv && uv pip install --python .venv -r requirements-dev.txt`；前端：`cd frontend && npm ci`（归档不含 node_modules/.venv，可再生）。
+4. 本地开发：`backend/.env` 已在归档；SQLite 首次启动自动建表（不要对全新 SQLite 跑历史 Alembic 全量迁移）；`uvicorn app.main:app --reload`。PostgreSQL / 生产仍执行 `alembic upgrade head`。
 5. 生产操作按 §3 runbook；服务器侧无需重建（compose/证书/vhost 均在服务器上）。
 6. 记忆文件在归档 `memory/`（Qoder 项目记忆 md），按需导入新机记忆目录。

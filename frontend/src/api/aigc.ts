@@ -4,6 +4,7 @@
  * 后端接口（均需登录）：
  * - GET  /api/v1/aigc/config                开关 / 模型 / 尺寸档位 / 基础每日额度
  * - GET  /api/v1/aigc/quota                 我的额度（每日基础 + 管理员赠送池）
+ * - POST /api/v1/aigc/prompt-polish         润色提示词（5 次/分钟，不消耗生图额度）
  * - POST /api/v1/aigc/generations           202 + 后台任务（3 次/分钟）
  * - GET  /api/v1/aigc/generations/{id}      轮询状态
  * - GET  /api/v1/aigc/generations           我的生成记录
@@ -32,6 +33,14 @@ export interface AigcConfig {
   promptMax: number
   dailyLimit: number
   estSeconds: number
+  successRetentionDays: number
+  failedRetentionDays: number
+}
+
+export interface AigcPromptPolishResult {
+  originalPrompt: string
+  polishedPrompt: string
+  preservedElements: string[]
 }
 
 export type AigcGenerationStatus = 'queued' | 'running' | 'succeeded' | 'failed'
@@ -170,6 +179,8 @@ export function normalizeAigcConfig(raw: unknown): AigcConfig {
     promptMax: numOf(data.prompt_max, 300),
     dailyLimit: numOf(data.daily_limit, 3),
     estSeconds: numOf(data.est_seconds, 60),
+    successRetentionDays: Math.max(0, numOf(data.success_retention_days, 7)),
+    failedRetentionDays: Math.max(0, numOf(data.failed_retention_days, 3)),
   }
 }
 
@@ -220,6 +231,23 @@ export async function getAigcConfig(): Promise<AigcConfig> {
 export async function getAigcQuota(): Promise<AigcQuota> {
   const data = await request({ url: '/api/v1/aigc/quota', method: 'get', timeout: 20000 })
   return normalizeAigcQuota(data)
+}
+
+export async function polishAigcPrompt(prompt: string): Promise<AigcPromptPolishResult> {
+  const data = await request({
+    url: '/api/v1/aigc/prompt-polish',
+    method: 'post',
+    data: { prompt },
+    timeout: 60000,
+  })
+  const record = isRecord(data) ? data : {}
+  const originalPrompt = textOf(record.original_prompt)
+  const polishedPrompt = textOf(record.polished_prompt)
+  if (!originalPrompt || !polishedPrompt) throw new Error('润色结果为空，请保留原描述并重试')
+  const preservedElements = (Array.isArray(record.preserved_elements) ? record.preserved_elements : [])
+    .map((item) => textOf(item))
+    .filter((item): item is string => item !== null)
+  return { originalPrompt, polishedPrompt, preservedElements }
 }
 
 export async function createAigcGeneration(prompt: string, size: AigcSizeKey | string): Promise<AigcGeneration> {

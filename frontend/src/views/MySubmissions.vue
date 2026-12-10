@@ -910,7 +910,7 @@ async function confirmDelete(): Promise<void> {
     stats.total = Math.max(0, stats.total - 1)
     stats[target.status] = Math.max(0, stats[target.status] - 1)
     if (appealPending(target)) stats.pendingAppeal = Math.max(0, stats.pendingAppeal - 1)
-    delete delete appealMap[target.id]
+    delete appealMap[target.id]
     delete thumbs[target.id]
     delete thumbFailed[target.id]
     releaseSubmissionThumb(target.id)

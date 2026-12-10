@@ -85,7 +85,6 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { LightPeriod } from '../../api/collections'
 import type { PublicPhoto } from '../../api/public'
 import {
-  LIGHT_PERIOD_META,
   currentLightKey,
   lightMeta,
   pickLightPeriod,

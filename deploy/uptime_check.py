@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""视觉百花 · 线上可用性巡检（仅标准库，服务器上直接跑，不依赖容器/venv）
+"""视觉百花 · 线上可用性与备份巡检（宿主仅标准库）
 
 检查项：
   1) GET /healthz           → 200 且 {"status":"healthy"}
   2) GET /api/v1/photos/public?limit=1 → 200 且 JSON 可解析
   3) GET /sitemap.xml       → 200 且包含 <urlset
+  4) 可选：本地磁盘水位、本地最新 PG dump 年龄
+  5) 可选：COS 最新 PG dump 年龄（通过 backend 容器执行，不在宿主安装 boto3）
+
+可选检查默认关闭，分别由 UPTIME_DISK_MAX_PERCENT、
+UPTIME_PG_DUMP_MAX_AGE_HOURS、UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS 开启。
+磁盘路径默认为 /，可用 UPTIME_DISK_PATH 覆盖；dump 目录取 BACKUP_DIR；
+COS 前缀取 BACKUP_REMOTE_PREFIX（默认 backups）。
 
 失败时：邮件告警（Resend，读同目录 .env.prod 的 RESEND_API_KEY/RESEND_FROM），
 同一故障 30 分钟内只告警一次；恢复时发一封恢复邮件。
@@ -20,8 +27,11 @@ cron（每 5 分钟）：
 from __future__ import annotations
 
 import json
+import math
 import os
+import shutil
 import ssl
+import subprocess
 import sys
 import time
 import urllib.error
@@ -30,12 +40,20 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 BASE_URL = os.environ.get("UPTIME_BASE_URL", "https://buct-sakura.cn").rstrip("/")
-DEFAULT_STATE = Path(__file__).resolve().parent.parent / ".tmp" / "sakura-uptime-state.json"
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_STATE = ROOT / ".tmp" / "sakura-uptime-state.json"
 STATE_FILE = Path(os.environ.get("UPTIME_STATE_FILE", str(DEFAULT_STATE)))
 ALERT_EMAIL = os.environ.get("ALERT_EMAIL_TO", "").strip()
 ALERT_COOLDOWN_MINUTES = int(os.environ.get("ALERT_COOLDOWN_MINUTES", "30"))
 TIMEOUT = float(os.environ.get("UPTIME_TIMEOUT", "15"))
-ENV_FILE = Path(os.environ.get("ENV_FILE", str(Path(__file__).resolve().parent / ".env.prod")))
+ENV_FILE = Path(os.environ.get("ENV_FILE", str(ROOT / "deploy" / ".env.prod")))
+DISK_MAX_PERCENT = os.environ.get("UPTIME_DISK_MAX_PERCENT", "").strip()
+DISK_PATH = os.environ.get("UPTIME_DISK_PATH", "/")
+PG_DUMP_MAX_AGE_HOURS = os.environ.get("UPTIME_PG_DUMP_MAX_AGE_HOURS", "").strip()
+BACKUP_DIR = Path(os.environ.get("BACKUP_DIR", "/var/backups/sakura-gallery"))
+REMOTE_BACKUP_MAX_AGE_HOURS = os.environ.get("UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS", "").strip()
+REMOTE_BACKUP_PREFIX = os.environ.get("BACKUP_REMOTE_PREFIX", "backups")
+REMOTE_CHECK_TIMEOUT = float(os.environ.get("UPTIME_REMOTE_CHECK_TIMEOUT", "60"))
 
 
 def log(message: str) -> None:
@@ -52,6 +70,137 @@ def http_get(path: str) -> tuple[int, str]:
     ctx = ssl.create_default_context()
     with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as resp:
         return resp.status, resp.read(200_000).decode("utf-8", "replace")
+
+
+def _optional_threshold(raw: str, name: str, errors: list[str], maximum: float | None = None) -> float | None:
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        errors.append(f"{name} 配置无效: 不是数值")
+        return None
+    if not math.isfinite(value) or value <= 0 or (maximum is not None and value > maximum):
+        range_hint = f"0–{maximum:g}" if maximum is not None else "大于 0"
+        errors.append(f"{name} 配置无效: 必须在 {range_hint} 范围内")
+        return None
+    return value
+
+
+def check_disk_usage() -> list[str]:
+    errors: list[str] = []
+    threshold = _optional_threshold(DISK_MAX_PERCENT, "UPTIME_DISK_MAX_PERCENT", errors, 100)
+    if threshold is None:
+        return errors
+    try:
+        usage = shutil.disk_usage(DISK_PATH)
+        if usage.total <= 0:
+            raise OSError("文件系统总容量为 0")
+    except OSError as exc:
+        errors.append(f"磁盘检查失败（{DISK_PATH}）: {exc}")
+        return errors
+    used_percent = usage.used / usage.total * 100
+    if used_percent > threshold:
+        errors.append(
+            f"磁盘水位过高（{DISK_PATH}）: 已用 {used_percent:.1f}% > 阈值 {threshold:g}%"
+        )
+    return errors
+
+
+def check_local_pg_dump() -> list[str]:
+    errors: list[str] = []
+    threshold = _optional_threshold(PG_DUMP_MAX_AGE_HOURS, "UPTIME_PG_DUMP_MAX_AGE_HOURS", errors)
+    if threshold is None:
+        return errors
+    try:
+        dumps = [path for path in BACKUP_DIR.glob("pg-*.dump") if path.is_file()]
+        if not dumps:
+            errors.append(f"本地 PG 备份缺失: {BACKUP_DIR} 下没有 pg-*.dump")
+            return errors
+        latest = max(dumps, key=lambda path: path.stat().st_mtime)
+        stat = latest.stat()
+        if stat.st_size == 0:
+            errors.append(f"本地最新 PG 备份为空: {latest}")
+            return errors
+        age_hours = max(0.0, (time.time() - stat.st_mtime) / 3600)
+    except OSError as exc:
+        errors.append(f"本地 PG 备份检查失败（{BACKUP_DIR}）: {exc}")
+        return errors
+    if age_hours > threshold:
+        errors.append(
+            f"本地最新 PG 备份过旧: {latest.name}，年龄 {age_hours:.1f}h > 阈值 {threshold:g}h"
+        )
+    return errors
+
+
+def _run_host_command(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        args,
+        capture_output=True,
+        text=True,
+        timeout=REMOTE_CHECK_TIMEOUT,
+        check=False,
+    )
+
+
+def _command_detail(result: subprocess.CompletedProcess) -> str:
+    detail = (result.stderr.strip() or result.stdout.strip()).replace("\n", " | ")
+    return detail[:400] if detail else f"exit={result.returncode}"
+
+
+def check_remote_pg_dump() -> list[str]:
+    errors: list[str] = []
+    threshold = _optional_threshold(
+        REMOTE_BACKUP_MAX_AGE_HOURS, "UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS", errors
+    )
+    if threshold is None:
+        return errors
+
+    compose = ["docker", "compose", "-f", str(ROOT / "deploy" / "docker-compose.prod.yml")]
+    server_override = ROOT / "deploy" / "docker-compose.server.yml"
+    if server_override.is_file():
+        compose.extend(["-f", str(server_override)])
+    compose.extend(["--env-file", str(ENV_FILE)])
+    try:
+        result = _run_host_command(compose + ["ps", "-q", "backend"])
+        if result.returncode != 0:
+            return [f"远端 PG 备份检查失败（查询 backend）: {_command_detail(result)}"]
+        container_ids = result.stdout.strip().splitlines()
+        if not container_ids:
+            return ["远端 PG 备份检查失败: backend 容器未运行"]
+        container_id = container_ids[0]
+
+        container_script = f"/tmp/sakura-backup-check-{os.getpid()}.py"
+        result = _run_host_command(
+            ["docker", "cp", str(ROOT / "deploy" / "backup_upload.py"), f"{container_id}:{container_script}"]
+        )
+        if result.returncode != 0:
+            return [f"远端 PG 备份检查失败（复制检查脚本）: {_command_detail(result)}"]
+        try:
+            result = _run_host_command(
+                [
+                    "docker",
+                    "exec",
+                    container_id,
+                    "python",
+                    container_script,
+                    "--check-latest",
+                    "--key",
+                    REMOTE_BACKUP_PREFIX,
+                    "--max-age-hours",
+                    str(threshold),
+                ]
+            )
+        finally:
+            try:
+                _run_host_command(["docker", "exec", container_id, "rm", "-f", container_script])
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if result.returncode != 0:
+            return [f"远端 PG 备份检查失败: {_command_detail(result)}"]
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [f"远端 PG 备份检查失败（{type(exc).__name__}）"]
+    return errors
 
 
 def check_once() -> list[str]:
@@ -81,6 +230,9 @@ def check_once() -> list[str]:
     except Exception as exc:
         errors.append(f"/sitemap.xml 请求失败: {exc}")
 
+    errors.extend(check_disk_usage())
+    errors.extend(check_local_pg_dump())
+    errors.extend(check_remote_pg_dump())
     return errors
 
 

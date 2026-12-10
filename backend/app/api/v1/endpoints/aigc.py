@@ -2,6 +2,7 @@
 
 - ``GET  /api/v1/aigc/config``：创作台配置（开关、尺寸档位、基础每日额度、模型名）
 - ``GET  /api/v1/aigc/quota``：我的额度（每日基础 + 管理员赠送池）
+- ``POST /api/v1/aigc/prompt-polish``：润色提示词（登录 + 5 次/分钟，不创建生成任务）
 - ``POST /api/v1/aigc/generations``：发起生成（登录 + 3 次/分钟 + 额度）
 - ``GET  /api/v1/aigc/generations``：我的生成记录
 - ``GET  /api/v1/aigc/generations/{id}``：状态（前端轮询）
@@ -41,11 +42,14 @@ from app.schemas.aigc_generation import (
     AigcGenerationCreate,
     AigcGenerationListResponse,
     AigcGenerationResponse,
+    AigcPromptPolishRequest,
+    AigcPromptPolishResponse,
     AigcQuotaResponse,
     AigcSizeOption,
 )
 from app.services import aigc_generation as aigc_service
-from app.services import aigc_quota
+from app.services import aigc_prompt, aigc_quota
+from app.services.ai_client import AIError
 from app.services.aigc_generation import (
     run_generation,
     size_dimensions,
@@ -131,6 +135,40 @@ async def get_aigc_config() -> AigcConfigResponse:
         prompt_max=_PROMPT_MAX,
         daily_limit=int(settings.AIGC_IMAGE_DAILY_LIMIT),
         est_seconds=60,
+        success_retention_days=max(0, int(settings.AIGC_DRAFT_SUCCESS_RETENTION_DAYS)),
+        failed_retention_days=max(0, int(settings.AIGC_DRAFT_FAILED_RETENTION_DAYS)),
+    )
+
+
+@router.post(
+    "/prompt-polish",
+    response_model=AigcPromptPolishResponse,
+    summary="润色文生图提示词（不创建生成任务）",
+)
+@limiter.limit("5/minute")
+async def polish_generation_prompt(
+    request: Request,
+    payload: AigcPromptPolishRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AigcPromptPolishResponse:
+    prompt = payload.prompt.strip()
+    if len(prompt) < 2:
+        raise HTTPException(status_code=400, detail="提示词太短，至少写 2 个字")
+    try:
+        result = await aigc_prompt.polish_prompt(db, current_user, prompt)
+    except AIError as exc:
+        await db.commit()
+        logger.warning("aigc prompt polish failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="提示词润色暂时不可用，原描述未修改，仍可正常生成",
+        ) from exc
+    await db.commit()
+    return AigcPromptPolishResponse(
+        original_prompt=result.original_prompt,
+        polished_prompt=result.polished_prompt,
+        preserved_elements=result.preserved_elements,
     )
 
 
@@ -246,8 +284,6 @@ async def get_generation(
     if generation is None:
         raise HTTPException(status_code=404, detail="生成记录不存在")
     _assert_owner_or_admin(generation, current_user)
-    if await aigc_service.expire_if_stale(db, generation):
-        await db.refresh(generation)
     return _to_response(generation)
 
 

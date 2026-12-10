@@ -64,11 +64,40 @@
             :autosize="{ minRows: 5, maxRows: 8 }"
             :maxlength="promptMax"
             show-count
-            :disabled="!canGenerate"
+            :disabled="!canEditPrompt"
             placeholder="例如：黄昏校园里的樱花与红砖教学楼，柔和的粉紫色天空，胶片质感，细节丰富"
+            @input="polishError = ''"
             @keydown.ctrl.enter.prevent="startGenerate"
             @keydown.meta.enter.prevent="startGenerate"
           />
+
+          <div class="prompt-tools">
+            <n-button
+              secondary
+              type="primary"
+              class="polish-btn"
+              :loading="polishing"
+              :disabled="!canPolish"
+              @click="polishCurrentPrompt"
+            >
+              <template #icon><n-icon :component="CreateOutline" /></template>
+              {{ polishing ? '正在润色…' : polishOriginal !== null ? '再次润色' : 'AI 润色' }}
+            </n-button>
+            <span class="prompt-tool-hint">保留原意，不消耗生图额度</span>
+          </div>
+          <p v-if="polishError" class="polish-status is-error" role="alert">{{ polishError }}</p>
+          <div v-if="polishOriginal !== null" class="polish-status is-success" role="status">
+            <span>已采用润色结果，可继续编辑。</span>
+            <n-button text type="primary" class="restore-prompt" @click="restoreOriginalPrompt">
+              恢复原描述
+            </n-button>
+          </div>
+          <details v-if="preservedElements.length" class="polish-preserved">
+            <summary>查看已保留的创作要点</summary>
+            <ul>
+              <li v-for="item in preservedElements" :key="item">{{ item }}</li>
+            </ul>
+          </details>
 
           <div class="examples" aria-label="示例主题">
             <button
@@ -76,7 +105,7 @@
               :key="example"
               type="button"
               class="example-chip"
-              :disabled="!canGenerate"
+              :disabled="!canEditPrompt"
               @click="useExample(example)"
             >
               {{ example }}
@@ -125,18 +154,18 @@
         </section>
 
         <!-- 右：结果舞台 -->
-        <section class="stage-card" aria-live="polite" aria-busy="generating">
+        <section class="stage-card" aria-live="polite" :aria-busy="generating">
           <!-- 空态 -->
           <div v-if="stage === 'idle'" class="stage-empty">
             <span class="stage-empty-icon" aria-hidden="true">
               <n-icon :component="ImageOutline" size="40" />
             </span>
             <h2>你的下一张作品</h2>
-            <p>在左侧写下画面描述并开始生成。生成通常需要 50–60 秒，请保持页面打开。</p>
+            <p>在左侧写下画面描述并开始生成。生成通常需要 50–60 秒，任务会保存到账号，无需保持页面打开。</p>
             <ul class="stage-tips">
               <li>描述光线、时间与主体，比堆砌形容词更有效</li>
               <li>生成结果会标注为「AI 生成」，发布后进入人工审核</li>
-              <li>草稿图只对你可见，删除后不会保留</li>
+              <li>{{ draftRetentionNote }}</li>
             </ul>
           </div>
 
@@ -150,7 +179,7 @@
             <div class="progress-track" role="progressbar" aria-label="生成进度" aria-valuetext="生成中">
               <span class="progress-bar"></span>
             </div>
-            <p class="progress-hint">模型正在画，请先别关闭页面。可以切到别的标签页，但别刷新。</p>
+            <p class="progress-hint">可放心刷新或离开页面，后台会继续生成；服务重启后也会自动恢复，无需重复提交。</p>
             <n-button text type="primary" class="progress-cancel" @click="cancelToIdle">
               <n-icon :component="CloseCircleOutline" /> 收起等待，稍后在下方记录查看
             </n-button>
@@ -294,6 +323,7 @@ import {
   CloseCircleOutline,
   CloseOutline,
   CloudUploadOutline,
+  CreateOutline,
   ImageOutline,
   RefreshOutline,
   SparklesOutline,
@@ -308,6 +338,7 @@ import {
   getAigcGeneration,
   getAigcQuota,
   listAigcGenerations,
+  polishAigcPrompt,
   publishAigcDraft,
   type AigcConfig,
   type AigcGeneration,
@@ -330,6 +361,18 @@ const prompt = ref('')
 const selectedSize = ref<string>('square')
 const promptMax = computed(() => config.value?.promptMax || PROMPT_MAX_FALLBACK)
 const estSeconds = computed(() => config.value?.estSeconds || 60)
+const polishing = ref(false)
+const polishError = ref('')
+const polishOriginal = ref<string | null>(null)
+const preservedElements = ref<string[]>([])
+const draftRetentionNote = computed(() => {
+  const successDays = config.value?.successRetentionDays ?? 7
+  const failedDays = config.value?.failedRetentionDays ?? 3
+  if (successDays === 0 && failedDays === 0) return '草稿不自动清理，可在记录中手动删除'
+  const success = successDays > 0 ? `成功草稿保留 ${successDays} 天` : '成功草稿不自动清理'
+  const failed = failedDays > 0 ? `失败记录保留 ${failedDays} 天` : '失败记录不自动清理'
+  return `${success}，${failed}；过期自动清理`
+})
 
 const sizes = computed<AigcSize[]>(() => {
   if (config.value?.sizes?.length) return config.value.sizes
@@ -376,7 +419,18 @@ const latencyText = computed(() => {
 })
 
 const generating = computed(() => stage.value === 'loading' && !!generation.value)
-const canGenerate = computed(() => !!config.value?.enabled && quotaLeft.value > 0 && !submitting.value)
+const canEditPrompt = computed(() => !!config.value?.enabled && !submitting.value && !polishing.value)
+const canGenerate = computed(
+  () => !!config.value?.enabled && quotaLeft.value > 0 && !submitting.value && !polishing.value,
+)
+const canPolish = computed(
+  () =>
+    !!config.value?.enabled &&
+    !submitting.value &&
+    !polishing.value &&
+    prompt.value.trim().length >= 2 &&
+    prompt.value.trim().length <= promptMax.value,
+)
 
 const history = ref<AigcGeneration[]>([])
 const historyLoading = ref(false)
@@ -432,7 +486,7 @@ function describeError(error: unknown, fallback: string): string {
     if (/额度|次数|limit|daily/i.test(text)) return text || '今天的生成额度已用完，明天 0 点重置。'
     return '请求过于频繁，请稍后再试。'
   }
-  if (status === 503) return 'AI 创作台暂未开启，请稍后再来。'
+  if (status === 503) return text || 'AI 创作台暂未开启，请稍后再来。'
   if (text) return text
   return anyError?.message || fallback
 }
@@ -558,7 +612,45 @@ async function loadHistory() {
 
 /* --------------------------- 生成流程 --------------------------- */
 
+function clearPolishProposal() {
+  polishError.value = ''
+  polishOriginal.value = null
+  preservedElements.value = []
+}
+
+async function polishCurrentPrompt() {
+  const source = prompt.value.trim()
+  if (source.length < 2) {
+    polishError.value = '先写至少 2 个字，再使用 AI 润色。'
+    return
+  }
+  if (polishing.value || submitting.value) return
+  polishing.value = true
+  polishError.value = ''
+  try {
+    const result = await polishAigcPrompt(source)
+    if (prompt.value.trim() !== source) {
+      polishError.value = '描述已变化，未覆盖当前内容；请确认后重新润色。'
+      return
+    }
+    polishOriginal.value = polishOriginal.value ?? source
+    prompt.value = result.polishedPrompt
+    preservedElements.value = result.preservedElements
+  } catch (error) {
+    polishError.value = describeError(error, '润色失败，原描述未修改，仍可正常生成。')
+  } finally {
+    polishing.value = false
+  }
+}
+
+function restoreOriginalPrompt() {
+  if (polishOriginal.value === null) return
+  prompt.value = polishOriginal.value
+  clearPolishProposal()
+}
+
 function useExample(text: string) {
+  clearPolishProposal()
   prompt.value = text
 }
 
@@ -641,7 +733,7 @@ function schedulePoll(generationId: string, delay = 3000) {
 }
 
 async function startGenerate() {
-  if (!config.value?.enabled) return
+  if (!config.value?.enabled || polishing.value) return
   if (quotaLeft.value <= 0) {
     message.warning(quotaNote.value)
     return
@@ -660,6 +752,7 @@ async function startGenerate() {
   try {
     revokeImageUrl()
     const created = await createAigcGeneration(text, selectedSize.value)
+    clearPolishProposal()
     generation.value = created
     stage.value = 'loading'
     startedAt.value = Date.now()
@@ -685,6 +778,7 @@ function cancelToIdle() {
 async function previewHistory(item: AigcGeneration) {
   if (item.status !== 'succeeded') return
   cancelToIdleForHistory()
+  clearPolishProposal()
   generation.value = item
   prompt.value = item.prompt
   selectedSize.value = item.size
@@ -986,6 +1080,71 @@ onBeforeUnmount(() => {
 .prompt-input :deep(.n-input__textarea-el) {
   font-size: var(--fs-16, 16px);
   line-height: 1.75;
+}
+
+.prompt-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.polish-btn {
+  min-height: 40px;
+  border-radius: 999px;
+}
+
+.prompt-tool-hint {
+  font-size: 12px;
+  color: var(--faint, rgba(99, 71, 79, 0.65));
+}
+
+.polish-status {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  border-radius: var(--r-sm, 10px);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.polish-status.is-error {
+  background: var(--autumn-pale, #ffdfd6);
+  color: var(--ink, #4a2b35);
+}
+
+.polish-status.is-success {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--summer-pale, #d4f0e4);
+  color: var(--ink, #4a2b35);
+}
+
+.restore-prompt {
+  min-height: 32px;
+  --n-text-color: var(--sakura-deep, #c93a63) !important;
+  --n-text-color-hover: var(--sakura-deep-hover, #a82c50) !important;
+  --n-text-color-pressed: var(--sakura-deep-hover, #a82c50) !important;
+}
+
+.polish-preserved {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted, #63474f);
+}
+
+.polish-preserved summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--sakura-deep, #c93a63);
+}
+
+.polish-preserved ul {
+  margin: 8px 0 0;
+  padding-left: 1.5em;
+  line-height: 1.7;
 }
 
 .examples {
@@ -1479,6 +1638,17 @@ onBeforeUnmount(() => {
 }
 
 @media (pointer: coarse) {
+  .polish-btn,
+  .restore-prompt,
+  .polish-preserved summary {
+    min-height: 44px;
+  }
+
+  .polish-preserved summary {
+    display: flex;
+    align-items: center;
+  }
+
   .history-del {
     opacity: 1;
     transform: none;
@@ -1615,6 +1785,11 @@ onBeforeUnmount(() => {
   .example-chip {
     font-size: 12px;
     padding: 8px 12px;
+  }
+
+  .prompt-tools {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .form-actions :deep(.n-button) {

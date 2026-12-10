@@ -50,8 +50,6 @@ const columnCount = computed(() => {
   return 4
 })
 
-const gap = computed(() => (columnCount.value === 1 ? 12 : GAP))
-
 /** 估算卡片高度（图高 + 文字区），用于「最短列优先」分配 */
 function ratioOf(work: SearchWork): number {
   if (work.width > 0 && work.height > 0) {

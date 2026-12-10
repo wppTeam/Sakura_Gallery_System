@@ -39,6 +39,8 @@ class ResolvedAIProvider:
     daily_budget: int
     source: str
     provider_id: str | None = None
+    # DB 的具体 model_id 是固定模型；"*" 与旧 env 渠道允许多模型。
+    model_is_fixed: bool = False
 
 
 def _serialize_secret(config: AIProviderConfig) -> AIProviderMaskedSecret:
@@ -267,12 +269,13 @@ async def resolve_db_providers(db: AsyncSession) -> list[ResolvedAIProvider]:
     resolved: list[ResolvedAIProvider] = []
     for provider in providers:
         api_key = decrypt_secret(provider.api_key_encrypted) if provider.api_key_encrypted else None
+        configured_model = (provider.model_id or "").strip()
         resolved.append(
             ResolvedAIProvider(
                 provider_type=provider.provider_type,
                 display_name=provider.display_name,
                 base_url=provider.base_url,
-                model_id=provider.model_id,
+                model_id=configured_model,
                 api_key=api_key,
                 extra_headers=provider.extra_headers_json or {},
                 timeout_seconds=provider.timeout_seconds,
@@ -280,6 +283,7 @@ async def resolve_db_providers(db: AsyncSession) -> list[ResolvedAIProvider]:
                 daily_budget=provider.daily_budget,
                 source="db",
                 provider_id=provider.id,
+                model_is_fixed=bool(configured_model and configured_model != "*"),
             )
         )
     return resolved

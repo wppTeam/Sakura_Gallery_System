@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,12 +24,14 @@ from app.core.database import Base
 from app.main import app
 from app.core.security import create_access_token
 from app.models.photo import Photo
+from app.models.photo_embedding import PhotoEmbedding
 from app.models.search_trace import AgentSearchTrace
 from app.models.tag import PhotoTag, Tag
 from app.models.user import User
 from app.services.agent_search import explainer, planner, retriever
 from app.services.agent_search import service as agent_service
 from app.services.agent_search.service import run_agent_search
+from app.services.agent_search.types import SearchIntent
 from app.services.ai_client import AICallFailed
 from app.services.lexical_search import SearchHit
 
@@ -116,6 +119,39 @@ async def _seed(session) -> None:
     await session.commit()
 
 
+def _vector_photo(
+    photo_id: str,
+    *,
+    season: str = "秋季",
+    status: str = "approved",
+    privacy: str = "normal",
+) -> Photo:
+    return Photo(
+        id=photo_id,
+        uploader_id="u1",
+        filename=f"{photo_id}.jpg",
+        title=photo_id,
+        season=season,
+        status=status,
+        privacy_level=privacy,
+        processing_status="completed",
+        published_at=_NOW,
+        created_at=_NOW,
+        views=0,
+    )
+
+
+def _stored_embedding(
+    photo_id: str, vector: list[float], *, model: str | None = None
+) -> PhotoEmbedding:
+    return PhotoEmbedding(
+        photo_id=photo_id,
+        model=model or retriever.vector_search.current_model(),
+        dim=len(vector),
+        vector=retriever.vector_search.encode_vector(vector),
+    )
+
+
 @pytest.fixture
 def agent_env(tmp_path, monkeypatch):
     engine = create_async_engine(
@@ -135,9 +171,12 @@ def agent_env(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "AI_ENABLED", True)
     monkeypatch.setattr(settings, "AGENT_SEARCH_ENABLED", True)
     monkeypatch.setattr(settings, "AGENT_SEARCH_EXPLAIN", True)
+    monkeypatch.setattr(settings, "AGENT_SEARCH_LLM_EXPLAIN", False)
     monkeypatch.setattr(settings, "AGENT_SEARCH_CLARIFY_ENABLED", True)
     monkeypatch.setattr(settings, "AGENT_SEARCH_TRACE_ENABLED", False)
     monkeypatch.setattr(settings, "AGENT_SEARCH_TIMEOUT", 3.0)
+    # 默认关闭远程 embedding；需要向量路径的用例再显式 mock，绝不产生真实 AI 调用。
+    monkeypatch.setattr(settings, "VISUAL_EMBEDDING_ENABLED", False)
 
     yield session_factory, settings
     asyncio.run(engine.dispose())
@@ -160,7 +199,8 @@ def client(agent_env):
 
 
 def test_agent_search_success(agent_env, monkeypatch) -> None:
-    session_factory, _settings = agent_env
+    session_factory, settings = agent_env
+    monkeypatch.setattr(settings, "AGENT_SEARCH_LLM_EXPLAIN", True)
 
     async def planner_ok(*args, **kwargs):
         return _mock_result(
@@ -185,7 +225,7 @@ def test_agent_search_success(agent_env, monkeypatch) -> None:
 
     async def scenario():
         async with session_factory() as session:
-            return await run_agent_search(session, "樱花", limit=10)
+            return await run_agent_search(session, "秋季樱花", limit=10)
 
     result = asyncio.run(scenario())
     assert result.search_mode == "agent"
@@ -214,7 +254,7 @@ def test_planner_failure_falls_back_to_heuristic(agent_env, monkeypatch) -> None
 
     async def scenario():
         async with session_factory() as session:
-            return await run_agent_search(session, "樱花", limit=10)
+            return await run_agent_search(session, "秋季樱花", limit=10)
 
     result = asyncio.run(scenario())
     assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
@@ -226,7 +266,8 @@ def test_planner_failure_falls_back_to_heuristic(agent_env, monkeypatch) -> None
 
 
 def test_explainer_failure_does_not_break_results(agent_env, monkeypatch) -> None:
-    session_factory, _settings = agent_env
+    session_factory, settings = agent_env
+    monkeypatch.setattr(settings, "AGENT_SEARCH_LLM_EXPLAIN", True)
 
     async def planner_ok(*args, **kwargs):
         return _mock_result({"keywords": ["樱花"], "semantic_query": "樱花"})
@@ -239,7 +280,7 @@ def test_explainer_failure_does_not_break_results(agent_env, monkeypatch) -> Non
 
     async def scenario():
         async with session_factory() as session:
-            return await run_agent_search(session, "樱花", limit=10)
+            return await run_agent_search(session, "秋季樱花", limit=10)
 
     result = asyncio.run(scenario())
     assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
@@ -270,7 +311,7 @@ def test_clarification_is_returned(agent_env, monkeypatch) -> None:
 
     async def scenario():
         async with session_factory() as session:
-            return await run_agent_search(session, "樱花", limit=10)
+            return await run_agent_search(session, "秋季樱花", limit=10)
 
     result = asyncio.run(scenario())
     assert result.clarify == "你想看哪个季节的樱花？"
@@ -287,18 +328,221 @@ def test_fast_mode_skips_llm_calls(agent_env, monkeypatch) -> None:
 
     monkeypatch.setattr(planner, "chat_json", fail_if_called)
     monkeypatch.setattr(explainer, "chat_json", fail_if_called)
+    monkeypatch.setattr(retriever.embedding_client, "embedding_enabled", lambda: True)
+    monkeypatch.setattr(retriever.embedding_client, "embed_text", fail_if_called)
 
     async def scenario():
         async with session_factory() as session:
-            return await run_agent_search(session, "樱花", limit=10, mode="fast")
+            return await run_agent_search(session, "秋季樱花", limit=10, mode="fast")
 
     result = asyncio.run(scenario())
     assert calls == []
     assert result.search_mode == "fast"
     assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
     skipped_tools = {step.tool for step in result.steps if step.status == "skipped:fast_mode"}
-    assert {"planner", "explainer"} <= skipped_tools
+    assert {"planner", "explainer", "vector_search"} <= skipped_tools
     assert any(step.tool == "lexical_search" and step.status == "ok" for step in result.steps)
+
+
+@pytest.mark.parametrize("query", ["樱花", "图书馆", "黄昏", "樱花大道", "library"])
+def test_simple_queries_can_skip_planner(query: str) -> None:
+    assert planner.can_use_rule_based_search(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["秋季樱花", "图书馆里的人", "樱花和图书馆", "那黄昏呢", "还有春天的吗", "好看的照片"],
+)
+def test_complex_or_follow_up_queries_require_planner(query: str) -> None:
+    assert not planner.can_use_rule_based_search(query)
+
+
+def test_period_only_follow_up_uses_history_but_new_topic_can_stay_direct() -> None:
+    assert not planner.can_use_rule_based_search("黄昏", ["樱花"])
+    assert planner.can_use_rule_based_search("图书馆", ["樱花"])
+
+
+def test_simple_agent_query_skips_llm_without_losing_fast_recall(agent_env, monkeypatch) -> None:
+    session_factory, _settings = agent_env
+    calls: list[str] = []
+
+    async def fail_if_called(*args, **kwargs):
+        calls.append(str(kwargs.get("operation", "unknown")))
+        raise AssertionError("simple query must not call planner or explainer")
+
+    monkeypatch.setattr(planner, "chat_json", fail_if_called)
+    monkeypatch.setattr(explainer, "chat_json", fail_if_called)
+
+    async def scenario():
+        async with session_factory() as session:
+            direct = await run_agent_search(session, "樱花", limit=10)
+            fast = await run_agent_search(session, "樱花", limit=10, mode="fast")
+            return direct, fast
+
+    result, fast = asyncio.run(scenario())
+    assert calls == []
+    assert result.search_mode == "agent"
+    assert [hit.photo_id for hit in result.results] == [hit.photo_id for hit in fast.results]
+    assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
+    assert result.fallback_reason is None
+    assert result.explanation and "樱花" in result.explanation
+    assert result.steps[0].status == "skipped:direct_query"
+    assert result.steps[-1].status == "ok:deterministic"
+    assert result.total_tokens == 0
+
+
+def test_direct_query_preserves_vector_recall(agent_env, monkeypatch) -> None:
+    session_factory, _settings = agent_env
+    monkeypatch.setattr(retriever.embedding_client, "embedding_enabled", lambda: True)
+
+    async def fake_embed_text(_db, *, text: str, ref_type: str | None = None):
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(retriever.embedding_client, "embed_text", fake_embed_text)
+
+    async def seed_vectors():
+        async with session_factory() as session:
+            session.add_all([
+                _stored_embedding("photo-cherry", [0.8, 0.6]),
+                _stored_embedding("photo-ginkgo", [1.0, 0.0]),
+            ])
+            await session.commit()
+
+    asyncio.run(seed_vectors())
+
+    async def scenario():
+        async with session_factory() as session:
+            return await run_agent_search(session, "樱花", limit=10)
+
+    result = asyncio.run(scenario())
+    assert {hit.photo_id for hit in result.results} == {"photo-cherry", "photo-ginkgo"}
+    vector_step = next(step for step in result.steps if step.tool == "vector_search")
+    assert vector_step.status == "ok"
+    assert vector_step.args["vector_only"] == 1
+
+
+def test_complex_query_uses_planner_but_defaults_to_deterministic_explanation(
+    agent_env, monkeypatch
+) -> None:
+    session_factory, _settings = agent_env
+    calls: list[str] = []
+
+    async def planner_ok(*args, **kwargs):
+        calls.append("plan")
+        return _mock_result(
+            {"keywords": ["樱花"], "filters": {"season": "秋季"}, "semantic_query": "樱花"}
+        )
+
+    async def explainer_must_not_run(*args, **kwargs):
+        calls.append("explain")
+        raise AssertionError("default explanation must be deterministic")
+
+    monkeypatch.setattr(planner, "chat_json", planner_ok)
+    monkeypatch.setattr(explainer, "chat_json", explainer_must_not_run)
+
+    async def scenario():
+        async with session_factory() as session:
+            return await run_agent_search(session, "秋季樱花", limit=10)
+
+    result = asyncio.run(scenario())
+    assert calls == ["plan"]
+    assert result.search_mode == "agent"
+    assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
+    assert result.intent.filters == {"season": "秋季"}
+    assert result.explanation and "秋季樱花" in result.explanation
+    assert result.steps[-1].status == "ok:deterministic"
+    assert result.total_tokens == 12
+
+
+@pytest.mark.parametrize("query", ["那黄昏呢", "黄昏"])
+def test_follow_up_still_uses_planner(query: str, agent_env, monkeypatch) -> None:
+    session_factory, _settings = agent_env
+    seen: dict[str, Any] = {}
+
+    async def planner_ok(*args, **kwargs):
+        seen.update(kwargs)
+        return _mock_result({"keywords": ["樱花", "黄昏"], "filters": {"period": "dusk"}})
+
+    monkeypatch.setattr(planner, "chat_json", planner_ok)
+
+    async def scenario():
+        async with session_factory() as session:
+            return await run_agent_search(session, query, history=["樱花"], limit=10)
+
+    result = asyncio.run(scenario())
+    assert seen["operation"] == "agent_search.plan"
+    assert "樱花" in seen["user"]
+    assert result.steps[0].status == "ok"
+    assert result.intent.filters == {"period": "dusk"}
+
+
+def test_empty_direct_result_still_gets_agent_recall_chance(agent_env, monkeypatch) -> None:
+    session_factory, _settings = agent_env
+    calls: list[str] = []
+
+    async def planner_ok(*args, **kwargs):
+        calls.append("plan")
+        return _mock_result({"keywords": ["樱花"], "semantic_query": "樱花"})
+
+    monkeypatch.setattr(planner, "chat_json", planner_ok)
+
+    async def scenario():
+        async with session_factory() as session:
+            return await run_agent_search(session, "不存在", limit=10)
+
+    result = asyncio.run(scenario())
+    assert calls == ["plan"]
+    assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
+    assert result.search_mode == "agent"
+
+
+def test_ignore_inferred_filters_reaches_final_retrieval(agent_env, monkeypatch) -> None:
+    session_factory, _settings = agent_env
+
+    async def planner_ok(*args, **kwargs):
+        return _mock_result({"keywords": ["樱花"], "filters": {"season": "冬季"}})
+
+    monkeypatch.setattr(planner, "chat_json", planner_ok)
+
+    async def scenario():
+        async with session_factory() as session:
+            return await run_agent_search(
+                session,
+                "秋季樱花",
+                limit=10,
+                ignore_inferred_filters=True,
+            )
+
+    result = asyncio.run(scenario())
+    lexical_steps = [step for step in result.steps if step.tool == "lexical_search"]
+    assert result.intent.filters == {}
+    assert lexical_steps[-1].args["filters"] == {}
+    assert result.fallback_reason is None
+    assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
+
+
+def test_relaxed_filters_are_visible_in_final_retrieval_step(agent_env, monkeypatch) -> None:
+    session_factory, _settings = agent_env
+
+    async def planner_ok(*args, **kwargs):
+        return _mock_result(
+            {"keywords": ["樱花"], "filters": {"building": "不存在的楼宇"}}
+        )
+
+    monkeypatch.setattr(planner, "chat_json", planner_ok)
+
+    async def scenario():
+        async with session_factory() as session:
+            return await run_agent_search(session, "樱花和图书馆", limit=10)
+
+    result = asyncio.run(scenario())
+    lexical_steps = [step for step in result.steps if step.tool == "lexical_search"]
+    assert result.intent.filters == {"building": "不存在的楼宇"}
+    assert lexical_steps[0].args["filters"] == {"building": "不存在的楼宇"}
+    assert lexical_steps[-1].args["filters"] == {}
+    assert lexical_steps[-1].args["relaxed"] is True
+    assert result.fallback_reason == "filters_relaxed"
+    assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
 
 
 def test_no_vector_dependency_is_reported_as_skipped(agent_env, monkeypatch) -> None:
@@ -315,7 +559,7 @@ def test_no_vector_dependency_is_reported_as_skipped(agent_env, monkeypatch) -> 
 
     async def scenario():
         async with session_factory() as session:
-            return await run_agent_search(session, "樱花", limit=10)
+            return await run_agent_search(session, "秋季樱花", limit=10)
 
     result = asyncio.run(scenario())
     vector_steps = [step for step in result.steps if step.tool == "vector_search"]
@@ -325,7 +569,8 @@ def test_no_vector_dependency_is_reported_as_skipped(agent_env, monkeypatch) -> 
 
 
 def test_latency_budget_skips_llm_explainer(agent_env, monkeypatch) -> None:
-    session_factory, _settings = agent_env
+    session_factory, settings = agent_env
+    monkeypatch.setattr(settings, "AGENT_SEARCH_LLM_EXPLAIN", True)
 
     async def planner_ok(*args, **kwargs):
         return _mock_result({"keywords": ["樱花"], "semantic_query": "樱花"})
@@ -340,7 +585,7 @@ def test_latency_budget_skips_llm_explainer(agent_env, monkeypatch) -> None:
 
     async def scenario():
         async with session_factory() as session:
-            return await run_agent_search(session, "樱花", limit=10)
+            return await run_agent_search(session, "秋季樱花", limit=10)
 
     result = asyncio.run(scenario())
     assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
@@ -371,6 +616,109 @@ def test_limit_is_hard_capped(agent_env, monkeypatch) -> None:
     assert result.total <= 100
 
 
+def test_bailian_vector_retrieval_filters_and_paginates(agent_env, monkeypatch) -> None:
+    session_factory, _settings = agent_env
+    embedding_calls: list[str] = []
+    monkeypatch.setattr(retriever.embedding_client, "embedding_enabled", lambda: True)
+
+    async def fake_embed_text(_db, *, text: str, ref_type: str | None = None):
+        assert ref_type == "search_query"
+        embedding_calls.append(text)
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(retriever.embedding_client, "embed_text", fake_embed_text)
+
+    async def seed_vectors():
+        async with session_factory() as session:
+            session.add_all(
+                [
+                    _vector_photo("photo-spring", season="春季"),
+                    _vector_photo("photo-pending", status="pending"),
+                    _vector_photo("photo-sensitive", privacy="sensitive"),
+                    _vector_photo("photo-old-model"),
+                ]
+            )
+            session.add_all(
+                [
+                    _stored_embedding("photo-cherry", [0.8, 0.6]),
+                    _stored_embedding("photo-ginkgo", [1.0, 0.0]),
+                    _stored_embedding("photo-spring", [1.0, 0.0]),
+                    _stored_embedding("photo-pending", [1.0, 0.0]),
+                    _stored_embedding("photo-sensitive", [1.0, 0.0]),
+                    _stored_embedding("photo-old-model", [1.0, 0.0], model="legacy-model"),
+                ]
+            )
+            await session.commit()
+
+    async def search_page(*, limit: int, offset: int):
+        async with session_factory() as session:
+            return await retriever.retrieve(
+                session,
+                query="樱花",
+                intent=SearchIntent(
+                    keywords=["樱花"],
+                    filters={"season": "秋季"},
+                    semantic_query="秋日校园里的花枝",
+                ),
+                explicit_filters={"season": "秋季"},
+                limit=limit,
+                offset=offset,
+            )
+
+    asyncio.run(seed_vectors())
+    full = asyncio.run(search_page(limit=2, offset=0))
+    first = asyncio.run(search_page(limit=1, offset=0))
+    second = asyncio.run(search_page(limit=1, offset=1))
+
+    assert [hit.photo_id for hit in full.hits] == ["photo-cherry", "photo-ginkgo"]
+    assert [hit.photo_id for hit in first.hits + second.hits] == [
+        hit.photo_id for hit in full.hits
+    ]
+    assert embedding_calls == ["秋日校园里的花枝"] * 3
+    assert full.hits[1].matched_fields == ["vector"]
+    assert full.hits[1].match_reason == "语义相似"
+
+    vector_step = next(step for step in full.steps if step.tool == "vector_search")
+    assert vector_step.status == "ok"
+    assert vector_step.result_count == 2
+    assert vector_step.args["model"] == retriever.vector_search.current_model()
+    assert vector_step.args["candidates"] == 3
+    assert vector_step.args["embedded_candidates"] == 2
+    assert vector_step.args["vector_only"] == 1
+    assert vector_step.args["fusion"] == "weighted_rrf"
+    assert vector_step.args["candidate_limit"] == retriever.VECTOR_CANDIDATE_LIMIT
+
+
+def test_vector_failure_preserves_lexical_results(agent_env, monkeypatch) -> None:
+    session_factory, _settings = agent_env
+    monkeypatch.setattr(retriever.embedding_client, "embedding_enabled", lambda: True)
+
+    async def embedding_boom(*args, **kwargs):
+        raise RuntimeError("mock embedding outage")
+
+    async def planner_ok(*args, **kwargs):
+        return _mock_result({"keywords": ["樱花"], "semantic_query": "樱花"})
+
+    async def explain_ok(*args, **kwargs):
+        return _mock_result({"explanation": "找到相关照片。"})
+
+    monkeypatch.setattr(retriever.embedding_client, "embed_text", embedding_boom)
+    monkeypatch.setattr(planner, "chat_json", planner_ok)
+    monkeypatch.setattr(explainer, "chat_json", explain_ok)
+
+    async def scenario():
+        async with session_factory() as session:
+            return await run_agent_search(session, "樱花", limit=10)
+
+    result = asyncio.run(scenario())
+    assert result.search_mode == "agent"
+    assert [hit.photo_id for hit in result.results] == ["photo-cherry"]
+    vector_step = next(step for step in result.steps if step.tool == "vector_search")
+    assert vector_step.status == "degraded"
+    assert vector_step.args["reason"] == "vector_search_failed"
+    assert vector_step.latency_ms is not None
+
+
 def test_fusion_deduplicates_across_modalities(agent_env) -> None:
     session_factory, _settings = agent_env
 
@@ -378,8 +726,8 @@ def test_fusion_deduplicates_across_modalities(agent_env) -> None:
         async with session_factory() as session:
             lexical_hits = [SearchHit(photo_id="photo-cherry", score=0.5)]
             vector_results = [
-                SimpleNamespace(photo_id="photo-cherry", score=0.9),
-                SimpleNamespace(photo_id="photo-ginkgo", score=0.8),
+                ("photo-cherry", 0.9),
+                ("photo-ginkgo", 0.8),
             ]
             return await retriever._fuse(
                 session, lexical_hits, vector_results, limit=10
@@ -391,8 +739,13 @@ def test_fusion_deduplicates_across_modalities(agent_env) -> None:
     assert "photo-ginkgo" in ids
     assert vector_only == 1
     cherry = next(hit for hit in fused if hit.photo_id == "photo-cherry")
-    assert cherry.score == pytest.approx(0.7 * 0.5 + 0.3 * 0.9, abs=1e-3)
+    assert cherry.score == 1.0  # 两路均排第一，归一化加权 RRF 满分
+    assert "vector" in cherry.matched_fields
     ginkgo = next(hit for hit in fused if hit.photo_id == "photo-ginkgo")
+    expected_ginkgo = (
+        retriever.FUSION_VECTOR_WEIGHT / (retriever.RRF_RANK_CONSTANT + 2)
+    ) / retriever._RRF_NORMALIZER
+    assert ginkgo.score == pytest.approx(expected_ginkgo, abs=1e-3)
     assert ginkgo.matched_fields == ["vector"]
     assert ginkgo.match_reason == "语义相似"
 
@@ -429,6 +782,7 @@ def test_search_endpoint_fast_contract(client) -> None:
 def test_search_endpoint_agent_mode(client, agent_env, monkeypatch) -> None:
     session_factory, settings = agent_env
     monkeypatch.setattr(settings, "AGENT_SEARCH_TRACE_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_SEARCH_LLM_EXPLAIN", True)
 
     async def planner_ok(*args, **kwargs):
         return _mock_result(
@@ -441,7 +795,7 @@ def test_search_endpoint_agent_mode(client, agent_env, monkeypatch) -> None:
     monkeypatch.setattr(planner, "chat_json", planner_ok)
     monkeypatch.setattr(explainer, "chat_json", explain_ok)
 
-    response = client.get("/api/v1/search", params={"q": "樱花", "mode": "agent"})
+    response = client.get("/api/v1/search", params={"q": "秋季樱花", "mode": "agent"})
     assert response.status_code == 200
     payload = response.json()
     assert payload["search_mode"] == "agent"

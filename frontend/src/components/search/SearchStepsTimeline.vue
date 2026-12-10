@@ -9,8 +9,25 @@ import {
   GitBranchOutline,
 } from '@vicons/ionicons5'
 import type { AgentSearchResult, SearchStep } from '../../api/search'
+import {
+  effectiveSearchConditions,
+  friendlyStepStatus,
+  relaxedFilterMessage,
+} from '../../utils/searchExperience'
 
-const props = defineProps<{ result: AgentSearchResult }>()
+const props = withDefaults(
+  defineProps<{
+    result: AgentSearchResult
+    canRetryAgent?: boolean
+    canClearFilters?: boolean
+  }>(),
+  { canRetryAgent: false, canClearFilters: false },
+)
+
+const emit = defineEmits<{
+  (e: 'clear-filters'): void
+  (e: 'retry-agent'): void
+}>()
 
 const expanded = ref(false)
 
@@ -39,42 +56,19 @@ const MODE_LABELS: Record<string, string> = {
 }
 
 function toolLabel(step: SearchStep): string {
-  return TOOL_LABELS[step.tool] || step.tool
+  return TOOL_LABELS[step.tool] || '检索步骤'
 }
 
 function statusTone(step: SearchStep): 'ok' | 'warn' | 'muted' {
   const status = step.status.toLowerCase()
   if (status.startsWith('skipped')) return 'muted'
-  if (status === 'degraded' || status === 'error' || status === 'timeout' || status === 'failed') return 'warn'
+  if (status === 'degraded' || status === 'error' || status === 'timeout' || status.startsWith('failed')) return 'warn'
   return 'ok'
 }
 
-function statusText(step: SearchStep): string {
-  const status = step.status.toLowerCase()
-  if (status.startsWith('skipped')) {
-    const reason = status.split(':')[1]
-    return reason ? `跳过（${reason}）` : '跳过'
-  }
-  if (status === 'ok' || status === 'success') return '完成'
-  if (status === 'degraded') return '降级'
-  if (status === 'timeout') return '超时'
-  if (status === 'error' || status === 'failed') return '失败'
-  return status
-}
-
-function argsChips(step: SearchStep): string[] {
-  const chips: string[] = []
-  for (const [key, value] of Object.entries(step.args || {})) {
-    if (value === null || value === undefined || typeof value === 'object') continue
-    const text = String(value)
-    if (!text) continue
-    chips.push(`${key}=${text.length > 24 ? `${text.slice(0, 24)}…` : text}`)
-    if (chips.length >= 4) break
-  }
-  return chips
-}
-
-const modeLabel = computed(() => MODE_LABELS[props.result.searchMode] || props.result.searchMode || '检索')
+const modeLabel = computed(() => MODE_LABELS[props.result.searchMode] || '检索')
+const conditions = computed(() => effectiveSearchConditions(props.result))
+const relaxationNotice = computed(() => relaxedFilterMessage(props.result))
 const stepCount = computed(() => props.result.steps.length)
 const summary = computed(() => {
   const seconds = (props.result.queryTimeMs / 1000).toFixed(1)
@@ -100,25 +94,47 @@ const summary = computed(() => {
       <n-icon :component="expanded ? ChevronUpOutline : ChevronDownOutline" :size="16" />
     </button>
 
+    <div
+      v-if="conditions.keywords.length || conditions.filters.length || canClearFilters || canRetryAgent"
+      class="agent-intent agent-intent--visible"
+    >
+      <span class="agent-intent__label">实际生效</span>
+      <div class="agent-intent__values">
+        <span v-for="keyword in conditions.keywords" :key="`kw-${keyword}`" class="agent-keyword">
+          {{ keyword }}
+        </span>
+        <span
+          v-for="filter in conditions.filters"
+          :key="`filter-${filter.key}`"
+          class="agent-filter"
+        >
+          {{ filter.label }}：{{ filter.value }}
+        </span>
+      </div>
+      <div v-if="conditions.filters.length || canClearFilters || canRetryAgent" class="agent-actions">
+        <button
+          v-if="conditions.filters.length || canClearFilters"
+          type="button"
+          class="agent-action"
+          @click="emit('clear-filters')"
+        >
+          清除筛选
+        </button>
+        <button
+          v-if="canRetryAgent"
+          type="button"
+          class="agent-action agent-action--primary"
+          @click="emit('retry-agent')"
+        >
+          重试 Agent
+        </button>
+      </div>
+    </div>
+
+    <p v-if="relaxationNotice" class="agent-relaxation">{{ relaxationNotice }}</p>
     <p v-if="result.explanation" class="agent-explain">{{ result.explanation }}</p>
 
     <div v-if="expanded" class="agent-detail">
-      <div v-if="result.intent.keywords.length || Object.keys(result.intent.filters).length" class="agent-intent">
-        <span class="agent-intent__label">理解到的意图</span>
-        <div class="agent-intent__values">
-          <span v-for="keyword in result.intent.keywords" :key="`kw-${keyword}`" class="agent-keyword">
-            {{ keyword }}
-          </span>
-          <span
-            v-for="(value, key) in result.intent.filters"
-            :key="`filter-${key}`"
-            class="agent-filter"
-          >
-            {{ key }}：{{ value }}
-          </span>
-        </div>
-      </div>
-
       <ol v-if="result.steps.length" class="agent-steps">
         <li v-for="(step, index) in result.steps" :key="`${step.tool}-${index}`" class="agent-step">
           <span class="agent-step__dot" :class="`is-${statusTone(step)}`" />
@@ -127,9 +143,8 @@ const summary = computed(() => {
               <span class="agent-step__name">
                 <span class="agent-step__index">{{ index + 1 }}</span>
                 {{ toolLabel(step) }}
-                <code v-if="toolLabel(step) !== step.tool" class="agent-step__code">{{ step.tool }}</code>
               </span>
-              <span class="agent-step__status" :class="`is-${statusTone(step)}`">{{ statusText(step) }}</span>
+              <span class="agent-step__status" :class="`is-${statusTone(step)}`">{{ friendlyStepStatus(step.status) }}</span>
             </div>
             <div class="agent-step__meta">
               <span v-if="step.resultCount !== null">
@@ -140,9 +155,6 @@ const summary = computed(() => {
                 <n-icon :component="TimerOutline" :size="12" />
                 {{ Math.round(step.latencyMs) }} ms
               </span>
-            </div>
-            <div v-if="argsChips(step).length" class="agent-step__args">
-              <code v-for="chip in argsChips(step)" :key="chip">{{ chip }}</code>
             </div>
           </div>
         </li>
@@ -257,6 +269,48 @@ const summary = computed(() => {
   font-size: 12px;
 }
 
+.agent-intent--visible {
+  margin: 0 18px;
+  padding: 0 0 14px;
+}
+
+.agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.agent-action {
+  min-height: 34px;
+  padding: 5px 13px;
+  border: 1px solid var(--line, #f3dde5);
+  border-radius: var(--r-pill, 999px);
+  background: var(--surface-warm, #fff9fb);
+  color: var(--muted, #63474f);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.agent-action:hover {
+  border-color: var(--sakura, #e8628c);
+  color: var(--sakura-deep, #c93a63);
+}
+
+.agent-action--primary {
+  border-color: color-mix(in srgb, var(--sakura-deep, #c93a63) 35%, transparent);
+  color: var(--sakura-deep, #c93a63);
+}
+
+.agent-relaxation {
+  margin: 0;
+  padding: 0 18px 14px;
+  color: var(--muted, #63474f);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
 .agent-steps {
   list-style: none;
   margin: 10px 0 0;
@@ -329,15 +383,6 @@ const summary = computed(() => {
   font-size: 10px;
 }
 
-.agent-step__code {
-  font-size: 11px;
-  color: var(--faint, #947881);
-  background: var(--surface-warm, #fff9fb);
-  border: 1px solid var(--line, #f3dde5);
-  border-radius: 5px;
-  padding: 0 5px;
-}
-
 .agent-step__status {
   flex: none;
   font-size: 11px;
@@ -367,26 +412,6 @@ const summary = computed(() => {
   gap: 3px;
 }
 
-.agent-step__args {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 5px;
-}
-
-.agent-step__args code {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--surface-warm, #fff9fb);
-  border: 1px solid var(--line, #f3dde5);
-  color: var(--muted, #63474f);
-  font-size: 11px;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .agent-detail__hint {
   margin: 12px 0 0;
   font-size: 12px;
@@ -405,12 +430,25 @@ const summary = computed(() => {
   word-break: break-all;
 }
 
+@media (pointer: coarse) {
+  .agent-action {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 640px) {
   .agent-toggle,
   .agent-explain,
+  .agent-relaxation,
   .agent-detail {
     padding-left: 14px;
     padding-right: 14px;
+  }
+
+  .agent-intent--visible {
+    margin-left: 14px;
+    margin-right: 14px;
   }
 
   .agent-toggle__summary {

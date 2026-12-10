@@ -1,5 +1,6 @@
-"""结果解释器（explainer）：有结果时一次 chat_json 生成中文说明 + 匹配理由。
+"""结果解释器：默认用确定性规则即时生成中文说明。
 
+只有显式开启 ``AGENT_SEARCH_LLM_EXPLAIN`` 时才额外调用一次 chat_json。
 失败策略：任何异常都只降级为规则说明（deterministic），绝不向上抛。
 """
 from __future__ import annotations
@@ -159,6 +160,17 @@ async def explain(
             explanation=None,
             step=SearchStep(
                 tool="explainer", args={"hits": len(hits)}, status="skipped:explain_disabled"
+            ),
+        )
+
+    if not settings.AGENT_SEARCH_LLM_EXPLAIN:
+        return ExplainOutcome(
+            explanation=deterministic_explanation(query, hits),
+            step=SearchStep(
+                tool="explainer",
+                args={"hits": len(hits), "source": "rules"},
+                status="ok:deterministic",
+                latency_ms=latency(),
             ),
         )
 

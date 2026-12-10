@@ -48,6 +48,9 @@ async def chat_json(db, *, operation, user, system=None, model=None,
 - 预算：`MODERATION_DAILY_CALL_BUDGET` / `AGENT_SEARCH_DAILY_CALL_BUDGET`，`0` 表示不限。
   一轮部署建议先设 `1000` 左右，作为渠道扣费失控的熔断（默认值 0，仅因当前用户拍板「无限流」）。
 - 重试：超时、429、5xx 重试 `max_retries+1` 次，指数退避上限 4s；4xx 立即失败。
+  支持有界跨 provider failover（默认最多 3 个，共享 `AI_FAILOVER_TIMEOUT`）；DB 固定模型渠道
+  与请求模型不兼容时跳过，`model_id="*"` 表示多模型网关；4xx/JSON 业务错误不误切。
+  所有事件记录实际 provider/model/source，错误正文与模型隐私输出不落用量错误字段。
 - JSON 容错：解析失败自动追加「只输出 JSON」再要一次；空内容/截断时 `max_tokens` 翻倍（上限 8192）。
 - 用量：每次调用写一条 `ai_usage_events`（operation/provider/model/tokens/cost/latency/success），
   随调用方事务提交，失败不影响主流程。**不记录 prompt、图片与密钥。**
@@ -165,8 +168,9 @@ async def chat_json(db, *, operation, user, system=None, model=None,
    clarify_question, expected_facets}`；失败回退为关键词直检（heuristic）。
 2. **retriever**：`lexical_search` 一条 SQL 完成过滤+打分+分页（PG：`tsvector ts_rank_cd`
    + `pg_trgm similarity` + `ILIKE` + 结构化过滤；SQLite 降级为 `LIKE`），另加 facet 聚合。
-   向量检索可选：仅当 `pymilvus`/`sentence-transformers` 可 import 时执行，否则 step 标
-   `skipped:no_vector_dep`。融合按 0.7 词法 / 0.3 向量加权去重。
+   向量检索使用百炼 `multimodal-embedding-v1` + `photo_embeddings`（PG bytea）+ numpy 余弦；
+   候选只含 approved 非敏感作品，词法/向量按加权 RRF 融合。配置或调用异常时只保留词法结果，
+   fast 模式不调用远程 embedding。
 3. **explainer**：有结果且 `AGENT_SEARCH_EXPLAIN=true` 时生成 1–3 句中文说明；
    `AGENT_SEARCH_LATENCY_BUDGET_MS=3000` 预算内才调用，否则用确定性兜底文案，
    step 标 `skipped:latency_budget`。
@@ -269,7 +273,7 @@ AGENT_SEARCH_DAILY_CALL_BUDGET=0
 
 ```bash
 cd backend
-.venv/bin/alembic upgrade head
+.venv/bin/alembic upgrade head                 # 仅 PostgreSQL；全新 SQLite 由应用启动自动建表
 .venv/bin/python scripts/check_ai.py          # 渠道自检：文本 + 视觉各一次
 .venv/bin/python -m pytest -q                 # 全量测试
 .venv/bin/uvicorn app.main:app --port 8001    # 真机
@@ -310,7 +314,7 @@ API 进程内嵌 worker 每 5s 兜底轮询。**不需要** Redis/Celery 或独�
 2. 规则层目前不自动通知上传者「GPS 已剥离/请移除 EXIF」，只在审核结果里提示。
 3. 公开照片响应暂无 `uploader` 对象（详情页作者用 `author` 字段）；公开身份列已就绪，
    后续在列表/详情序列化中补 `uploader:{username,display_name}`（注意 N+1，建议 join）。
-4. 向量检索默认关闭；作品量 >2 万条再评估 pgvector HNSW + embedding API
+4. 向量检索使用百炼多模态向量 + PG bytea + numpy；作品量 >2 万条再评估 pgvector HNSW
    （见 `docs/research/2026-11-23-agentic-image-search.md`）。
 5. 前端审核队列的批量通过、Agent 意见与人工终判分层已交付（`frontend/src/views/admin/PhotoReview.vue`），
    批量通过暂只对 L0 高置信度样本开放；更细的操作体验仍可继续打磨。
@@ -364,3 +368,13 @@ Agent 检索卡片能直接显示「AI 生成」角标；`lexical_search.SearchH
 
 已知限制：GIF 暂不支持隐式写入（下载时头标 `unsupported-format`，文件原样）；JPEG / PNG / WebP 均支持（WebP 写 RIFF `XMP ` chunk）；
 XMP 写入在下载时进行（同一作品重复下载会重新写），未缓存带标识的副本（后续可加派生文件缓存）。
+
+## 12. 创作台可靠性与公共浏览（2026-12-10）
+
+- 提交百炼任务后立即持久化 `provider_task_id`；内嵌 worker 原子领取 queued，启动时接管已有
+  渠道 ID 的 running 任务，只查询原任务，不重复提交；终态条件更新保证并发恢复只记一次用量。
+- `POST /aigc/prompt-polish` 提供登录限流的提示词润色，返回可编辑结果与保留要点，不扣生图额度。
+- 成功/失败草稿分别按 `AIGC_DRAFT_SUCCESS_RETENTION_DAYS=7` /
+  `AIGC_DRAFT_FAILED_RETENTION_DAYS=3` 清理；严格限制 `generated/<记录 id>` 路径，不触碰已发布作品。
+- `/aigc` 与 `GET /photos/public?kind=aigc` 提供公共作品浏览；只含 approved 非敏感作品，
+  提示词仅在 `prompt_public=true` 时返回。

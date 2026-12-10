@@ -65,9 +65,10 @@
           <section class="stage-col" aria-label="作品预览">
             <div class="stage-card">
               <n-upload
+                ref="uploadControl"
                 class="stage-upload"
                 :multiple="true"
-                :max="20"
+                :disabled="uploading"
                 accept="image/*"
                 :show-file-list="false"
                 :custom-request="handleUploadRequest"
@@ -114,6 +115,7 @@
                         type="button"
                         class="stage-remove"
                         aria-label="移除当前图片"
+                        :disabled="uploading"
                         @click.stop="removeActive"
                       >
                         <n-icon :component="CloseOutline" :size="16" />
@@ -135,7 +137,7 @@
                   <span v-if="pendingCount" class="strip-stat">待上传 {{ pendingCount }}</span>
                   <span v-if="successCount" class="strip-stat is-ok">成功 {{ successCount }}</span>
                   <span v-if="errorCount" class="strip-stat is-error">失败 {{ errorCount }}</span>
-                  <button type="button" class="link-btn" @click="clearAll">清空列表</button>
+                  <button type="button" class="link-btn" :disabled="uploading" @click="clearAll">清空列表</button>
                 </div>
               </div>
               <div class="strip-list">
@@ -151,8 +153,12 @@
                 >
                   <img v-if="item.preview" :src="item.preview" alt="" />
                   <span v-if="item.status === 'pending'" class="strip-state">{{ index + 1 }}</span>
-                  <span v-else-if="item.status === 'uploading'" class="strip-state is-uploading">
-                    {{ item.progress }}%
+                  <span
+                    v-else-if="item.status === 'uploading'"
+                    class="strip-state is-uploading"
+                    :aria-label="item.progress >= 100 ? '服务器处理中' : `已传输 ${item.progress}%`"
+                  >
+                    {{ item.progress >= 100 ? '···' : `${item.progress}%` }}
                   </span>
                   <span v-else-if="item.status === 'success'" class="strip-state is-ok" aria-label="上传成功">
                     <n-icon :component="CheckmarkOutline" :size="14" />
@@ -168,8 +174,23 @@
                   />
                 </button>
               </div>
+              <ul v-if="errorCount" class="file-errors" aria-label="上传失败详情">
+                <li v-for="item in errorItems" :key="item.id" class="file-error-item">
+                  <div class="file-error-copy">
+                    <strong>{{ item.file.name }}</strong>
+                    <span>{{ item.errorMsg || '上传失败，请重试' }}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="link-btn"
+                    :disabled="uploading || !aigcReady || !publishConfirmed"
+                    @click="retryUpload(item.index)"
+                  >
+                    重试
+                  </button>
+                </li>
+              </ul>
             </div>
-
 
             <div class="tips-card">
               <h2 class="tips-title">投稿之后</h2>
@@ -192,7 +213,7 @@
                   <span class="tips-no">3</span>
                   <div>
                     <strong>合规下载</strong>
-                    <p>下载按作者选择的授权协议；AI 生成作品的原图副本会写入 XMP 隐式标识。</p>
+                    <p>下载遵循作品页所示授权；AI 生成作品的原图副本会写入 XMP 隐式标识。</p>
                   </div>
                 </li>
               </ol>
@@ -227,13 +248,35 @@
 
             <div v-if="uploading" class="status-card" aria-live="polite">
               <div class="status-head">
-                <span class="status-title">正在上传</span>
+                <span class="status-title">{{ uploadStageTitle }}</span>
                 <span class="status-count">{{ successCount + errorCount }} / {{ fileList.length }}</span>
               </div>
-              <div class="status-bar" role="progressbar" :aria-valuenow="overallProgress" aria-valuemin="0" aria-valuemax="100">
+              <div
+                class="status-bar"
+                role="progressbar"
+                :aria-valuenow="overallProgress"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                :aria-valuetext="uploadStageTitle"
+              >
                 <span class="status-bar-fill" :style="{ width: `${overallProgress}%` }" />
               </div>
-              <p class="status-note">请保持页面打开，单张最大 20MB，上传期间可以继续编辑右侧信息。</p>
+              <p class="status-file">{{ activeUploadItem?.file.name }}</p>
+              <p class="status-note">{{ uploadStageNote }}</p>
+            </div>
+
+            <div v-if="uploadHasErrors" class="error-card" role="alert">
+              <div>
+                <h2 class="error-title">有 {{ errorCount }} 张作品未上传</h2>
+                <p class="error-note">图片、作品信息和声明均已保留。处理上方列出的原因后，可只重试失败作品。</p>
+              </div>
+              <n-button
+                type="primary"
+                :disabled="!aigcReady || !publishConfirmed"
+                @click="retryFailedUploads"
+              >
+                重试失败作品
+              </n-button>
             </div>
 
             <div v-if="allUploaded" class="done-card">
@@ -262,6 +305,14 @@
                   <p class="card-sub">批量设置会应用到本次投稿的所有图片。</p>
                 </div>
               </header>
+
+              <div class="draft-bar">
+                <span class="draft-status" role="status" aria-live="polite">{{ draftStatus }}</span>
+                <button type="button" class="link-btn" @click="clearDraft">清除草稿</button>
+              </div>
+              <p class="draft-privacy">
+                仅在本机保存标题、描述和分类；署名、AI 信息、声明、同意勾选与图片不会保存。
+              </p>
 
               <div class="field-grid">
                 <label class="field">
@@ -347,13 +398,16 @@
 
               <n-alert type="default" :bordered="false" :show-icon="false" class="aigc-legal">
                 <p>
-                  声明为「是」的作品会在详情页展示「AI 生成」显式角标，并在下载副本中写入 XMP 隐式标识；
-                  未声明将无法提交。图生图 / 换脸类还必须确认已获得被摄者书面同意，并进入 L2 人工前审。
+                  请如实选择。选「是」后会展示「AI 生成」角标，下载副本会写入 XMP 标识；
+                  图生图 / 换脸须取得被摄者书面同意并人工前审。详见
+                  <RouterLink class="legal-link" :to="{ path: '/terms', hash: '#aigc' }" target="_blank">AI 内容规则</RouterLink>
+                  与
+                  <RouterLink class="legal-link" :to="{ path: '/privacy', hash: '#portrait' }" target="_blank">肖像隐私说明</RouterLink>。
                 </p>
               </n-alert>
 
               <fieldset class="aigc-choices">
-                <legend class="field-label">是否包含 AI 生成合成内容？</legend>
+                <legend class="field-label">是否包含 AI 生成合成内容？<span class="required-mark">必选</span></legend>
                 <label class="aigc-choice" :class="{ 'is-checked': aigc.declared === false }">
                   <input
                     class="aigc-input"
@@ -456,6 +510,14 @@
                   <n-checkbox v-model:checked="aigc.consentConfirmed">
                     我确认已获得被摄者书面同意，可发布该图生图 / 换脸内容
                   </n-checkbox>
+                  <RouterLink
+                    class="legal-link consent-link"
+                    :to="{ path: '/terms', hash: '#aigc' }"
+                    target="_blank"
+                    @click.stop
+                  >
+                    查看书面同意与人工前审要求
+                  </RouterLink>
                   <span v-if="!aigc.consentConfirmed" class="field-error">
                     图生图 / 换脸类必须勾选此项，否则后端会拒绝上传。
                   </span>
@@ -469,14 +531,31 @@
 
             <section v-if="fileList.length && !allUploaded" class="submit-card">
               <div class="submit-info">
-                <span class="submit-count">待上传 <strong>{{ pendingCount }}</strong> / {{ fileList.length }} 张</span>
+                <span class="submit-count">
+                  待处理 <strong>{{ pendingCount + errorCount }}</strong> / {{ fileList.length }} 张
+                </span>
                 <span class="submit-size">共 {{ totalSizeText }}</span>
+              </div>
+              <p class="license-summary">
+                著作权仍归你；你免费、非独占授权本站用于展示、分享、预览与缓存。含可识别人物时，须已取得被摄者同意。详见
+                <RouterLink class="legal-link" :to="{ path: '/terms', hash: '#content-license' }" target="_blank">服务条款</RouterLink>
+                与
+                <RouterLink class="legal-link" :to="{ path: '/privacy', hash: '#portrait' }" target="_blank">隐私政策</RouterLink>。
+              </p>
+              <div class="publish-confirm">
+                <n-checkbox v-model:checked="publishConfirmed">
+                  我确认有权发布这些作品；涉及人像时已取得被摄者同意，并同意上述授权（必选）
+                </n-checkbox>
               </div>
               <p v-if="!aigcReady" class="submit-hint">
                 <n-icon :component="AlertCircleOutline" :size="14" />
                 <span>
                   请先完成 AI 生成声明{{ aigcConsentRequired && !aigc.consentConfirmed ? '，并确认已获得被摄者同意' : '' }}
                 </span>
+              </p>
+              <p v-else-if="!publishConfirmed" class="submit-hint">
+                <n-icon :component="AlertCircleOutline" :size="14" />
+                <span>请先确认作品授权与肖像声明</span>
               </p>
               <div class="submit-actions">
                 <n-button size="large" quaternary :disabled="uploading || !fileList.length" @click="clearAll">
@@ -487,17 +566,17 @@
                   size="large"
                   class="submit-btn"
                   :loading="uploading"
-                  :disabled="!canUpload"
-                  @click="startUpload"
+                  :disabled="!canSubmit"
+                  @click="submitUpload"
                 >
                   <template #icon>
                     <n-icon :component="CloudUploadOutline" />
                   </template>
-                  {{ uploading ? '正在上传…' : `开始上传 (${pendingCount}/${fileList.length})` }}
+                  {{ submitButtonText }}
                 </n-button>
               </div>
               <p class="submit-tip">
-                上传即表示你确认作品为本人创作或已获授权，并同意作品的展示与下载授权规则。
+                上传过程中请勿刷新；失败后输入不会清空，已成功作品不会重复提交。
               </p>
             </section>
           </section>
@@ -510,9 +589,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { useMessage, type UploadCustomRequestOptions } from 'naive-ui'
+import { useMessage, type UploadCustomRequestOptions, type UploadInst, type UploadSettledFileInfo } from 'naive-ui'
 import { storeToRefs } from 'pinia'
 import {
   AlertCircleOutline,
@@ -526,6 +605,7 @@ import {
 import SiteHeader from '../components/layout/SiteHeader.vue'
 import SiteFooter from '../components/layout/SiteFooter.vue'
 import { useUploadStore, type FileItem } from '../stores/upload'
+import { useAuthStore } from '../stores/auth'
 import { fetchPublicPhotos, type PublicPhoto } from '../api/public'
 import { getPublicTaxonomy, type TaxonomyFacet } from '../api/taxonomy'
 import { FACET_LABELS, flattenTaxonomyOptions, sanitizeTaxonomySelection } from '../utils/taxonomy'
@@ -534,6 +614,7 @@ import { SEASON_OPTIONS, CATEGORY_OPTIONS, CAMPUS_OPTIONS } from '../constants/o
 const router = useRouter()
 const message = useMessage()
 const uploadStore = useUploadStore()
+const authStore = useAuthStore()
 const {
   fileList,
   uploading,
@@ -544,9 +625,10 @@ const {
   pendingCount,
   successCount,
   errorCount,
-  canUpload,
 } = storeToRefs(uploadStore)
 
+const publishConfirmed = ref(false)
+const uploadControl = ref<UploadInst | null>(null)
 const taxonomyFacets = ref<TaxonomyFacet[]>([])
 
 /**
@@ -587,6 +669,150 @@ const seasonOptions = SEASON_OPTIONS
 const categoryOptions = CATEGORY_OPTIONS
 const campusOptions = CAMPUS_OPTIONS
 
+interface UploadDraft {
+  version: 1
+  savedAt: string
+  title: string
+  description: string
+  season: string | null
+  category: string | null
+  campus: string | null
+  classifications: Record<string, number | number[]>
+}
+
+const draftStatus = ref('填写后自动保存到本机')
+const draftStorageKey = computed(() =>
+  authStore.user?.id ? `sakura.upload-draft.v1.${authStore.user.id}` : '',
+)
+let draftTimer: ReturnType<typeof setTimeout> | undefined
+let draftReady = false
+let draftSuspended = false
+
+function currentDraft(): UploadDraft {
+  return {
+    version: 1,
+    savedAt: new Date().toISOString(),
+    title: metadata.value.title ?? '',
+    description: metadata.value.description ?? '',
+    season: metadata.value.season,
+    category: metadata.value.category,
+    campus: metadata.value.campus,
+    classifications: { ...metadata.value.classifications },
+  }
+}
+
+function draftHasContent(draft: UploadDraft) {
+  return Boolean(
+    draft.title.trim()
+    || draft.description.trim()
+    || draft.season
+    || draft.category
+    || draft.campus
+    || Object.keys(draft.classifications).length,
+  )
+}
+
+function removeDraftStorage() {
+  if (!draftStorageKey.value) return
+  try {
+    localStorage.removeItem(draftStorageKey.value)
+  } catch {
+    draftStatus.value = '无法清除本机草稿，请检查浏览器存储权限'
+  }
+}
+
+function saveDraft() {
+  if (!draftReady || draftSuspended || !draftStorageKey.value) return
+  const draft = currentDraft()
+  if (!draftHasContent(draft)) {
+    removeDraftStorage()
+    draftStatus.value = '填写后自动保存到本机'
+    return
+  }
+  try {
+    localStorage.setItem(draftStorageKey.value, JSON.stringify(draft))
+    const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    draftStatus.value = `草稿已保存 · ${time}`
+  } catch {
+    draftStatus.value = '本机存储不可用；内容仍保留在当前页面'
+  }
+}
+
+function scheduleDraftSave() {
+  if (!draftReady || draftSuspended) return
+  if (draftTimer) clearTimeout(draftTimer)
+  draftStatus.value = '正在保存草稿…'
+  draftTimer = setTimeout(saveDraft, 400)
+}
+
+function restoreDraft() {
+  draftReady = false
+  if (!draftStorageKey.value) {
+    draftReady = true
+    return
+  }
+  try {
+    const raw = localStorage.getItem(draftStorageKey.value)
+    if (!raw) return
+    const draft = JSON.parse(raw) as Partial<UploadDraft>
+    if (draft.version !== 1 || typeof draft.title !== 'string' || typeof draft.description !== 'string') {
+      throw new Error('invalid draft')
+    }
+    const classifications: Record<string, number | number[]> = {}
+    Object.entries(draft.classifications ?? {}).forEach(([key, value]) => {
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        classifications[key] = value
+      } else if (Array.isArray(value)) {
+        const ids = value.filter((id): id is number => typeof id === 'number' && Number.isFinite(id))
+        if (ids.length) classifications[key] = ids
+      }
+    })
+    draftSuspended = true
+    metadata.value = {
+      ...metadata.value,
+      title: draft.title.slice(0, 200) || null,
+      description: draft.description.slice(0, 500) || null,
+      season: typeof draft.season === 'string' ? draft.season : null,
+      category: typeof draft.category === 'string' ? draft.category : null,
+      campus: typeof draft.campus === 'string' ? draft.campus : null,
+      classifications,
+    }
+    draftStatus.value = '已恢复本机草稿'
+    queueMicrotask(() => {
+      draftSuspended = false
+    })
+  } catch {
+    removeDraftStorage()
+    draftStatus.value = '本机草稿无法读取，已清除损坏数据'
+  } finally {
+    draftReady = true
+  }
+}
+
+function clearDraft() {
+  draftSuspended = true
+  if (draftTimer) clearTimeout(draftTimer)
+  removeDraftStorage()
+  metadata.value = {
+    ...metadata.value,
+    title: null,
+    description: null,
+    season: null,
+    category: null,
+    campus: null,
+    classifications: {},
+  }
+  draftStatus.value = '草稿已清除'
+  queueMicrotask(() => {
+    draftSuspended = false
+  })
+}
+
+watch(metadata, scheduleDraftSave, { deep: true })
+watch(draftStorageKey, (key, previousKey) => {
+  if (key && key !== previousKey) restoreDraft()
+})
+
 // ── 步骤引导 ────────────────────────────────────────────
 const steps = computed(() => {
   const hasFiles = fileList.value.length > 0
@@ -612,10 +838,10 @@ const steps = computed(() => {
       note:
         aigc.value.declared === null
           ? 'AI 生成声明（必选）'
-          : aigcReady.value
+          : aigcReady.value && publishConfirmed.value
             ? '声明已完成'
-            : '请补全声明与同意',
-      state: !hasFiles ? 'todo' : aigcReady.value ? 'done' : 'active',
+            : '请补全声明与授权',
+      state: !hasFiles ? 'todo' : aigcReady.value && publishConfirmed.value ? 'done' : 'active',
     },
   ]
 })
@@ -669,22 +895,69 @@ const totalSizeText = computed(() => {
 })
 
 const overallProgress = computed(() => {
-  if (!fileList.value.length) return 0
-  const total = fileList.value.reduce((sum, item) => {
-    if (item.status === 'success') return sum + 100
-    if (item.status === 'uploading') return sum + item.progress
+  const totalBytes = fileList.value.reduce((sum, item) => sum + item.file.size, 0)
+  if (!totalBytes) return 0
+  const loadedBytes = fileList.value.reduce((sum, item) => {
+    if (item.status === 'success') return sum + item.file.size
+    if (item.status === 'uploading') return sum + item.file.size * item.progress / 100
     return sum
   }, 0)
-  return Math.round(total / fileList.value.length)
+  return Math.min(100, Math.round(loadedBytes * 100 / totalBytes))
+})
+
+const activeUploadItem = computed(() => fileList.value.find(item => item.status === 'uploading') ?? null)
+const activeUploadPosition = computed(() => {
+  const index = fileList.value.findIndex(item => item.status === 'uploading')
+  return index >= 0 ? index + 1 : 0
+})
+const uploadStageTitle = computed(() => {
+  const item = activeUploadItem.value
+  if (!item) return '正在准备上传'
+  if (item.progress >= 100) return `第 ${activeUploadPosition.value} 张已发送，服务器处理中`
+  return `正在传输第 ${activeUploadPosition.value} 张 · ${item.progress}%`
+})
+const uploadStageNote = computed(() => {
+  const item = activeUploadItem.value
+  if (!item) return '正在准备上传请求，请保持页面打开。'
+  if (item.progress >= 100) {
+    return '服务器正在解码、生成预览并写入存储；收到成功响应后才会开始下一张。'
+  }
+  const loaded = formatFileSize(item.file.size * item.progress / 100)
+  return `已发送 ${loaded} / ${formatFileSize(item.file.size)}。请勿刷新；修改右侧信息会应用到尚未开始的图片。`
 })
 
 const allUploaded = computed(() => {
   return (
     fileList.value.length > 0 &&
     pendingCount.value === 0 &&
+    errorCount.value === 0 &&
     !uploading.value &&
-    successCount.value > 0
+    successCount.value === fileList.value.length
   )
+})
+const uploadHasErrors = computed(() => !uploading.value && errorCount.value > 0)
+const errorItems = computed(() =>
+  fileList.value
+    .map((item, index) => ({ ...item, index }))
+    .filter(item => item.status === 'error'),
+)
+const canSubmit = computed(() =>
+  (pendingCount.value > 0 || errorCount.value > 0)
+  && !uploading.value
+  && aigcReady.value
+  && publishConfirmed.value,
+)
+const submitButtonText = computed(() => {
+  if (uploading.value) return '正在上传…'
+  if (pendingCount.value) return `开始上传 (${pendingCount.value}/${fileList.value.length})`
+  return `重试失败 (${errorCount.value})`
+})
+
+watch(allUploaded, uploaded => {
+  if (!uploaded) return
+  if (draftTimer) clearTimeout(draftTimer)
+  removeDraftStorage()
+  draftStatus.value = '本次投稿已完成，草稿已清除'
 })
 
 function setAigcDeclared(value: boolean) {
@@ -695,13 +968,7 @@ function removeActive() {
   removeFile(activeIndex.value)
 }
 
-/** 缩略图：上传失败的点一下直接重试，其余情况切换预览 */
 function handleThumbClick(index: number) {
-  const item = fileList.value[index]
-  if (item?.status === 'error') {
-    retryUpload(index)
-    return
-  }
   activeIndex.value = index
 }
 
@@ -714,8 +981,12 @@ function handleBack() {
   }
 }
 
-function handleBeforeUpload(options: { file: File }) {
-  const { file } = options
+function handleBeforeUpload(options: { file: UploadSettledFileInfo }) {
+  const file = options.file.file
+  if (!file) {
+    message.error(`${options.file.name} 无法读取，请重新选择`)
+    return false
+  }
 
   if (!file.type.startsWith('image/')) {
     message.error(`${file.name} 不是图片文件`)
@@ -723,7 +994,7 @@ function handleBeforeUpload(options: { file: File }) {
   }
 
   if (file.size > 20 * 1024 * 1024) {
-    message.error(`${file.name} 大小超过 20MB`)
+    message.error(`${file.name} 为 ${formatFileSize(file.size)}，超过单张 20MB 限制`)
     return false
   }
 
@@ -735,33 +1006,82 @@ function handleFileChange() {
 }
 
 function handleUploadRequest(options: UploadCustomRequestOptions) {
-  const { file } = options
-  if (file.file) {
-    uploadStore.addFiles([file.file as File])
+  const file = options.file.file
+  if (!file) {
+    options.onError()
+    return
   }
+  if (fileList.value.length >= 20) {
+    message.error(`最多选择 20 张，已跳过 ${file.name}`)
+    options.onFinish()
+    return
+  }
+  const duplicate = fileList.value.some(item =>
+    item.file.name === file.name
+    && item.file.size === file.size
+    && item.file.lastModified === file.lastModified,
+  )
+  if (duplicate) {
+    message.warning(`已跳过重复图片：${file.name}`)
+    options.onFinish()
+    return
+  }
+  uploadStore.addFiles([file])
+  options.onFinish()
 }
 
 function removeFile(index: number) {
+  if (uploading.value) return
   uploadStore.removeFile(index)
+  uploadControl.value?.clear()
 }
 
 function clearAll() {
+  if (uploading.value) return
+  clearDraft()
   uploadStore.clearAll()
+  uploadControl.value?.clear()
+  publishConfirmed.value = false
   activeIndex.value = 0
 }
 
-async function startUpload() {
+function sanitizeMetadata() {
   if (taxonomyFacets.value.length) {
     metadata.value.classifications = sanitizeTaxonomySelection(
       taxonomyFacets.value,
       metadata.value.classifications,
     )
   }
+}
+
+async function startUpload() {
+  if (!canSubmit.value) return
+  sanitizeMetadata()
   await uploadStore.startUpload(message)
 }
 
-function retryUpload(index: number) {
-  uploadStore.retryUpload(index)
+async function retryFailedUploads() {
+  if (!canSubmit.value) return
+  sanitizeMetadata()
+  await uploadStore.retryFailedUploads(message)
+}
+
+async function submitUpload() {
+  if (pendingCount.value) await startUpload()
+  else await retryFailedUploads()
+}
+
+async function retryUpload(index: number) {
+  if (!canSubmit.value || uploading.value) return
+  sanitizeMetadata()
+  await uploadStore.retryUpload(index, message)
+}
+
+function handleBeforeUnload(event: BeforeUnloadEvent) {
+  const hasUnfinishedFiles = fileList.value.some(item => item.status !== 'success')
+  if (!uploading.value && !hasUnfinishedFiles) return
+  event.preventDefault()
+  event.returnValue = ''
 }
 
 // ── 分类数据 ────────────────────────────────────────────
@@ -790,12 +1110,19 @@ function formatFileSize(bytes: number): string {
 }
 
 onMounted(async () => {
+  restoreDraft()
+  window.addEventListener('beforeunload', handleBeforeUnload)
   void loadRecentWorks()
   try {
     taxonomyFacets.value = await getPublicTaxonomy()
   } catch (error) {
     console.error('加载分类失败:', error)
   }
+})
+
+onBeforeUnmount(() => {
+  if (draftTimer) clearTimeout(draftTimer)
+  window.removeEventListener('beforeunload', handleBeforeUnload)
 })
 </script>
 
@@ -1184,6 +1511,11 @@ onMounted(async () => {
   color: var(--on-accent);
 }
 
+.stage-remove:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .stage-caption {
   display: flex;
   flex-wrap: wrap;
@@ -1317,6 +1649,52 @@ onMounted(async () => {
   transition: width 200ms linear;
 }
 
+.file-errors {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 12px 0 0;
+  border-top: 1px dashed var(--line);
+  list-style: none;
+}
+
+.file-error-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  background: var(--sakura-wash);
+}
+
+.file-error-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.file-error-copy strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-error-copy span {
+  color: var(--sakura-deep);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.file-error-item .link-btn {
+  flex-shrink: 0;
+  padding: 2px 4px;
+}
+
 /* ── 状态卡 ───────────────────────────────────────────── */
 .status-card {
   padding: 14px 16px;
@@ -1361,6 +1739,41 @@ onMounted(async () => {
   color: var(--faint);
   font-size: var(--fs-xs);
   line-height: 1.6;
+}
+
+.status-file {
+  overflow: hidden;
+  margin: 9px 0 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.error-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--sakura);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+}
+
+.error-title {
+  margin: 0;
+  color: var(--sakura-deep);
+  font-size: var(--fs-16);
+}
+
+.error-note {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.65;
 }
 
 /* ── 完成卡 ───────────────────────────────────────────── */
@@ -1467,6 +1880,34 @@ onMounted(async () => {
   line-height: 1.6;
 }
 
+.draft-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -4px 0 0;
+  padding: 9px 11px;
+  border-radius: var(--r-sm);
+  background: var(--surface-soft);
+}
+
+.draft-status {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.draft-bar .link-btn {
+  flex-shrink: 0;
+}
+
+.draft-privacy {
+  margin: 6px 2px 14px;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 .field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1528,6 +1969,25 @@ onMounted(async () => {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.75;
+}
+
+.legal-link {
+  color: var(--sakura-deep);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.required-mark {
+  margin-left: 6px;
+  color: var(--sakura-deep);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.consent-link {
+  align-self: flex-start;
+  font-size: 11.5px;
+  line-height: 1.6;
 }
 
 .aigc-choices {
@@ -1899,6 +2359,29 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 
+.license-summary {
+  margin: 12px 0 0;
+  padding: 10px 11px;
+  border-radius: var(--r-sm);
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.75;
+}
+
+.publish-confirm {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+
+.publish-confirm :deep(.n-checkbox__label) {
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
 .submit-hint {
   display: flex;
   align-items: flex-start;
@@ -1938,6 +2421,12 @@ onMounted(async () => {
 
 .link-btn:hover {
   text-decoration: underline;
+}
+
+.link-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  text-decoration: none;
 }
 
 

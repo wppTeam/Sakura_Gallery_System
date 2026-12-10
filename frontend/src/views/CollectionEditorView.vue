@@ -241,7 +241,6 @@ import {
 } from '../api/collections'
 import { toPublicPhoto, type PublicPhoto } from '../api/public'
 import { getMySubmissions } from '../api/photo'
-import { displayPhotoTitle } from '../utils/photoDisplay'
 import type { Photo } from '../types/photo'
 
 const route = useRoute()

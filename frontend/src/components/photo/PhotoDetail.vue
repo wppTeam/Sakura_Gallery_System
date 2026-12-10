@@ -67,7 +67,7 @@
                     placement="bottom"
                   >
                     <template #trigger>
-                      <n-tag type="success" size="small" closable @close="(e) => handleRemoveClassification(classification.facet_key, e)">
+                      <n-tag type="success" size="small" closable @close="(e: MouseEvent) => handleRemoveClassification(classification.facet_key, e)">
                         {{ classification.facet_name }}: {{ classification.node_name }}
                       </n-tag>
                     </template>
@@ -248,8 +248,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { ChevronBackOutline, ChevronForwardOutline, DownloadOutline, ShareSocialOutline } from '@vicons/ionicons5'
-import dayjs from 'dayjs'
-import { addPhotoTags, getPublicTags, removePhotoTag, type Tag } from '../../api/tag'
+import { addPhotoTags, getPublicTags, type Tag } from '../../api/tag'
 import {
   applyPhotoAIAnalysis,
   createPhotoAIAnalysis,
@@ -260,7 +259,6 @@ import {
   type AIAnalysisTask,
 } from '../../api/photo'
 import { incrementView } from '../../api/stats'
-import { SEASON_OPTIONS, CATEGORY_OPTIONS } from '../../constants/options'
 import { usePhotoStore } from '../../stores/photo'
 import type { Photo, PhotoUpdate, TaxonomyValue } from '../../types/photo'
 import { taxonomyValueName } from '../../types/photo'
@@ -320,15 +318,7 @@ const showAddClassification = ref(false)
 const addClassificationFacet = ref<string | null>(null)
 const addClassificationNode = ref<number | null>(null)
 
-const seasonOptions = SEASON_OPTIONS
-const categoryOptions = CATEGORY_OPTIONS
 const taxonomyFacets = ref<TaxonomyFacet[]>([])
-
-const campusOptions = computed(() => {
-  const facet = taxonomyFacets.value.find((f) => f.key === 'campus')
-  if (!facet) return []
-  return facet.nodes.map((node) => ({ label: node.name, value: node.name }))
-})
 
 const hasChanges = computed(() => {
   if (!photo.value) return false
@@ -441,40 +431,6 @@ function handleImageError(event: Event) {
   }
   img.setAttribute('data-tried-thumb', 'true')
   img.src = thumbUrl
-}
-
-function formatFileSize(bytes: number | null): string {
-  if (!bytes) return '未知'
-  const units = ['B', 'KB', 'MB', 'GB']
-  let size = bytes
-  let unitIndex = 0
-  while (size >= 1024 && unitIndex < units.length - 1) {
-    size /= 1024
-    unitIndex++
-  }
-  return `${size.toFixed(2)} ${units[unitIndex]}`
-}
-
-function formatDate(dateString: string | null): string {
-  return dateString ? dayjs(dateString).format('YYYY-MM-DD HH:mm:ss') : '未知'
-}
-
-function getStatusType(status: string): 'success' | 'warning' | 'error' | 'info' {
-  const statusMap: Record<string, 'success' | 'warning' | 'error' | 'info'> = {
-    approved: 'success',
-    pending: 'warning',
-    rejected: 'error',
-  }
-  return statusMap[status] || 'info'
-}
-
-function getStatusText(status: string): string {
-  const statusMap: Record<string, string> = {
-    approved: '已上线',
-    pending: '待审核',
-    rejected: '已拒绝',
-  }
-  return statusMap[status] || status
 }
 
 async function loadPhotoDetail() {
@@ -609,22 +565,6 @@ async function handleDelete() {
     message.error(error?.response?.data?.detail || '删除失败')
   } finally {
     deleting.value = false
-  }
-}
-
-async function handleRemoveTag(tagName: string) {
-  if (!photo.value) return
-  const tagId = allTagsMap.value.get(tagName)
-  if (!tagId) {
-    message.error('标签不存在')
-    return
-  }
-  try {
-    const updatedPhoto = await removePhotoTag(photo.value.id, tagId)
-    photo.value = updatedPhoto as Photo
-    emit('updated')
-  } catch (error: any) {
-    message.error(error?.response?.data?.detail || '移除标签失败')
   }
 }
 

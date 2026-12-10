@@ -42,6 +42,12 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: false },
       },
       {
+        path: 'aigc',
+        name: 'AigcGallery',
+        component: () => import('../views/AigcGalleryView.vue'),
+        meta: { requiresAuth: false },
+      },
+      {
         // 旧入口兼容：/gallery 整体交接给 /explore；带 search 的旧链接直接进搜索结果页
         path: 'gallery',
         name: 'Gallery',
@@ -276,6 +282,7 @@ const routes: RouteRecordRaw[] = [
 const ROUTE_TITLES: Record<string, string> = {
   Home: '视觉百花 · 北化学生自建开源创作平台',
   Explore: '探索作品 · 视觉百花',
+  AigcGallery: 'AI 生成作品 · 视觉百花',
   Gallery: '探索作品 · 视觉百花',
   PhotoDetail: '作品详情 · 视觉百花',
   Creator: '创作者 · 视觉百花',

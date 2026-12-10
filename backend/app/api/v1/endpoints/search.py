@@ -1,4 +1,4 @@
-"""图片检索 API —— Agent 驱动（planner → 词法/向量检索 → 解释器）。
+"""图片检索 API —— 明确短查询直检，复杂描述按需经过 Agent planner。
 
 兼容旧接口：GET /api/v1/search 的 results[].photo_id / score / tags / classifications
 字段保持不变；新增 mode=agent|fast、offset、结构化过滤、分页与解释信息。
@@ -465,13 +465,17 @@ async def search_photos(
             "仅用于省略式追问（如「那黄昏呢」）时补全条件；新话题会被忽略。"
         ),
     ),
+    ignore_inferred_filters: bool = Query(
+        False,
+        description="只保留请求中显式传入的筛选，丢弃规则或 planner 推断的筛选",
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> SearchResponse:
     """自然语言 + 结构化筛选检索已通过审核的照片。
 
-    - ``mode=agent``（默认）：planner 解析意图 → 确定性检索（词法 + facet，可选向量）
-      → explainer 生成中文说明；任何环节失败自动降级，不会 500。
-    - ``mode=fast``：跳过模型调用，直接走 pg_trgm + tsvector 词法检索。
+    - ``mode=agent``（默认）：明确短查询直接走确定性检索；复杂条件与省略追问由
+      planner 解析意图。词法 + facet + 可选向量共用同一检索链路，说明默认即时生成。
+    - ``mode=fast``：跳过模型调用，直接走 pg_trgm + tsvector 词法检索与可选向量融合。
     """
     filters = _collect_filters(
         season=season,
@@ -507,6 +511,7 @@ async def search_photos(
         offset=offset,
         mode=mode,
         history=history or None,
+        ignore_inferred_filters=ignore_inferred_filters,
     )
     # trace 是本接口唯一的写操作；flush 成功后显式提交，失败不影响响应
     if getattr(result, "trace", None) is not None:

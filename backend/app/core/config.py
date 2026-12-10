@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     AI_ENABLED: bool = True
     AI_TIMEOUT: int = 60
     AI_MAX_RETRIES: int = 2
+    # chat_json 的跨渠道 failover：最多 3 个 provider，HTTP/重试/退避共享总时限。
+    # 调用方显式传 timeout 时，总时限取它与 AI_FAILOVER_TIMEOUT 的较小值。
+    AI_FAILOVER_MAX_PROVIDERS: int = 3
+    AI_FAILOVER_TIMEOUT: float = 120.0
     AI_DAILY_BUDGET: int = 500
     DASHSCOPE_API_KEY: str | None = None
     DASHSCOPE_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -135,6 +139,12 @@ class Settings(BaseSettings):
     AIGC_IMAGE_DAILY_LIMIT: int = 3
     AIGC_IMAGE_PRICE_USD: float = 0.0  # 按张成本；按渠道实际单价填写，用于用量页估算
     AIGC_IMAGE_MAX_BYTES: int = 20 * 1024 * 1024
+    AIGC_PROMPT_POLISH_MAX_TOKENS: int = 4096
+    # 草稿保留期从 finished_at（老数据回退 updated_at/created_at）起算；0 = 不自动清理。
+    AIGC_DRAFT_SUCCESS_RETENTION_DAYS: int = 7
+    AIGC_DRAFT_FAILED_RETENTION_DAYS: int = 3
+    AIGC_DRAFT_CLEANUP_INTERVAL_SECONDS: int = 3600
+    AIGC_DRAFT_CLEANUP_BATCH: int = 200
 
     # ---- Agent 审核（moderation）----
     MODERATION_ENABLED: bool = True
@@ -173,7 +183,8 @@ class Settings(BaseSettings):
     AGENT_SEARCH_MODEL: str = ""  # 空 → AI_TEXT_MODEL
     AGENT_SEARCH_MAX_STEPS: int = 4
     AGENT_SEARCH_TIMEOUT: int = 20
-    AGENT_SEARCH_EXPLAIN: bool = True  # 是否生成结果解释（多一次模型调用）
+    AGENT_SEARCH_EXPLAIN: bool = True  # 是否返回结果说明；默认由确定性规则生成
+    AGENT_SEARCH_LLM_EXPLAIN: bool = False  # 显式开启后才额外调用模型生成说明
     AGENT_SEARCH_CLARIFY_ENABLED: bool = True
     AGENT_SEARCH_TRACE_ENABLED: bool = True
     AGENT_SEARCH_DAILY_CALL_BUDGET: int = 0  # 0 = 不限

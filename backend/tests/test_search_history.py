@@ -155,8 +155,25 @@ def search_client(monkeypatch):
 def test_search_endpoint_passes_history_parameter(search_client, monkeypatch) -> None:
     captured: dict[str, object] = {}
 
-    async def fake_run_agent_search(db, query, filters=None, limit=20, offset=0, *, mode="agent", history=None):
-        captured.update({"query": query, "mode": mode, "history": history})
+    async def fake_run_agent_search(
+        db,
+        query,
+        filters=None,
+        limit=20,
+        offset=0,
+        *,
+        mode="agent",
+        history=None,
+        ignore_inferred_filters=False,
+    ):
+        captured.update(
+            {
+                "query": query,
+                "mode": mode,
+                "history": history,
+                "ignore_inferred_filters": ignore_inferred_filters,
+            }
+        )
         return AgentSearchResult(
             results=[],
             total=0,
@@ -188,4 +205,12 @@ def test_search_endpoint_passes_history_parameter(search_client, monkeypatch) ->
     assert captured["query"] == "那黄昏呢"
     assert captured["mode"] == "fast"
     assert captured["history"] == ["校园的春天", "雨后的图书馆"]
+    assert captured["ignore_inferred_filters"] is False
     assert response.json()["search_mode"] == "fast"
+
+    cleared = search_client.get(
+        "/api/v1/search",
+        params={"q": "秋季樱花", "mode": "agent", "ignore_inferred_filters": "true"},
+    )
+    assert cleared.status_code == 200
+    assert captured["ignore_inferred_filters"] is True

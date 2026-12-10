@@ -1,14 +1,15 @@
-"""检索执行器：词法（必选）+ facet（必选）+ 向量（可选）融合。
+"""检索执行器：词法（必选）+ facet（必选）+ 百炼多模态向量（可选）融合。
 
 设计约束（2c4g 机器）：
 - 词法检索只用 ``lexical_search`` 的一条打分+过滤+分页 SQL，facet 一条聚合 SQL；
-- 向量链路（torch / sentence_transformers / pymilvus）完全延迟 import，
-  依赖缺失时只记录 ``skipped:no_vector_dep``，绝不让接口 500；
-- 多路结果按 photo_id 去重后加权融合（lexical 0.7 + vector 0.3），
-  向量只参与排序，不额外加 SQL（详情用一条批量查询补齐）。
+- 向量候选先用同一套公开/筛选条件收敛，再从 ``photo_embeddings`` 批量读取，
+  由 numpy 做余弦 Top-K；不依赖 Milvus / pgvector / 本地模型；
+- 多路结果按 photo_id 去重后用加权 RRF 融合（lexical 0.7 + vector 0.3），
+  避免直接比较词法分与余弦分；向量独有结果用一条批量查询补齐详情。
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Optional
@@ -16,7 +17,7 @@ from typing import Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.services import lexical_search
+from app.services import embedding_client, lexical_search, vector_search
 from app.services.agent_search.types import RetrievalOutcome, SearchIntent, SearchStep
 from app.services.lexical_search import (
     FacetResult,
@@ -28,9 +29,15 @@ from app.services.lexical_search import (
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-# 融合权重：保证融合后分数仍落在 [0, 1]
+# 加权 RRF：保留词法主导，同时避免把不同量纲的原始分直接相加。
 FUSION_LEXICAL_WEIGHT = 0.7
 FUSION_VECTOR_WEIGHT = 0.3
+RRF_RANK_CONSTANT = 60
+_RRF_NORMALIZER = (FUSION_LEXICAL_WEIGHT + FUSION_VECTOR_WEIGHT) / (RRF_RANK_CONSTANT + 1)
+# 1024 维 float32 在 2 万候选时矩阵约 80MB；超过后先取最近发布的公开候选。
+VECTOR_CANDIDATE_LIMIT = 20_000
+# 远程 embedding 不应拖住整个搜索；超时后保留词法结果。
+VECTOR_EMBED_TIMEOUT_SECONDS = 3.0
 # 由 planner 推断出来、可以为了召回而放宽的 facet key
 RELAXABLE_TAXONOMY_KEYS = frozenset(
     {
@@ -53,13 +60,6 @@ RELAXABLE_TAXONOMY_KEYS = frozenset(
 PHOTO_COLUMN_FILTER_KEYS = frozenset({"season", "category", "campus", "tag"})
 
 
-def _vector_module():
-    """延迟拿到 vector_search_service 模块（依赖缺失时该模块本身仍可 import）。"""
-    from app.services import vector_search_service
-
-    return vector_search_service
-
-
 def _terms_for_intent(query: str, intent: SearchIntent) -> list[str]:
     """query + planner 关键词 + 语义改写短语 → 有限个检索词。"""
     keywords = [item for item in (intent.keywords or []) if isinstance(item, str)]
@@ -68,19 +68,6 @@ def _terms_for_intent(query: str, intent: SearchIntent) -> list[str]:
     if semantic and semantic != cleaned_query and len(semantic) <= 80:
         keywords.append(semantic)
     return build_search_terms(cleaned_query, keywords)
-
-
-def _filters_for_vector(filters: dict[str, Any]) -> dict[str, str]:
-    """VectorSearchService 只接受 dict[str, str]。"""
-    flat: dict[str, str] = {}
-    for key, value in (filters or {}).items():
-        if isinstance(value, (list, tuple, set, frozenset)):
-            items = [str(item) for item in value if item not in (None, "")]
-            if items:
-                flat[key] = items[0]
-        elif value not in (None, ""):
-            flat[key] = str(value)
-    return flat
 
 
 def _annotate(hits: list[SearchHit], terms: list[str]) -> None:
@@ -158,23 +145,40 @@ async def _fuse(
     *,
     limit: int,
 ) -> tuple[list[SearchHit], int]:
-    """按 photo_id 去重后加权融合，返回 (融合结果, 向量独有的数量)。"""
-    lexical_by_id = {hit.photo_id: hit for hit in lexical_hits}
-    vector_scores: dict[str, float] = {}
-    for item in vector_results:
-        photo_id = str(getattr(item, "photo_id", "") or "")
-        if not photo_id:
+    """按 photo_id 去重后做加权 RRF，返回 (融合结果, 向量独有的数量)。"""
+    lexical_by_id: dict[str, SearchHit] = {}
+    lexical_order: list[str] = []
+    for hit in lexical_hits:
+        photo_id = str(hit.photo_id or "")
+        if not photo_id or photo_id in lexical_by_id:
             continue
-        try:
-            raw = float(getattr(item, "score", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            raw = 0.0
-        vector_scores[photo_id] = max(0.0, min(1.0, raw))
+        lexical_by_id[photo_id] = hit
+        lexical_order.append(photo_id)
 
-    if not vector_scores:
+    vector_order: list[str] = []
+    seen_vector: set[str] = set()
+    for item in vector_results:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            raw_photo_id = item[0]
+        else:
+            raw_photo_id = getattr(item, "photo_id", "")
+        photo_id = str(raw_photo_id or "")
+        if not photo_id or photo_id in seen_vector:
+            continue
+        seen_vector.add(photo_id)
+        vector_order.append(photo_id)
+
+    if not vector_order:
         return lexical_hits[:limit], 0
 
-    vector_only_ids = [pid for pid in vector_scores if pid not in lexical_by_id]
+    rrf_scores = {photo_id: 0.0 for photo_id in lexical_order}
+    for rank, photo_id in enumerate(lexical_order, start=1):
+        rrf_scores[photo_id] += FUSION_LEXICAL_WEIGHT / (RRF_RANK_CONSTANT + rank)
+    for rank, photo_id in enumerate(vector_order, start=1):
+        rrf_scores.setdefault(photo_id, 0.0)
+        rrf_scores[photo_id] += FUSION_VECTOR_WEIGHT / (RRF_RANK_CONSTANT + rank)
+
+    vector_only_ids = [pid for pid in vector_order if pid not in lexical_by_id]
     fetched: dict[str, SearchHit] = {}
     if vector_only_ids:
         try:
@@ -184,20 +188,19 @@ async def _fuse(
             fetched = {}
 
     fused: list[tuple[float, SearchHit]] = []
+    vector_id_set = set(vector_order)
     for photo_id, hit in lexical_by_id.items():
-        score = FUSION_LEXICAL_WEIGHT * max(0.0, min(1.0, float(hit.score or 0.0)))
-        if photo_id in vector_scores:
-            score += FUSION_VECTOR_WEIGHT * vector_scores[photo_id]
-        fused.append((score, hit))
+        if photo_id in vector_id_set and "vector" not in hit.matched_fields:
+            hit.matched_fields.append("vector")
+        fused.append((rrf_scores[photo_id] / _RRF_NORMALIZER, hit))
 
     for photo_id in vector_only_ids:
         hit = fetched.get(photo_id)
         if hit is None:
             continue
-        hit.score = round(FUSION_VECTOR_WEIGHT * vector_scores[photo_id], 4)
         hit.matched_fields = ["vector"]
         hit.match_reason = "语义相似"
-        fused.append((hit.score, hit))
+        fused.append((rrf_scores[photo_id] / _RRF_NORMALIZER, hit))
 
     fused.sort(key=lambda item: (-item[0], item[1].photo_id))
     results: list[SearchHit] = []
@@ -217,6 +220,7 @@ async def retrieve(
     offset: int = 0,
     include_facets: bool = True,
     max_search_calls: Optional[int] = None,
+    use_vector: bool = True,
 ) -> RetrievalOutcome:
     """执行一次检索（不含 planner/explainer 的 LLM 调用）。"""
     explicit_filters = dict(explicit_filters or {})
@@ -319,48 +323,78 @@ async def retrieve(
             )
         )
 
-    # 可选向量增强：依赖缺失/索引不可用都只标 skipped
+    # 可选百炼向量增强：配置缺失、超时、无向量都只影响该步骤，不拖垮词法结果。
     vector_step = SearchStep(tool="vector_search", args={"query": query}, status="skipped")
     lexical_hits = list(hits)
     vector_results: list[Any] = []
     try:
-        vss = _vector_module()
-        available = bool(vss.is_vector_available())
-        reason = ""
-        if not available and hasattr(vss, "vector_unavailable_reason"):
-            try:
-                reason = str(vss.vector_unavailable_reason() or "")
-            except Exception:  # noqa: BLE001
-                reason = ""
-        if not available:
+        if not use_vector:
+            vector_step.status = "skipped:fast_mode"
+        elif not embedding_client.embedding_enabled():
             vector_step.status = "skipped:no_vector_dep"
-            vector_step.args["reason"] = reason or "vector dependencies not installed"
+            vector_step.args["reason"] = "multimodal embedding disabled or credentials missing"
         elif not (query or intent.semantic_query):
             vector_step.status = "skipped:empty_query"
         else:
             started = time.perf_counter()
             semantic_query = (intent.semantic_query or query or "").strip()
-            outcome = await vss.get_vector_search_service().search(
-                db,
-                semantic_query,
-                filters=_filters_for_vector(used_filters),
-                limit=min(max(fetch_limit, limit), lexical_search.LIMIT_MAX),
+            vector_step.args.update(
+                {
+                    "query": semantic_query,
+                    "model": vector_search.current_model(),
+                    "limit": fetch_limit,
+                    "candidate_limit": VECTOR_CANDIDATE_LIMIT,
+                }
             )
-            mode = getattr(outcome, "search_mode", "") or ""
-            if mode in {"vector", "hybrid"} and getattr(outcome, "results", None):
-                vector_results = list(outcome.results)
-                vector_step.status = "ok"
-                vector_step.result_count = len(vector_results)
-            else:
-                vector_step.status = "skipped:index_unavailable"
-                vector_step.args["reason"] = (
-                    getattr(outcome, "fallback_reason", None) or f"search_mode={mode or 'unknown'}"
+            try:
+                query_vector = await asyncio.wait_for(
+                    embedding_client.embed_text(
+                        db, text=semantic_query, ref_type="search_query"
+                    ),
+                    timeout=VECTOR_EMBED_TIMEOUT_SECONDS,
                 )
+                if query_vector is None:
+                    vector_step.status = "skipped:index_unavailable"
+                    vector_step.args["reason"] = "embedding_unavailable"
+                else:
+                    candidate_ids = await lexical_search.list_public_photo_ids(
+                        db, filters=used_filters, limit=VECTOR_CANDIDATE_LIMIT
+                    )
+                    vector_step.args["candidates"] = len(candidate_ids)
+                    vector_ids, matrix = await vector_search.load_matrix(db, candidate_ids)
+                    vector_step.args["embedded_candidates"] = len(vector_ids)
+                    if matrix is None:
+                        vector_step.status = "skipped:index_unavailable"
+                        vector_step.args["reason"] = "no embeddings for current model"
+                    else:
+                        vector_results = vector_search.cosine_top_k(
+                            query_vector,
+                            vector_ids,
+                            matrix,
+                            limit=fetch_limit,
+                            min_score=0.0,
+                        )
+                        if vector_results:
+                            vector_step.status = "ok"
+                            vector_step.result_count = len(vector_results)
+                        else:
+                            vector_step.status = "skipped:index_unavailable"
+                            vector_step.args["reason"] = "no vector hits"
+            except asyncio.TimeoutError:
+                vector_step.status = "degraded"
+                vector_step.args["reason"] = "embedding_timeout"
+                vector_results = []
+            except Exception:  # noqa: BLE001 - 向量链路任何异常都不能拖垮检索
+                logger.warning(
+                    "agent_search: vector search failed, fallback to lexical only", exc_info=True
+                )
+                vector_step.status = "degraded"
+                vector_step.args["reason"] = "vector_search_failed"
+                vector_results = []
             vector_step.latency_ms = (time.perf_counter() - started) * 1000
-    except Exception:  # noqa: BLE001 - 向量链路任何异常都不能拖垮检索
-        logger.warning("agent_search: vector search failed, fallback to lexical only", exc_info=True)
+    except Exception:  # noqa: BLE001 - 可用性探测异常同样降级
+        logger.warning("agent_search: vector availability probe failed", exc_info=True)
         vector_step.status = "degraded"
-        vector_step.latency_ms = None
         vector_results = []
     steps.append(vector_step)
 
@@ -370,6 +404,8 @@ async def retrieve(
             db, lexical_hits, vector_results, limit=fetch_limit
         )
         vector_step.args["vector_only"] = vector_only
+        vector_step.args["fusion"] = "weighted_rrf"
+        vector_step.args["rrf_k"] = RRF_RANK_CONSTANT
     fused_hits = fused_hits[offset : offset + limit]
 
     # 总数

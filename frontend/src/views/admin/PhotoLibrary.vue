@@ -316,7 +316,6 @@ import {
   getPhotos,
   updatePhoto,
   updatePhotoTags,
-  deletePhoto,
   batchDeletePhotos,
 } from '../../api/photo'
 import { fetchAdminThumbUrl } from '../../api/admin_appeals'

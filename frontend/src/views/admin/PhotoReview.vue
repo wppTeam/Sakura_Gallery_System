@@ -13,6 +13,16 @@
           <n-switch v-model:value="autoRefresh" size="small" />
           <span>自动刷新 20s</span>
         </label>
+        <n-button
+          v-if="statusFilter === 'failed'"
+          type="warning"
+          secondary
+          :loading="rerunCollecting"
+          :disabled="!total || rerunDialog.running"
+          @click="openFailedFilterRerun"
+        >
+          重跑当前失败（{{ formatInteger(total) }}）
+        </n-button>
         <n-button secondary :loading="queueLoading || statsLoading" @click="refreshAll">
           <template #icon>
             <n-icon><ReloadOutline /></n-icon>
@@ -91,9 +101,18 @@
             <span>全选本页</span>
           </label>
           <span class="queue-bulk-count">
-            {{ selectedCount ? `已选 ${selectedCount} 张` : '勾选后可批量终判' }}
+            {{ selectedCount ? `已选 ${selectedCount} 张` : '勾选后可批量操作' }}
           </span>
           <div class="queue-bulk-actions">
+            <n-button
+              size="tiny"
+              type="warning"
+              secondary
+              :disabled="!selectedFailedCount || rerunDialog.running"
+              @click="openSelectedRerun"
+            >
+              重跑已选失败{{ selectedFailedCount ? `（${selectedFailedCount}）` : '' }}
+            </n-button>
             <n-button size="tiny" type="success" secondary :disabled="!selectedCount" @click="openBatch('approve', selectedIds)">
               批量通过
             </n-button>
@@ -230,6 +249,50 @@
         </div>
       </template>
     </n-modal>
+
+    <n-modal
+      v-model:show="rerunDialog.open"
+      preset="card"
+      class="batch-modal"
+      :title="`批量重跑失败审核 · ${rerunDialog.ids.length} 张`"
+      style="width: 540px; max-width: 92vw"
+      :mask-closable="!rerunDialog.running"
+      :close-on-esc="!rerunDialog.running"
+    >
+      <n-space vertical size="medium">
+        <n-alert type="info" :bordered="false">
+          将对 <strong>{{ rerunDialog.ids.length }}</strong> 条失败记录各新建一次审核任务。
+          服务端会再次核验，仅接收仍待审、未终判且最新状态为失败的作品；已排队、运行中或已完成的记录会跳过。
+        </n-alert>
+        <n-alert type="warning" :bordered="false">
+          重跑可能产生 AI 调用费用。若再次失败，只保留失败结果，不会自动反复入队。
+        </n-alert>
+        <n-alert v-if="rerunSummary" :type="rerunSummary.failed ? 'warning' : 'success'" :bordered="false">
+          本次处理 {{ rerunSummary.processed }} 条：成功入队 {{ rerunSummary.succeeded }} 条，失败 {{ rerunSummary.failed }} 条。
+        </n-alert>
+        <n-alert v-if="rerunDialog.error" type="error" :bordered="false">
+          {{ rerunDialog.error }}
+        </n-alert>
+        <n-alert v-if="rerunFailures.length" type="warning" :bordered="false" class="batch-failures">
+          <template #header>以下记录未入队（{{ rerunFailures.length }} 条）</template>
+          <ul class="batch-failures__list">
+            <li v-for="failure in rerunFailures" :key="failure.photoId">
+              <span class="mono">{{ failure.photoId.slice(0, 8) }}</span>
+              <span>{{ failure.error || '未知错误' }}</span>
+            </li>
+          </ul>
+          <p class="batch-failures__hint">确认后可只重试这些失败项；成功入队的记录不会重复提交。</p>
+        </n-alert>
+      </n-space>
+      <template #footer>
+        <div class="batch-modal__foot">
+          <n-button secondary :disabled="rerunDialog.running" @click="closeRerun">关闭</n-button>
+          <n-button type="warning" :loading="rerunDialog.running" @click="runBatchRerun">
+            确认重跑 {{ rerunDialog.ids.length }} 张
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
   </div>
 </template>
 
@@ -245,8 +308,10 @@ import {
   isFinalized,
   runModeration,
   submitBatchDecision,
+  submitBatchRerun,
   submitModerationDecision,
   type BatchDecisionItem,
+  type BatchRerunItem,
   type DecisionPayload,
   type ModerationDecision,
   type ModerationReview,
@@ -278,6 +343,7 @@ const queueSentinel = ref<HTMLElement | null>(null)
 const lightboxOpen = ref(false)
 
 const BATCH_LIMIT = 50
+const BATCH_RERUN_LIMIT = 100
 const batchDialog = reactive({
   open: false,
   decision: 'approve' as ModerationDecision,
@@ -287,6 +353,15 @@ const batchDialog = reactive({
   error: '',
 })
 const batchFailures = ref<BatchDecisionItem[]>([])
+const rerunCollecting = ref(false)
+const rerunDialog = reactive({
+  open: false,
+  ids: [] as string[],
+  running: false,
+  error: '',
+})
+const rerunFailures = ref<BatchRerunItem[]>([])
+const rerunSummary = ref<{ processed: number; succeeded: number; failed: number } | null>(null)
 let queueObserver: IntersectionObserver | undefined
 
 const selectedPhotoId = ref('')
@@ -330,6 +405,12 @@ const tierOptions = [
 const pendingHumanCount = computed(() => stats.value?.pendingHuman ?? 0)
 
 const selectedCount = computed(() => selectedIds.value.length)
+const selectedFailedCount = computed(() => {
+  const failedIds = new Set(
+    queue.value.filter((review) => review.status === 'failed').map((review) => review.photoId),
+  )
+  return selectedIds.value.filter((id) => failedIds.has(id)).length
+})
 const allPageSelected = computed(
   () => filteredQueue.value.length > 0 && filteredQueue.value.every((review) => selectedIds.value.includes(review.photoId)),
 )
@@ -659,6 +740,123 @@ async function runBatch() {
 }
 
 // ────────────────────────────────────────────────────────────
+// 批量重跑失败审核
+// ────────────────────────────────────────────────────────────
+
+function openRerunDialog(ids: string[]) {
+  const uniqueIds = [...new Set(ids)]
+  if (!uniqueIds.length) {
+    message.info('当前没有可重跑的失败记录')
+    return
+  }
+  rerunDialog.ids = uniqueIds
+  rerunDialog.error = ''
+  rerunDialog.open = true
+  rerunFailures.value = []
+  rerunSummary.value = null
+}
+
+function openSelectedRerun() {
+  const selected = new Set(selectedIds.value)
+  const ids = queue.value
+    .filter((review) => review.status === 'failed' && selected.has(review.photoId))
+    .map((review) => review.photoId)
+  if (ids.length < selected.size) {
+    message.info(`已跳过 ${selected.size - ids.length} 张非失败状态的记录`)
+  }
+  openRerunDialog(ids)
+}
+
+async function openFailedFilterRerun() {
+  if (rerunCollecting.value || rerunDialog.running || !total.value) return
+  rerunCollecting.value = true
+  try {
+    const expected = total.value
+    const ids = new Set<string>()
+    for (let offset = 0; offset < expected; offset += BATCH_RERUN_LIMIT) {
+      const response = await getModerationQueue({
+        status: 'failed',
+        tier: tierFilter.value || undefined,
+        limit: BATCH_RERUN_LIMIT,
+        offset,
+      })
+      response.items.forEach((review) => ids.add(review.photoId))
+      if (!response.items.length) break
+    }
+    openRerunDialog([...ids])
+  } catch (error) {
+    message.error(extractError(error, '获取失败记录失败，请稍后重试'))
+  } finally {
+    rerunCollecting.value = false
+  }
+}
+
+function closeRerun() {
+  if (!rerunDialog.running) rerunDialog.open = false
+}
+
+async function runBatchRerun() {
+  if (rerunDialog.running || !rerunDialog.ids.length) return
+  rerunDialog.running = true
+  rerunDialog.error = ''
+  rerunFailures.value = []
+  rerunSummary.value = null
+  const ids = [...rerunDialog.ids]
+  const outcomes: BatchRerunItem[] = []
+  let nextIndex = 0
+  try {
+    for (; nextIndex < ids.length; nextIndex += BATCH_RERUN_LIMIT) {
+      const response = await submitBatchRerun({
+        photoIds: ids.slice(nextIndex, nextIndex + BATCH_RERUN_LIMIT),
+      })
+      outcomes.push(...response.items)
+    }
+    const failures = outcomes.filter((item) => !item.ok)
+    const succeededIds = new Set(outcomes.filter((item) => item.ok).map((item) => item.photoId))
+    const succeeded = succeededIds.size
+    rerunSummary.value = {
+      processed: outcomes.length,
+      succeeded,
+      failed: outcomes.length - succeeded,
+    }
+    rerunFailures.value = failures
+    selectedIds.value = selectedIds.value.filter((id) => !succeededIds.has(id))
+    if (failures.length) {
+      rerunDialog.ids = failures.map((item) => item.photoId)
+      message.warning(`批量重跑入队完成：成功 ${succeeded} 张，失败 ${failures.length} 张`)
+    } else {
+      message.success(`已批量入队 ${succeeded} 张失败作品，每张仅重跑一次`)
+      rerunDialog.open = false
+      rerunDialog.ids = []
+    }
+    await Promise.all([refreshQueue(true), loadStats(true)])
+    if (selectedPhotoId.value && succeededIds.has(selectedPhotoId.value)) {
+      void loadDetail(selectedPhotoId.value)
+    }
+  } catch (error) {
+    const knownFailures = outcomes.filter((item) => !item.ok)
+    const unconfirmedIds = ids.slice(nextIndex)
+    rerunFailures.value = knownFailures
+    rerunDialog.ids = [...new Set([
+      ...knownFailures.map((item) => item.photoId),
+      ...unconfirmedIds,
+    ])]
+    if (outcomes.length) {
+      const succeeded = outcomes.filter((item) => item.ok).length
+      rerunSummary.value = {
+        processed: outcomes.length,
+        succeeded,
+        failed: outcomes.length - succeeded,
+      }
+    }
+    rerunDialog.error = `${extractError(error, '批量重跑失败')}；未确认的 ${unconfirmedIds.length} 条已保留，可手动重试，系统不会自动重发。`
+    await Promise.all([refreshQueue(true), loadStats(true)])
+  } finally {
+    rerunDialog.running = false
+  }
+}
+
+// ────────────────────────────────────────────────────────────
 // 键盘快捷键：J/K 切换 · A 通过 · R 驳回 · H 挂起
 // ────────────────────────────────────────────────────────────
 
@@ -766,10 +964,14 @@ function onGlobalKeydown(event: KeyboardEvent) {
       closeBatch()
       return
     }
+    if (rerunDialog.open) {
+      closeRerun()
+      return
+    }
     if (isNarrow.value && drawerOpen.value) closeDrawer()
     return
   }
-  if (batchDialog.open || lightboxOpen.value || isTypingTarget(event.target)) return
+  if (batchDialog.open || rerunDialog.open || lightboxOpen.value || isTypingTarget(event.target)) return
   if (event.metaKey || event.ctrlKey || event.altKey) return
   const key = event.key.toLowerCase()
   if (key === 'j') {

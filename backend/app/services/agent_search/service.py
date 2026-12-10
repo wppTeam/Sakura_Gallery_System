@@ -2,11 +2,12 @@
 
 流程（agent 模式）::
 
-    planner(1 次 LLM) → retriever(词法 SQL + facet SQL + 可选向量)
-                      → explainer(1 次 LLM，有结果且开启时)
+    明确短查询 → 规则意图 → retriever（词法 SQL + facet SQL + 可选向量）
+    复杂查询/省略追问 → planner(1 次 LLM) → 同一 retriever
+                      → 默认确定性说明（显式开启时才调用 LLM explainer）
                       → 可选落库 AgentSearchTrace
 
-任何环节异常都降级到纯词法 fast 路径；trace/解释器/向量缺失绝不导致 500。
+任何环节异常都降级到检索 fast 路径；trace/解释器/向量缺失绝不导致 500。
 """
 from __future__ import annotations
 
@@ -74,8 +75,12 @@ def _fast_intent(
     query: str,
     explicit_filters: dict[str, Any],
     history: Optional[list[str]] = None,
+    *,
+    ignore_inferred_filters: bool = False,
 ) -> SearchIntent:
     intent = planner.heuristic_intent(query, history)
+    if ignore_inferred_filters:
+        intent.filters = {}
     # 界面上显式选择的筛选优先于规则推断
     intent.filters = {**intent.filters, **explicit_filters}
     return intent
@@ -168,9 +173,18 @@ async def _run_fast(
     reason: str,
     search_mode: str = "fast",
     history: Optional[list[str]] = None,
+    ignore_inferred_filters: bool = False,
+    deterministic_explain: bool = False,
+    report_fallback: bool = True,
+    use_vector: bool = False,
 ) -> AgentSearchResult:
-    """纯词法路径：planner/explainer 都跳过（不花模型钱）。"""
-    intent = _fast_intent(query, explicit_filters, history)
+    """确定性路径：跳过 planner，复用词法、facet 与向量融合检索。"""
+    intent = _fast_intent(
+        query,
+        explicit_filters,
+        history,
+        ignore_inferred_filters=ignore_inferred_filters,
+    )
     retrieval = await retriever.retrieve(
         db,
         query=query,
@@ -179,18 +193,29 @@ async def _run_fast(
         limit=limit,
         offset=offset,
         include_facets=True,
+        use_vector=use_vector,
     )
+    explanation = (
+        explainer.deterministic_explanation(query, retrieval.hits)
+        if deterministic_explain and settings.AGENT_SEARCH_EXPLAIN
+        else None
+    )
+    explainer_status = "ok:deterministic" if explanation else f"skipped:{reason}"
     steps: list[SearchStep] = [
         SearchStep(
             tool="planner",
-            args={"query": query, "mode": "fast", "history": len(history or [])},
+            args={"query": query, "mode": "rules" if deterministic_explain else "fast", "history": len(history or [])},
             result_count=len(intent.keywords),
             status=f"skipped:{reason}",
         ),
         *retrieval.steps,
-        SearchStep(tool="explainer", args={"mode": "fast"}, status=f"skipped:{reason}"),
+        SearchStep(
+            tool="explainer",
+            args={"mode": "rules" if deterministic_explain else "fast"},
+            status=explainer_status,
+        ),
     ]
-    fallback_reason = _merge_reasons(reason, retrieval.fallback_reason)
+    fallback_reason = _merge_reasons(reason, retrieval.fallback_reason) if report_fallback else None
     clarify, clarify_options, fallback_reason = await _maybe_clarify(
         db,
         query=query,
@@ -203,7 +228,7 @@ async def _run_fast(
         results=retrieval.hits,
         total=retrieval.total,
         facets=retrieval.facets,
-        explanation=None,
+        explanation=explanation,
         steps=steps,
         clarify=clarify,
         clarify_options=clarify_options,
@@ -229,6 +254,7 @@ async def _explain_within_budget(
     """
     if (
         settings.AGENT_SEARCH_EXPLAIN
+        and settings.AGENT_SEARCH_LLM_EXPLAIN
         and hits
         and elapsed_ms + _EXPLAINER_EXPECTED_MS > AGENT_SEARCH_LATENCY_BUDGET_MS
     ):
@@ -258,10 +284,11 @@ async def _run_agent(
     limit: int,
     offset: int,
     history: Optional[list[str]] = None,
+    ignore_inferred_filters: bool = False,
 ) -> AgentSearchResult:
     started = time.perf_counter()
     # planner 是推理模型，偶发慢调用（上游抖动/重试）会拖到 8s。给它一个延迟预算帽，
-    # 超预算即取消并抛出，由 run_agent_search 统一降级到纯词法 fast，避免搜索长时间无响应。
+    # 超预算即取消并抛出，由 run_agent_search 统一降级到 fast，避免搜索长时间无响应。
     try:
         plan = await asyncio.wait_for(
             planner.plan_query(
@@ -277,7 +304,8 @@ async def _run_agent(
         raise
     intent = plan.intent
     intent.query = query
-    # 显式筛选优先（覆盖 planner 的推断）
+    # 显式筛选优先；用户主动清除筛选时也丢弃 planner 的推断条件。
+    intent.filters = {} if ignore_inferred_filters else intent.filters
     intent.filters = {**intent.filters, **explicit_filters}
     if not (intent.semantic_query or "").strip():
         intent.semantic_query = query
@@ -374,6 +402,7 @@ async def run_agent_search(
     *,
     mode: str = "agent",
     history: Optional[Sequence[str]] = None,
+    ignore_inferred_filters: bool = False,
 ) -> AgentSearchResult:
     """Agent 检索入口：永远返回结果对象，不抛业务异常。
 
@@ -413,6 +442,7 @@ async def run_agent_search(
                 reason=reason,
                 search_mode="fast",
                 history=context,
+                ignore_inferred_filters=ignore_inferred_filters,
             )
         elif not settings.AGENT_SEARCH_ENABLED:
             result = await _run_fast(
@@ -424,6 +454,7 @@ async def run_agent_search(
                 reason="agent_search_disabled",
                 search_mode="fast",
                 history=context,
+                ignore_inferred_filters=ignore_inferred_filters,
             )
         elif not settings.AI_ENABLED:
             result = await _run_fast(
@@ -435,7 +466,34 @@ async def run_agent_search(
                 reason="ai_disabled",
                 search_mode="fast",
                 history=context,
+                ignore_inferred_filters=ignore_inferred_filters,
             )
+        elif planner.can_use_rule_based_search(query, context):
+            result = await _run_fast(
+                db,
+                query=query,
+                explicit_filters=explicit_filters,
+                limit=effective_limit,
+                offset=effective_offset,
+                reason="direct_query",
+                search_mode="agent",
+                history=context,
+                ignore_inferred_filters=ignore_inferred_filters,
+                deterministic_explain=True,
+                report_fallback=False,
+                use_vector=True,
+            )
+            # 空结果时再给模型一次改写/扩展机会，避免直检降低既有召回。
+            if effective_offset == 0 and not result.results and not result.total:
+                result = await _run_agent(
+                    db,
+                    query=query,
+                    explicit_filters=explicit_filters,
+                    limit=effective_limit,
+                    offset=effective_offset,
+                    history=context,
+                    ignore_inferred_filters=ignore_inferred_filters,
+                )
         else:
             result = await _run_agent(
                 db,
@@ -444,9 +502,10 @@ async def run_agent_search(
                 limit=effective_limit,
                 offset=effective_offset,
                 history=context,
+                ignore_inferred_filters=ignore_inferred_filters,
             )
-    except Exception:  # noqa: BLE001 - 任何异常降级为纯词法 fast
-        logger.exception("agent_search: agent pipeline failed, falling back to lexical fast path")
+    except Exception:  # noqa: BLE001 - 任何异常降级为确定性 fast
+        logger.exception("agent_search: agent pipeline failed, falling back to fast")
         try:
             result = await _run_fast(
                 db,
@@ -457,6 +516,7 @@ async def run_agent_search(
                 reason="agent_search_failed",
                 search_mode="fast",
                 history=context,
+                ignore_inferred_filters=ignore_inferred_filters,
             )
         except Exception:  # noqa: BLE001 - 检索彻底失败时返回空页而不是 500
             logger.exception("agent_search: lexical fallback failed too")
@@ -474,7 +534,12 @@ async def run_agent_search(
                 ],
                 clarify=None,
                 clarify_options=[],
-                intent=_fast_intent(query, explicit_filters, context),
+                intent=_fast_intent(
+                    query,
+                    explicit_filters,
+                    context,
+                    ignore_inferred_filters=ignore_inferred_filters,
+                ),
                 trace_id=None,
                 search_mode="fast",
                 fallback_reason="search_failed",
@@ -523,6 +588,7 @@ class AgentSearchService:
         *,
         mode: str = "agent",
         history: Optional[Sequence[str]] = None,
+        ignore_inferred_filters: bool = False,
     ) -> AgentSearchResult:
         return await run_agent_search(
             db,
@@ -532,6 +598,7 @@ class AgentSearchService:
             offset=offset,
             mode=mode,
             history=history,
+            ignore_inferred_filters=ignore_inferred_filters,
         )
 
 

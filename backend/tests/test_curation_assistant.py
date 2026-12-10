@@ -10,7 +10,8 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+import re
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -36,10 +37,17 @@ def _photo(
     sensitive: bool = False,
     hour: int | None = 17,
     published_hour: int = 10,
+    published_at: datetime | None = None,
+    campus: str = "昌平校区",
+    search_document: str | None = None,
+    dhash: str | None = None,
 ) -> Photo:
     exif: dict[str, Any] = {}
     if title.startswith("黄昏"):
         exif["_ai_caption"] = "夕阳把操场照成金色，人影被拉长"
+    if dhash:
+        exif["_dhash"] = dhash
+    published = published_at or datetime(2025, 4, 20, published_hour, 0)
     return Photo(
         id=photo_id,
         uploader_id=uploader,
@@ -55,10 +63,12 @@ def _photo(
         processing_status="completed",
         privacy_level="sensitive" if sensitive else "normal",
         season="Spring",
-        campus="昌平校区",
-        captured_at=datetime(2025, 4, 18, hour) if hour else None,
-        published_at=datetime(2025, 4, 20, published_hour, 0),
+        campus=campus,
+        captured_at=datetime(2025, 4, 18, hour) if hour is not None else None,
+        published_at=published,
+        created_at=published,
         exif_data=exif,
+        search_document=search_document,
         views=0,
     )
 
@@ -171,6 +181,55 @@ def _seed_session(client, coro_factory):
     return asyncio.run(_run_it())
 
 
+def _add_photos(client, photos: list[Photo]) -> None:
+    async def seed(db):
+        db.add_all(photos)
+        await db.commit()
+
+    _seed_session(client, seed)
+
+
+def _capture_proposal(client, prompt: str) -> tuple[Any, list[dict[str, Any]]]:
+    calls: list[dict[str, Any]] = []
+
+    async def fake_chat_json(db=None, **kwargs):
+        calls.append(kwargs)
+        return _ai_result(
+            {
+                "title": "测试提案",
+                "subtitle": "",
+                "description": "",
+                "picks": [],
+                "note": "仅检查候选目录",
+            }
+        )
+
+    async def call(db):
+        return await curation_assistant.propose_collection(db, client.owner, prompt)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(curation_assistant, "chat_json", fake_chat_json)
+        proposal = _seed_session(client, call)
+    return proposal, calls
+
+
+def _candidate_lines(prompt: str) -> list[str]:
+    return re.findall(r"^P\d{2} \|.*$", prompt, flags=re.MULTILINE)
+
+
+def _recent_photos(count: int = 65, *, title: str = "校园日常") -> list[Photo]:
+    start = datetime(2026, 1, 1, 12)
+    return [
+        _photo(
+            f"recent-{index}",
+            title=f"{title}{index}",
+            published_at=start + timedelta(days=index),
+            hour=12,
+        )
+        for index in range(count)
+    ]
+
+
 def test_normalize_picks_maps_refs_and_dedupes() -> None:
     photos = {f"p{i}": _photo(f"p{i}", title=f"t{i}") for i in range(1, 4)}
     by_ref = {"P01": photos["p1"], "P02": photos["p2"], "P03": photos["p3"]}
@@ -236,6 +295,170 @@ def test_propose_collection_excludes_pending_others_and_sensitive(assistant_env)
     assert "人像作品" not in prompt
     # 候选按上线时间倒序 → p1 是 P01
     assert "P01 | 黄昏的操场" in prompt
+
+
+def test_small_portfolio_keeps_latest_order_without_recall(assistant_env) -> None:
+    async def unexpected_search(*args, **kwargs):
+        raise AssertionError("少于 60 张时不应做主题检索")
+
+    async def fake_chat_json(db=None, **kwargs):
+        return _ai_result(
+            {"title": "旧行为", "picks": [{"ref": "P01"}, {"ref": "P02"}, {"ref": "P03"}]}
+        )
+
+    async def call(db):
+        return await curation_assistant.propose_collection(
+            db, assistant_env.owner, "任意主题"
+        )
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(curation_assistant.lexical_search, "search_photos", unexpected_search)
+        mp.setattr(curation_assistant, "chat_json", fake_chat_json)
+        proposal = _seed_session(assistant_env, call)
+
+    assert proposal.candidates == 3
+    assert [str(item.photo.id) for item in proposal.picks] == ["p1", "p2", "p3"]
+
+
+def test_topic_recall_includes_old_search_document_match(assistant_env) -> None:
+    old = _photo(
+        "old-sakura",
+        title="旧日收藏",
+        published_at=datetime(2020, 4, 1, 10),
+        search_document="樱花落在安静的图书馆窗前",
+    )
+    old.exif_data["_ai_caption"] = "樱花落在安静的图书馆窗前"
+    _add_photos(assistant_env, [old, *_recent_photos()])
+
+    proposal, calls = _capture_proposal(assistant_env, "樱花")
+
+    assert proposal.candidates == curation_assistant.MAX_CANDIDATES
+    assert len(calls) == 1
+    prompt = calls[0]["user"]
+    assert len(_candidate_lines(prompt)) == curation_assistant.MAX_CANDIDATES
+    assert "P01 | 旧日收藏" in prompt
+    assert "樱花落在安静的图书馆窗前" in prompt
+    assert calls[0]["operation"] == "collection.assist"
+    assert calls[0]["max_tokens"] == 8192
+
+
+def test_topic_recall_still_excludes_other_status_and_sensitive(assistant_env) -> None:
+    forbidden = [
+        _photo("old-other", title="旧樱花 · 他人", uploader="other"),
+        _photo("old-pending", title="旧樱花 · 待审", status="pending"),
+        _photo("old-rejected", title="旧樱花 · 驳回", status="rejected"),
+        _photo("old-sensitive", title="旧樱花 · 敏感", sensitive=True),
+    ]
+    for photo in forbidden:
+        photo.published_at = datetime(2020, 1, 1)
+        photo.search_document = "樱花 秘密召回词"
+    _add_photos(assistant_env, [*forbidden, *_recent_photos()])
+
+    proposal, calls = _capture_proposal(assistant_env, "樱花 秘密召回词")
+
+    assert proposal.candidates == curation_assistant.MAX_CANDIDATES
+    prompt = calls[0]["user"]
+    for title in ("旧樱花 · 他人", "旧樱花 · 待审", "旧樱花 · 驳回", "旧樱花 · 敏感"):
+        assert title not in prompt
+
+
+def test_topic_recall_filters_near_duplicates(assistant_env) -> None:
+    base_hash = "0" * 64
+    near_hash = "7" + "0" * 63  # 汉明距离 3
+    distinct_hash = "f" * 64
+    photos = [
+        _photo(
+            "old-original",
+            title="旧樱花原作",
+            published_at=datetime(2020, 4, 3),
+            dhash=base_hash,
+        ),
+        _photo(
+            "old-near-copy",
+            title="旧樱花近重复",
+            published_at=datetime(2020, 4, 2),
+            dhash=near_hash,
+        ),
+        _photo(
+            "old-distinct",
+            title="旧樱花另一构图",
+            published_at=datetime(2020, 4, 1),
+            dhash=distinct_hash,
+        ),
+    ]
+    _add_photos(assistant_env, [*photos, *_recent_photos()])
+
+    deduped = curation_assistant._select_diverse_candidates(
+        [photos[0], photos[0], photos[1], photos[2]], limit=3
+    )
+    assert [str(photo.id) for photo in deduped] == ["old-original", "old-distinct"]
+
+    proposal, calls = _capture_proposal(assistant_env, "旧樱花")
+    prompt = calls[0]["user"]
+
+    assert proposal.candidates == curation_assistant.MAX_CANDIDATES
+    assert "旧樱花原作" in prompt
+    assert "旧樱花近重复" not in prompt
+    assert "旧樱花另一构图" in prompt
+    assert len(_candidate_lines(prompt)) == len(set(_candidate_lines(prompt)))
+
+
+def test_topic_recall_limits_single_campus_and_period(assistant_env) -> None:
+    photos: list[Photo] = []
+    for index in range(50):
+        photos.append(
+            _photo(
+                f"same-{index}",
+                title=f"同地樱花{index}",
+                campus="昌平校区",
+                hour=17,
+                published_at=datetime(2025, 1, 1) + timedelta(days=index),
+            )
+        )
+    for index in range(40):
+        photos.append(
+            _photo(
+                f"other-{index}",
+                title=f"异地樱花{index}",
+                campus="朝阳校区" if index % 2 == 0 else "海淀校区",
+                hour=7 if index % 2 == 0 else 12,
+                published_at=datetime(2024, 1, 1) + timedelta(days=index),
+            )
+        )
+    _add_photos(assistant_env, [*photos, *_recent_photos(65, title="无关作品")])
+
+    proposal, calls = _capture_proposal(assistant_env, "樱花")
+    prompt = calls[0]["user"]
+    lines = _candidate_lines(prompt)
+
+    assert proposal.candidates == curation_assistant.MAX_CANDIDATES
+    assert len(lines) == curation_assistant.MAX_CANDIDATES
+    assert sum("昌平校区" in line for line in lines) <= 36
+    assert sum("·暮·" in line for line in lines) <= 36
+    assert any("朝阳校区" in line for line in lines)
+    assert any("海淀校区" in line for line in lines)
+
+
+def test_topic_recall_failure_uses_recent_and_one_ai_call(assistant_env) -> None:
+    _add_photos(assistant_env, _recent_photos())
+    search_calls = 0
+
+    async def failed_search(*args, **kwargs):
+        nonlocal search_calls
+        search_calls += 1
+        raise RuntimeError("lexical index unavailable")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(curation_assistant.lexical_search, "search_photos", failed_search)
+        proposal, calls = _capture_proposal(assistant_env, "樱花")
+
+    assert search_calls == 1
+    assert len(calls) == 1  # 无 planner / embedding / 重试等额外 AI 调用
+    assert proposal.candidates == curation_assistant.MAX_CANDIDATES
+    assert proposal.cost_usd == pytest.approx(0.0004)
+    prompt = calls[0]["user"]
+    assert "P01 | 校园日常64" in prompt
+    assert len(_candidate_lines(prompt)) == curation_assistant.MAX_CANDIDATES
 
 
 def test_propose_collection_without_photos_returns_empty(tmp_path: Path) -> None:
