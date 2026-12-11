@@ -148,6 +148,7 @@ async def scan(args: argparse.Namespace) -> int:
                 _save_report(args.report, report)
                 print(f"[scan] {completed}/{len(todo)}")
 
+    await asyncio.gather(*(one(photo) for photo in todo))
     report["updated_at"] = datetime.utcnow().isoformat(timespec="seconds")
     _save_report(args.report, report)
     flagged = sum(
