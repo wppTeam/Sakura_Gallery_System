@@ -177,6 +177,7 @@ class StorageBackend:
         self,
         file_path: str,
         download_name: Optional[str] = None,
+        cache_control: Optional[str] = None,
     ) -> Response:
         raise NotImplementedError
 
@@ -304,19 +305,48 @@ class LocalStorageBackend(StorageBackend):
         self,
         file_path: str,
         download_name: Optional[str] = None,
+        cache_control: Optional[str] = None,
     ) -> Response:
         target = self._normalize(file_path)
         if not os.path.exists(target):
             from fastapi import HTTPException
             raise HTTPException(status_code=404, detail=f"Media file not found: {file_path}")
         media_type = _media_type_for(target)
+        effective_cache = (
+            cache_control
+            if cache_control is not None
+            else (
+                "private, max-age=0, must-revalidate"
+                if download_name
+                else "public, max-age=31536000, immutable"
+            )
+        )
+
+        accel_prefix = (settings.MEDIA_X_ACCEL_PREFIX or "").strip().rstrip("/")
+        if accel_prefix:
+            try:
+                upload_root = Path(settings.UPLOAD_DIR).resolve()
+                rel_path = Path(target).resolve().relative_to(upload_root).as_posix()
+            except ValueError:
+                rel_path = None
+            if rel_path:
+                from urllib.parse import quote
+                headers: Dict[str, str] = {
+                    "X-Accel-Redirect": f"{accel_prefix}/{quote(rel_path, safe='/')}",
+                    "Cache-Control": effective_cache,
+                }
+                if download_name:
+                    encoded_name = quote(download_name)
+                    headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{encoded_name}"
+                return Response(status_code=200, media_type=media_type, headers=headers)
+
         if download_name:
             # 下载语义：必须带 Content-Disposition，且别让中间层缓存成在线预览。
             return FileResponse(
                 target,
                 filename=download_name,
                 media_type=media_type,
-                headers={"Cache-Control": "private, max-age=0, must-revalidate"},
+                headers={"Cache-Control": effective_cache},
             )
         # 在线预览（缩略图/压缩图/原图）：图片 URL 与 photo id + 变体档位绑定，
         # 文件名内容不可变，可以放心长缓存——2c4g 小机器最重要的带宽优化之一。
@@ -324,7 +354,7 @@ class LocalStorageBackend(StorageBackend):
         return FileResponse(
             target,
             media_type=media_type,
-            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+            headers={"Cache-Control": effective_cache},
         )
 
     @contextmanager
@@ -566,6 +596,7 @@ class S3StorageBackend(StorageBackend):
         self,
         file_path: str,
         download_name: Optional[str] = None,
+        cache_control: Optional[str] = None,
     ) -> Response:
         """返回 307 跳到对象存储的预签名 URL，而不是经 Python 转发字节流。
 
@@ -598,10 +629,10 @@ class S3StorageBackend(StorageBackend):
         headers = {
             # 预签名 URL 有 TTL；重定向本身只缓存 5 分钟（< TTL 10 分钟），
             # 既避免每张图都回源，也不会缓存出一个已过期的地址。
-            "Cache-Control": "private, max-age=300",
+            "Cache-Control": cache_control or (
+                "private, max-age=0, must-revalidate" if download_name else "private, max-age=300"
+            ),
         }
-        if download_name:
-            headers["Cache-Control"] = "private, max-age=0, must-revalidate"
         return RedirectResponse(url=url, status_code=307, headers=headers)
 
     @contextmanager
@@ -689,8 +720,10 @@ class HybridStorageBackend(StorageBackend):
     def presign_url(self, file_path, *, content_type=None, expires_in=None):
         return self.s3.presign_url(file_path, content_type=content_type, expires_in=expires_in) if self._cold(file_path) else None
 
-    def build_media_response(self, file_path, download_name=None) -> Response:
-        return self._for(file_path).build_media_response(file_path, download_name)
+    def build_media_response(self, file_path, download_name=None, cache_control=None) -> Response:
+        return self._for(file_path).build_media_response(
+            file_path, download_name=download_name, cache_control=cache_control
+        )
 
     @contextmanager
     def local_copy(self, file_path: str) -> Iterator[str]:

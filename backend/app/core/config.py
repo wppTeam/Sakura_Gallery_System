@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     # 文件存储配置
     STORAGE_BACKEND: Literal["local", "s3", "hybrid"] = "local"
     UPLOAD_DIR: str = "./uploads"
+    # Docker nginx 只读挂载 uploads 卷时启用 X-Accel-Redirect（如 "/_internal_uploads"），
+    # 由 nginx sendfile 零拷贝吐字节，彻底释放 Python worker。留空时退回 Starlette FileResponse。
+    MEDIA_X_ACCEL_PREFIX: str = ""
     # 上传时同步生成 320/640/1080/1600/2400 响应式变体（WebP+JPEG）。
     # 2c4g 上每上传一次会多 10 次编码，但换来首屏按屏宽取图的带宽节省；
     # 若机器更小或吞吐优先，可置 false 退化为 thumbnail+compressed 两档。

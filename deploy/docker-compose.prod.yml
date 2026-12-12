@@ -113,6 +113,8 @@ services:
       TZ: "${TZ:-Asia/Shanghai}"
       # 上传文件落容器内固定目录，由 uploads 数据卷持久化（覆盖 env 模板里的值）
       UPLOAD_DIR: /app/uploads
+      # 与 nginx 容器只读挂载的 /app/uploads 配套，启用 X-Accel-Redirect 零拷贝吐媒体
+      MEDIA_X_ACCEL_PREFIX: "${MEDIA_X_ACCEL_PREFIX:-/_internal_uploads}"
       PORT: "8000"
       UVICORN_WORKERS: "${UVICORN_WORKERS:-2}"
       UVICORN_LIMIT_MAX_REQUESTS: "${UVICORN_LIMIT_MAX_REQUESTS:-10000}"
@@ -168,6 +170,9 @@ services:
     ports:
       # 只映射 HTTP；TLS 由宿主机 Caddy/certbot 或前置 CDN 终止（见部署文档 §7）
       - "${HTTP_PORT:-80}:80"
+    volumes:
+      # 只读挂载 uploads 卷，配合后端 X-Accel-Redirect 让 nginx 直接 sendfile 吐热媒体
+      - uploads:/app/uploads:ro
     depends_on:
       # 用 service_started 而非 service_healthy：后端迁移失败时 nginx 仍能起来，
       # 直接返回 502 便于从日志定位；探活/回滚见部署文档 §9
