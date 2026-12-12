@@ -26,6 +26,8 @@
             'is-kenburns': !reducedMotion && slot === index,
           }"
           :src="slideImageUrl(slides[slot])"
+          :srcset="slot === 0 ? slideSrcset(slides[slot]) : undefined"
+          sizes="(max-width: 1100px) 100vw, 56vw"
           :alt="slideAlt(slides[slot])"
           :width="slides[slot].width || undefined"
           :height="slides[slot].height || undefined"
@@ -63,7 +65,9 @@
       <div class="today-stage is-fallback">
         <img
           class="today-img is-front is-fallback-img"
-          src="/art/hero.webp"
+          src="/art/hero-sm.webp"
+          srcset="/art/hero-sm.webp 960w, /art/hero.webp 1440w"
+          sizes="(max-width: 1100px) 100vw, 56vw"
           alt="樱花落在北化校园的插画：粉色花枝与教学楼"
           width="1440"
           height="810"
@@ -143,6 +147,13 @@ function variantUrl(photo: PublicPhoto, sizes: number[]): string {
 
 function slideImageUrl(photo: PublicPhoto): string {
   return variantUrl(photo, [1080, 640, 320])
+}
+
+function slideSrcset(photo: PublicPhoto): string {
+  return photo.variants
+    .filter(variant => variant.webpUrl)
+    .map(variant => `${variant.webpUrl} ${variant.width || variant.size}w`)
+    .join(', ')
 }
 
 function preloadNext() {

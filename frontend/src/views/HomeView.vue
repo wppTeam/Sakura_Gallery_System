@@ -280,7 +280,7 @@
               <RouterLink class="btn btn--primary btn--lg" to="/upload">开始投稿</RouterLink>
               <RouterLink class="btn btn--ghost btn--lg" to="/explore">先逛逛</RouterLink>
             </div>
-            <p class="join-note">支持 JPG / PNG / WebP，单张不超过 50MB。</p>
+            <p class="join-note">支持 JPG / PNG / WebP，单张不超过 20MB。</p>
           </div>
 
           <figure class="join-figure">

@@ -170,6 +170,10 @@ async def chat_json(db, *, operation, user, system=None, model=None,
   标题、描述、标签、分类和风险建议。用户/IP 限流、进程并发上限和独立日预算均可配置。
 - `upload_preflights` 保存用户、dHash、结构化结果、模型用量、24h 过期时间和最终 photo_id；
   过期记录在下一次预审时清理。AI 失败返回 `status=failed`，前端允许手工填写、重试或跳过。
+- 原图限制为单张 20MB、每批 20 张；预审仅上传前端压缩的小图。前端用 object URL 预览，
+  移除/清空/卸载时释放，bitmap 用完关闭；最多同时解码 2 张预审图，不把大图转成 Data URL 常驻。
+- 每张预审可独立取消，代次校验防止旧请求覆盖重试结果；completed/failed/skipped 均可手工确认后提交，
+  queued/running 只等待当前图片，先完成的可以先正式上传。失败或跳过绝不绕过正式审核。
 - `POST /photos/upload` 新增可选 `preflight_id` 与 `tags`（JSON 数组）。后端校验预审属于本人、
   未完成消费且未过期，并要求正式图 dHash 与预审图的汉明距离 ≤
   `UPLOAD_PREFLIGHT_DHASH_THRESHOLD=5`；满足才复用，否则正常调用快筛。

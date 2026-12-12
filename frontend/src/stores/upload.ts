@@ -9,6 +9,7 @@ import {
   type PhotoMetadataForm,
 } from '../utils/uploadMetadata'
 import { createPreflightPreview } from '../utils/uploadPreflight'
+import { canStartUpload, createPreviewUrl, isAbortError, releasePreviewUrl } from '../utils/uploadLifecycle'
 
 /** 投稿时的 AIGC 声明（法定要求，未选不允许提交） */
 export interface AigcDeclarationState {
@@ -62,6 +63,9 @@ export const useUploadStore = defineStore('upload', () => {
     const preflightQueue: FileItem[] = []
     let preflightActive = 0
     let taxonomyFacets: TaxonomyFacet[] = []
+    const preflightControllers = new Map<string, AbortController>()
+    const preflightVersions = new Map<string, number>()
+    const previewUrls = new Map<string, string>()
 
     const pendingCount = computed(() => fileList.value.filter(item => item.status === 'pending').length)
     const successCount = computed(() => fileList.value.filter(item => item.status === 'success').length)
@@ -72,6 +76,7 @@ export const useUploadStore = defineStore('upload', () => {
             && ['pending', 'error'].includes(item.status),
         ).length,
     )
+    const uploadReadyCount = computed(() => fileList.value.filter(canStartUpload).length)
 
     const aigcConsentRequired = computed(() => {
         return aigc.value.declared === true && (aigc.value.faceSwap || aigc.value.sourceWorkId.trim() !== '')
@@ -82,7 +87,7 @@ export const useUploadStore = defineStore('upload', () => {
         return !aigcConsentRequired.value || aigc.value.consentConfirmed
     })
     const canUpload = computed(() => {
-        return pendingCount.value > 0 && !uploading.value && aigcReady.value && preflightBusyCount.value === 0
+        return uploadReadyCount.value > 0 && !uploading.value && aigcReady.value
     })
 
     function applyPreflight(item: FileItem) {
@@ -104,28 +109,66 @@ export const useUploadStore = defineStore('upload', () => {
         })
     }
 
+    function nextPreflightTask(item: FileItem): { controller: AbortController; version: number } {
+        preflightControllers.get(item.id)?.abort()
+        const controller = new AbortController()
+        const version = (preflightVersions.get(item.id) || 0) + 1
+        preflightVersions.set(item.id, version)
+        preflightControllers.set(item.id, controller)
+        return { controller, version }
+    }
+
+    function isCurrentPreflight(item: FileItem, version: number): boolean {
+        return preflightVersions.get(item.id) === version
+            && fileList.value.includes(item)
+            && item.preflightStatus !== 'skipped'
+            && !['uploading', 'success'].includes(item.status)
+    }
+
+    function abortPreflight(item: FileItem) {
+        preflightVersions.set(item.id, (preflightVersions.get(item.id) || 0) + 1)
+        preflightControllers.get(item.id)?.abort()
+        preflightControllers.delete(item.id)
+        item.preflightStatus = 'skipped'
+    }
+
+    function releasePreview(item: FileItem) {
+        const url = previewUrls.get(item.id)
+        if (url) releasePreviewUrl(url)
+        previewUrls.delete(item.id)
+        item.preview = null
+    }
+
+    function dispose() {
+        fileList.value.forEach(item => {
+            abortPreflight(item)
+            releasePreview(item)
+        })
+        preflightQueue.length = 0
+        fileList.value = []
+    }
+
     async function runPreflight(item: FileItem) {
         if (!fileList.value.includes(item) || item.preflightStatus === 'skipped') return
+        const { controller, version } = nextPreflightTask(item)
         item.preflightStatus = 'running'
         item.preflightError = null
         try {
-            const preview = await createPreflightPreview(item.file)
-            const response = await preflightPhoto(preview)
-            if (
-                !fileList.value.includes(item)
-                || (item.preflightStatus as PreflightStatus) === 'skipped'
-                || ['uploading', 'success'].includes(item.status)
-            ) return
+            const preview = await createPreflightPreview(item.file, controller.signal)
+            const response = await preflightPhoto(preview, controller.signal)
+            if (!isCurrentPreflight(item, version)) return
             item.preflightResponse = response
             item.preflightStatus = response.status === 'completed' ? 'completed' : 'failed'
             item.preflightId = response.status === 'completed' ? response.id : null
             item.preflightError = response.error
             if (response.status === 'completed') applyPreflight(item)
         } catch (error: any) {
-            if (!fileList.value.includes(item) || (item.preflightStatus as PreflightStatus) === 'skipped') return
+            if (isAbortError(error) || !isCurrentPreflight(item, version)) return
             item.preflightStatus = 'failed'
             item.preflightId = null
             item.preflightError = error?.response?.data?.detail || 'AI 预审未完成，可以手工填写或点击重试'
+        } finally {
+            if (preflightControllers.get(item.id) === controller) preflightControllers.delete(item.id)
         }
     }
 
@@ -169,36 +212,37 @@ export const useUploadStore = defineStore('upload', () => {
             fileList.value.push(item)
             queuePreflight(item)
 
-            const reader = new FileReader()
-            reader.onload = (e) => {
-                const preview = e.target?.result as string
-                item.preview = preview
-                const probe = new Image()
-                probe.onload = () => {
-                    item.width = probe.naturalWidth || null
-                    item.height = probe.naturalHeight || null
-                }
-                probe.src = preview
+            const preview = createPreviewUrl(file)
+            previewUrls.set(item.id, preview)
+            item.preview = preview
+            const probe = new Image()
+            probe.onload = () => {
+                if (!fileList.value.includes(item)) return
+                item.width = probe.naturalWidth || null
+                item.height = probe.naturalHeight || null
             }
-            reader.onerror = () => {
+            probe.onerror = () => {
+                if (!fileList.value.includes(item)) return
                 item.status = 'error'
                 item.errorMsg = '浏览器无法读取该文件，请重新选择'
             }
-            reader.readAsDataURL(file)
+            probe.src = preview
         })
     }
 
     function removeFile(index: number) {
         if (uploading.value) return
         const item = fileList.value[index]
-        if (item) item.preflightStatus = 'skipped'
+        if (item) {
+            abortPreflight(item)
+            releasePreview(item)
+        }
         fileList.value.splice(index, 1)
     }
 
     function clearAll() {
         if (uploading.value) return
-        fileList.value.forEach(item => { item.preflightStatus = 'skipped' })
-        preflightQueue.length = 0
+        dispose()
         fileList.value = []
         metadata.value = createMetadata()
         aigc.value = createAigcState()
@@ -213,12 +257,12 @@ export const useUploadStore = defineStore('upload', () => {
 
     function skipPreflight(index: number) {
         const item = fileList.value[index]
-        if (item) item.preflightStatus = 'skipped'
+        if (item) abortPreflight(item)
     }
 
     function skipPendingPreflights() {
         fileList.value.forEach(item => {
-            if (['queued', 'running'].includes(item.preflightStatus)) item.preflightStatus = 'skipped'
+            if (['queued', 'running'].includes(item.preflightStatus)) abortPreflight(item)
         })
         preflightQueue.length = 0
     }
@@ -233,8 +277,8 @@ export const useUploadStore = defineStore('upload', () => {
     }
 
     async function runUpload(items: FileItem[], messageApi: any) {
-        if (uploading.value || !aigcReady.value || preflightBusyCount.value > 0) return
-        const queue = items.filter(item => item.status === 'pending')
+        if (uploading.value || !aigcReady.value) return
+        const queue = items.filter(canStartUpload)
         if (!queue.length) return
 
         uploading.value = true
@@ -365,7 +409,9 @@ export const useUploadStore = defineStore('upload', () => {
         successCount,
         errorCount,
         preflightBusyCount,
+        uploadReadyCount,
         canUpload,
+        dispose,
         addFiles,
         removeFile,
         clearAll,

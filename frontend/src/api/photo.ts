@@ -131,7 +131,7 @@ export function uploadPhoto(
   })
 }
 
-export function preflightPhoto(file: Blob): Promise<UploadPreflightResponse> {
+export function preflightPhoto(file: Blob, signal?: AbortSignal): Promise<UploadPreflightResponse> {
   const formData = new FormData()
   formData.append('file', file, 'preflight.jpg')
   return request({
@@ -140,6 +140,7 @@ export function preflightPhoto(file: Blob): Promise<UploadPreflightResponse> {
     data: formData,
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 90000,
+    signal,
   })
 }
 

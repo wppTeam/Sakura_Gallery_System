@@ -134,7 +134,8 @@
               <div class="strip-head">
                 <span class="strip-title">已选作品 <strong>{{ fileList.length }}</strong> 张</span>
                 <div class="strip-stats">
-                  <span v-if="pendingCount" class="strip-stat">待上传 {{ pendingCount }}</span>
+                  <span v-if="preflightBusyCount" class="strip-stat">预审中 {{ preflightBusyCount }}</span>
+                  <span class="strip-stat">可提交 {{ uploadReadyCount }}</span>
                   <span v-if="successCount" class="strip-stat is-ok">成功 {{ successCount }}</span>
                   <span v-if="errorCount" class="strip-stat is-error">失败 {{ errorCount }}</span>
                   <button type="button" class="link-btn" :disabled="uploading" @click="clearAll">清空列表</button>
@@ -313,7 +314,7 @@
                     v-if="activeItem"
                     type="button"
                     class="link-btn"
-                    @click="uploadStore.applyMetadataToAll(formMetadata, activeTags)"
+                    @click="confirmApplyMetadataToAll"
                   >
                     应用至全部
                   </button>
@@ -327,7 +328,7 @@
               <div v-if="activeItem" class="preflight-status" aria-live="polite">
                 <span>{{ preflightStatusText }}</span>
                 <button
-                  v-if="activeItem.preflightStatus === 'failed'"
+                  v-if="['failed', 'skipped'].includes(activeItem.preflightStatus)"
                   type="button"
                   class="link-btn"
                   @click="uploadStore.retryPreflight(activeIndex)"
@@ -377,23 +378,27 @@
                 <span class="field-hint">Agent 会给出标签建议；回车添加，最多 10 个，可直接删除。</span>
               </label>
 
-              <div v-if="taxonomyMetadataFields.length" class="field-grid">
-                <label
-                  v-for="field in taxonomyMetadataFields"
-                  :key="field.key"
-                  class="field"
-                >
-                  <span class="field-label">{{ field.label }}</span>
-                  <n-select
-                    v-model:value="formMetadata.classifications[field.key]"
-                    :options="classificationOptions(field.key)"
-                    :multiple="isMultipleFacet(field.key)"
-                    clearable
-                    filterable
-                    :placeholder="`当前图片的${field.label}`"
-                  />
-                </label>
-              </div>
+              <n-collapse v-if="taxonomyMetadataFields.length" ghost class="legacy-collapse">
+                <n-collapse-item :title="`更多分类（已填 ${classificationCount} 项）`" name="classifications">
+                  <div class="field-grid">
+                    <label
+                      v-for="field in taxonomyMetadataFields"
+                      :key="field.key"
+                      class="field"
+                    >
+                      <span class="field-label">{{ field.label }}</span>
+                      <n-select
+                        v-model:value="formMetadata.classifications[field.key]"
+                        :options="classificationOptions(field.key)"
+                        :multiple="isMultipleFacet(field.key)"
+                        clearable
+                        filterable
+                        :placeholder="`当前图片的${field.label}`"
+                      />
+                    </label>
+                  </div>
+                </n-collapse-item>
+              </n-collapse>
 
               <n-collapse ghost class="legacy-collapse">
                 <n-collapse-item title="旧字段兼容（一般无需填写）" name="legacy">
@@ -563,7 +568,8 @@
             <section v-if="fileList.length && !allUploaded" class="submit-card">
               <div class="submit-info">
                 <span class="submit-count">
-                  待处理 <strong>{{ pendingCount + errorCount }}</strong> / {{ fileList.length }} 张
+                  可提交 <strong>{{ uploadReadyCount }}</strong> / {{ fileList.length }} 张
+                  <template v-if="preflightBusyCount"> · 预审中 {{ preflightBusyCount }}</template>
                 </span>
                 <span class="submit-size">共 {{ totalSizeText }}</span>
               </div>
@@ -667,6 +673,7 @@ const {
   successCount,
   errorCount,
   preflightBusyCount,
+  uploadReadyCount,
 } = storeToRefs(uploadStore)
 
 const publishConfirmed = ref(false)
@@ -903,6 +910,11 @@ const activeItem = computed<FileItem | null>(() => {
 const formMetadata = computed<PhotoMetadataForm>(() =>
   activeItem.value?.metadata ?? metadata.value,
 )
+const classificationCount = computed(() =>
+  Object.values(formMetadata.value.classifications).filter(value =>
+    Array.isArray(value) ? value.length > 0 : value != null,
+  ).length,
+)
 const activeTags = computed<string[]>({
   get: () => activeItem.value?.tags ?? [],
   set: (tags) => {
@@ -1020,15 +1032,15 @@ const errorItems = computed(() =>
     .filter(item => item.status === 'error'),
 )
 const canSubmit = computed(() =>
-  (pendingCount.value > 0 || errorCount.value > 0)
+  (uploadReadyCount.value > 0)
   && !uploading.value
-  && preflightBusyCount.value === 0
   && aigcReady.value
   && publishConfirmed.value,
 )
 const submitButtonText = computed(() => {
   if (uploading.value) return '正在上传…'
-  if (preflightBusyCount.value) return `AI 预审中 (${preflightBusyCount.value})`
+  if (uploadReadyCount.value) return `上传可提交作品 (${uploadReadyCount.value}/${fileList.value.length})`
+  if (preflightBusyCount.value) return `等待预审 (${preflightBusyCount.value})`
   if (pendingCount.value) return `开始上传 (${pendingCount.value}/${fileList.value.length})`
   return `重试失败 (${errorCount.value})`
 })
@@ -1114,6 +1126,14 @@ function removeFile(index: number) {
   if (uploading.value) return
   uploadStore.removeFile(index)
   uploadControl.value?.clear()
+}
+
+function confirmApplyMetadataToAll() {
+  const count = fileList.value.filter(item => ['pending', 'error'].includes(item.status)).length
+  if (!count) return
+  if (window.confirm(`将当前标题、描述、标签和分类应用到 ${count} 张未上传作品，覆盖这些图片的对应信息。确定继续吗？`)) {
+    uploadStore.applyMetadataToAll(formMetadata.value, activeTags.value)
+  }
 }
 
 function clearAll() {
@@ -1202,6 +1222,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  uploadStore.dispose()
   if (draftTimer) clearTimeout(draftTimer)
   window.removeEventListener('beforeunload', handleBeforeUnload)
 })

@@ -107,6 +107,11 @@ AI 只补空字段，AIGC 声明与肖像/换脸同意绝不自动勾选。预�
 并比较正式图 dHash（阈值 `UPLOAD_PREFLIGHT_DHASH_THRESHOLD`）；匹配则由审核 worker 复用结论，
 不再重复调用 VLM，不匹配/缺失则正常快筛。正式图仍执行完整规则层；作者已有分类不被打标覆盖。
 上传后不再创建重复的旧 `AIAnalysisTask`（历史任务端点保留），`processing_status` 由审核链路维护。
+前端预览使用可释放的 object URL；每张预审都有独立取消控制器与代次，移除/跳过/清空/卸载会取消旧任务，
+卸载同时清空未传附件，返回时不留空白预览；跳过预审后可重新发起。
+旧 Promise 不得覆盖新状态。预审按张独立：completed/failed/skipped 均可提交，queued/running 只阻塞当前图片，
+先完成的可先上传，不必等整批完成；批量覆盖需用户确认。高级 taxonomy 默认折叠，保留已填数量。
+预览并发 ≤2，不用完整 Data URL 保存 20 张大图。
 迁移 `a1b2c3d4e5f7`，实现 `app/services/upload_preflight.py`。
 
 审核 API（`/api/v1/admin`，admin+auditor）：`GET /moderation/queue`、`GET /moderation/{photo_id}`、
@@ -486,7 +491,8 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   腾讯 `scripts/ci_deploy.sh`（`TAG/ACR_USER/ACR_PASS` 环境变量）pull + tag latest + compose up →
   dist 同步阿里云边缘 → post_deploy_check。本机构建 → `docker push` → ssh 跑 ci_deploy.sh
   的链路保留作应急；回滚 = 重跑 ci_deploy.sh 传旧 tag 并同步对应版本的 dist。
-  旧 scp tar 流与 `deploy/deploy-from-local.sh` 废弃。
+  旧 scp tar 流与 `deploy/deploy-from-local.sh` 废弃。镜像构建限时 20 分钟；registry 登录最多
+  重试 3 次（凭据仅走 Secrets），仍失败立即停止，不得用旧 latest 冒充本次发布成功。
 - 模板走 S3 直传 + 预签名下载；预览由 LibreOffice headless 异步渲染
 - **备案后分层架构（2026-12-08 落地，京ICP备2026044958号）**：apex/www DNS-only A →
   **阿里云边缘机 47.122.108.88**（`ssh wpp-server`，root；备案接入商=阿里云故 443 不被 SNI 拦截；

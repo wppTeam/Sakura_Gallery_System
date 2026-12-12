@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Literal, Optional
@@ -1006,6 +1007,8 @@ async def upload_photo(
 
     staged_original_path = None
     staged_thumb_path = None
+    upload_started = time.perf_counter()
+    processing_ms = persist_ms = 0
     try:
         runtime_settings = await get_runtime_settings(db)
         photo_uuid, staged_original_path, original_filename, _ = await stage_photo_upload(file)
@@ -1025,6 +1028,7 @@ async def upload_photo(
             )
         staged_thumb_path = processing_result.get("thumb_path")
         staged_compressed_path = processing_result.get("compressed_path")
+        processing_ms = int((time.perf_counter() - upload_started) * 1000)
         # S3 写入是网络阻塞调用（boto3），同样不能占住事件循环。
         stored_media = await run_in_threadpool(
             get_storage().persist_photo_files,
@@ -1034,6 +1038,7 @@ async def upload_photo(
             staged_compressed_path,
             processing_result.get("variants") or {},
         )
+        persist_ms = int((time.perf_counter() - upload_started) * 1000) - processing_ms
 
         # 档位元信息（宽高/是否存在）记在 exif_data["_variants"]，公开响应只出 URL。
         stored_exif = dict(processing_result.get("exif_data") or {})
@@ -1140,6 +1145,14 @@ async def upload_photo(
         if embedding_enabled():
             background_tasks.add_task(embed_photo_by_id, photo.id)
 
+        logger.info(
+            "upload completed photo=%s processing_ms=%d persist_ms=%d total_ms=%d preflight_reused=%s",
+            photo.id,
+            processing_ms,
+            persist_ms,
+            int((time.perf_counter() - upload_started) * 1000),
+            reusable_preflight is not None,
+        )
         return PhotoUploadResponse(
             id=photo.id,
             filename=photo.filename,

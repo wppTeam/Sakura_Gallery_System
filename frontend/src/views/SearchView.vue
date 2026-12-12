@@ -132,7 +132,7 @@ const showSkeleton = computed(() => loading.value && works.value.length === 0)
 const hasHistory = computed(() => history.value.length > 0)
 
 const totalText = computed(() => {
-  if (loading.value && !works.value.length) return '正在检索…'
+  if (loading.value && !works.value.length) return '正在理解并检索，先为你整理结果…'
   if (!total.value) return `${works.value.length} 件`
   return `共 ${total.value} 件`
 })

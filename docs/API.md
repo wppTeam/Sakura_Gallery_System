@@ -215,6 +215,9 @@ Content-Type: multipart/form-data
 `file` 为前端生成的 JPEG 小图（≤2MB）。返回 `{id,status,suggestions,model_id,latency_ms,expires_at,error}`；
 `suggestions` 含 `title/description/tags/facets` 与人像、AIGC、版权、发布级别建议。
 图片只在内存处理，记录 24h 过期。失败时 `status=failed`，可手工填写、重试或跳过，不影响上传。
+浏览器最多并发预审 2 张；取消/移除/清空会中止该张请求，过期响应不能覆盖重试状态。
+每张独立提交：预审完成、失败或明确跳过都可上传，不必等待同批其它图片；正式审核仍完整执行。
+正式原图单张 ≤20MB、每批最多 20 张，不要把预览小图限制误当作原图限制。
 
 ### 上传照片
 
@@ -228,7 +231,7 @@ Content-Type: multipart/form-data
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `file` | file | ✅ | JPEG / PNG / WebP / GIF，≤ `MAX_UPLOAD_SIZE` |
+| `file` | file | ✅ | JPEG / PNG / WebP / GIF，≤20MB |
 | `title` | string | ❌ | 标题 |
 | `description` | string | ❌ | 描述 |
 | `classifications` | JSON | ❌ | 作者确认的 taxonomy 分类 |
