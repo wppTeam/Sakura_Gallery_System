@@ -1,11 +1,11 @@
 <template>
-  <figure class="stage" :style="stageStyle">
-    <!-- 低清占位：模糊缩略图铺底，避免加载时白屏跳动 -->
+  <figure class="stage" :class="`stage--${backdrop}`" :style="stageStyle">
+    <!-- 低清占位：优先使用内联 LQIP，避免为占位图多发一次网络请求 -->
     <div
-      v-if="detail.thumbUrl"
+      v-if="placeholderUrl"
       class="stage-lqip"
       :class="{ 'is-gone': loaded }"
-      :style="{ backgroundImage: `url('${detail.thumbUrl}')` }"
+      :style="{ backgroundImage: `url('${placeholderUrl}')` }"
       aria-hidden="true"
     />
 
@@ -27,7 +27,9 @@
           :height="detail.height || undefined"
           class="stage-img"
           :class="{ 'is-loaded': loaded }"
+          fetchpriority="high"
           decoding="async"
+          @click="$emit('expand')"
           @load="handleLoad"
           @error="handleError"
         />
@@ -54,6 +56,23 @@
         <n-icon :component="ShieldCheckmarkOutline" :size="12" />
         人像 · 已脱敏
       </span>
+    </div>
+
+    <!-- 观片底色切换：默认中性浅灰减少环境偏色，支持暗室与樱花粉切换 -->
+    <div class="stage-backdrop-switch" role="group" aria-label="观片底色">
+      <button
+        v-for="mode in BACKDROPS"
+        :key="mode.key"
+        type="button"
+        class="stage-backdrop-btn"
+        :class="{ 'is-active': backdrop === mode.key }"
+        :aria-pressed="backdrop === mode.key"
+        :title="`切换${mode.label}底色`"
+        @click.stop="setBackdrop(mode.key)"
+      >
+        <span class="stage-backdrop-dot" :style="{ background: mode.swatch }" aria-hidden="true" />
+        <span class="sr-only">{{ mode.label }}</span>
+      </button>
     </div>
 
     <figcaption class="stage-meta">
@@ -89,9 +108,33 @@ const props = defineProps<{
 
 defineEmits<{ expand: [] }>()
 
+type StageBackdrop = 'neutral' | 'dark' | 'sakura'
+const BACKDROPS: Array<{ key: StageBackdrop; label: string; swatch: string }> = [
+  { key: 'neutral', label: '中性灰', swatch: '#eceef1' },
+  { key: 'dark', label: '暗室', swatch: '#1e1b20' },
+  { key: 'sakura', label: '樱花粉', swatch: '#ffe4ee' },
+]
+const BACKDROP_STORAGE_KEY = 'sakura_stage_backdrop'
+const savedBackdrop = typeof window !== 'undefined'
+  ? (window.localStorage.getItem(BACKDROP_STORAGE_KEY) as StageBackdrop | null)
+  : null
+const backdrop = ref<StageBackdrop>(
+  savedBackdrop && ['neutral', 'dark', 'sakura'].includes(savedBackdrop) ? savedBackdrop : 'neutral',
+)
+function setBackdrop(next: StageBackdrop) {
+  backdrop.value = next
+  try {
+    window.localStorage.setItem(BACKDROP_STORAGE_KEY, next)
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const attempt = ref(0)
 const loaded = ref(false)
 const failed = ref(false)
+
+const placeholderUrl = computed(() => props.detail.lqip || props.detail.thumbUrl)
 
 const src = computed(() => {
   const base = attempt.value === 0 ? props.detail.displayUrl : props.detail.originalUrl
@@ -163,9 +206,64 @@ watch(
   max-height: 82vh;
   border-radius: var(--r-card, 20px);
   overflow: hidden;
-  background: linear-gradient(150deg, var(--sakura-pale, #ffe9f0), #fdf3f7 55%, #f7eef9);
+  background: #f2f2f4;
   box-shadow: var(--shadow-soft, 0 6px 24px rgba(201, 58, 99, 0.1));
   isolation: isolate;
+  transition: background-color 0.25s ease;
+}
+
+.stage--dark {
+  background: #171519;
+}
+
+.stage--sakura {
+  background: linear-gradient(150deg, var(--sakura-pale, #ffe9f0), #fdf3f7 55%, #f7eef9);
+}
+
+.stage-backdrop-switch {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 2px 10px rgba(74, 43, 53, 0.1);
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+
+.stage:hover .stage-backdrop-switch,
+.stage:focus-within .stage-backdrop-switch {
+  opacity: 1;
+}
+
+.stage-backdrop-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.stage-backdrop-btn.is-active {
+  border-color: var(--sakura-deep, #c93a63);
+}
+
+.stage-backdrop-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(74, 43, 53, 0.18);
 }
 
 .stage::after {
@@ -241,7 +339,8 @@ watch(
   width: auto;
   height: auto;
   object-fit: contain;
-  border-radius: var(--r-photo, 16px);
+  border-radius: 10px;
+  cursor: zoom-in;
   opacity: 0;
   transform: scale(0.995);
   transition: opacity 0.42s ease, transform 0.42s ease;

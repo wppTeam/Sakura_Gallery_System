@@ -13,6 +13,7 @@ import {
   visualSearchErrorMessage,
   type VisualSearchResponse,
 } from '../../api/search'
+import { createPreflightPreview } from '../../utils/uploadPreflight'
 
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{
@@ -167,7 +168,15 @@ async function runSearch() {
   progress.value = 0
   error.value = ''
   try {
-    const response = await searchByImage(file, 12, (percent) => {
+    // 浏览器端先等比缩图（长边 ≤1024 JPEG）再上传，省去原图最高 8MB 上行流量
+    let probeFile: File = file
+    try {
+      const compactBlob = await createPreflightPreview(file)
+      probeFile = new File([compactBlob], file.name || 'probe.jpg', { type: 'image/jpeg' })
+    } catch {
+      probeFile = file
+    }
+    const response = await searchByImage(probeFile, 12, (percent) => {
       progress.value = percent
     })
     progress.value = 100

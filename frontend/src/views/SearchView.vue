@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NIcon, NInput, useMessage } from 'naive-ui'
 import { onClickOutside, useDebounceFn } from '@vueuse/core'
 import {
-  ArrowUpOutline,
   FlashOutline,
   GitBranchOutline,
   ImageOutline,
@@ -91,7 +90,6 @@ const suggestionsOpen = ref(false)
 const activeSuggestion = ref(-1)
 const searchBox = ref<HTMLElement | null>(null)
 const searchInput = ref<InstanceType<typeof NInput> | null>(null)
-const showBackToTop = ref(false)
 const history = ref<string[]>(readHistory())
 const emptySuggestions = ref<string[]>([])
 const activeResultIndex = ref(-1)
@@ -368,13 +366,22 @@ async function loadMore() {
   const seq = searchSeq
   loadingMore.value = true
   try {
+    // 分页加载复用首轮已解析意图直接走 fast 检索，避免每次「加载更多」重跑 2s+ LLM planner
+    const resolvedIntent = result.value?.intent
+    const resolvedQ =
+      mode.value === 'agent' && resolvedIntent?.keywords?.length
+        ? resolvedIntent.keywords.join(' ')
+        : q.value
+    const mergedFacets = {
+      ...(mode.value === 'agent' && resolvedIntent?.filters ? resolvedIntent.filters : {}),
+      ...facetParams(),
+    }
     const response = await searchWorks({
-      q: q.value,
-      mode: mode.value,
+      q: resolvedQ,
+      mode: 'fast',
       limit: PAGE_SIZE,
       offset: works.value.length,
-      ...facetParams(),
-      history: agentHistory(),
+      ...mergedFacets,
     })
     if (seq !== searchSeq) return
     const seen = new Set(works.value.map((work) => work.id))
@@ -706,23 +713,13 @@ function retryImageSearch() {
   imagePanelOpen.value = true
 }
 
-function onScroll() {
-  showBackToTop.value = window.scrollY > window.innerHeight * 2
-}
-
-function backToTop() {
-  window.scrollTo({ top: 0, behavior: 'smooth' })
-}
-
 onMounted(() => {
   document.title = 'Agent 检索 · 视觉百花 Sakura Gallery'
   applyRoute(true)
-  window.addEventListener('scroll', onScroll, { passive: true })
   window.addEventListener('keydown', onGlobalKeydown)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('scroll', onScroll)
   window.removeEventListener('keydown', onGlobalKeydown)
   document.title = '视觉百花 Sakura Gallery'
 })
@@ -1005,18 +1002,6 @@ onBeforeUnmount(() => {
     </div>
 
     <ImageSearchPanel v-model:show="imagePanelOpen" @result="onImageResult" />
-
-    <Transition name="backtop">
-      <button
-        v-if="showBackToTop"
-        type="button"
-        class="back-to-top"
-        aria-label="回到顶部"
-        @click="backToTop"
-      >
-        <n-icon :component="ArrowUpOutline" :size="18" />
-      </button>
-    </Transition>
   </div>
 </template>
 

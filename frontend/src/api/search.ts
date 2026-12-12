@@ -138,6 +138,7 @@ export interface SearchWork {
   title: string
   author: string
   thumbUrl: string
+  thumbWebpUrl?: string
   fullUrl: string
   width: number
   height: number
@@ -286,6 +287,10 @@ function normalizeWork(raw: unknown): SearchWork | null {
     outer.thumb_url, outer.thumbnail_url,
   )
 
+  const thumbWebpCandidate = firstString(
+    provider.thumb_webp_url, outer.thumb_webp_url,
+  )
+
   const fullCandidate = firstString(
     provider.full_url, provider.compressed_url, provider.original_url,
     outer.full_url, outer.compressed_url,
@@ -320,6 +325,7 @@ function normalizeWork(raw: unknown): SearchWork | null {
     title: firstString(provider.title, provider.name, provider.filename, outer.title) || '未命名作品',
     author,
     thumbUrl: thumbCandidate ? resolveImageUrl(thumbCandidate) : getPhotoUrl(id, 'thumbnail'),
+    thumbWebpUrl: thumbWebpCandidate ? resolveImageUrl(thumbWebpCandidate) : '',
     fullUrl: fullCandidate ? resolveImageUrl(fullCandidate) : '',
     width,
     height,

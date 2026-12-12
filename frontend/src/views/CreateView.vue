@@ -506,10 +506,14 @@ function stopElapsed() {
   }
 }
 
-function startElapsedTimer() {
+function startElapsedTimer(reset = false) {
   stopElapsed()
-  startedAt.value = Date.now()
-  elapsed.value = 0
+  if (reset || !startedAt.value) {
+    startedAt.value = Date.now()
+    elapsed.value = 0
+  } else {
+    elapsed.value = Math.max(0, Math.round((Date.now() - startedAt.value) / 1000))
+  }
   elapsedTimer = window.setInterval(() => {
     if (!startedAt.value) return
     elapsed.value = Math.max(0, Math.round((Date.now() - startedAt.value) / 1000))

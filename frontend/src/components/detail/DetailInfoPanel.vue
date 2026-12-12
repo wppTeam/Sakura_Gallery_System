@@ -151,7 +151,7 @@
         :disabled="favoritePending"
         @click="$emit('toggle-favorite')"
       >
-        <n-icon :component="favorited ? HeartOutline : HeartOutline" :size="18" />
+        <n-icon :component="favorited ? Heart : HeartOutline" :size="18" />
         <span>{{ favorited ? '已收藏' : '收藏' }}</span>
       </button>
 
@@ -317,6 +317,7 @@ import {
   DownloadOutline,
   EyeOutline,
   FlagOutline,
+  Heart,
   HeartOutline,
   LocationOutline,
   LockClosedOutline,

@@ -110,7 +110,6 @@
           :loading="feedLoading"
           :max-columns="3"
           :skeleton-rows="3"
-          eager
         />
 
         <div class="feed-foot">

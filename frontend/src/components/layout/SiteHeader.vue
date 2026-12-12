@@ -13,8 +13,9 @@
 
       <nav class="desktop-nav" aria-label="主导航">
         <RouterLink class="nav-link" :class="{ 'is-active': isExplore }" to="/explore">探索</RouterLink>
-        <RouterLink class="nav-link" :to="{ path: '/', hash: '#seasons' }">四季</RouterLink>
-        <RouterLink class="nav-link" to="/spectrum">光谱</RouterLink>
+        <RouterLink class="nav-link" :class="{ 'is-active': isCollections }" to="/collections">专题</RouterLink>
+        <RouterLink class="nav-link" :class="{ 'is-active': isSpectrum }" to="/spectrum">光谱</RouterLink>
+        <RouterLink class="nav-link" :class="{ 'is-active': isCreators }" to="/creators">创作者</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isAigcGallery }" to="/aigc">AI 作品</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isCreate }" to="/create">创作</RouterLink>
       </nav>
@@ -39,7 +40,7 @@
 
         <RouterLink class="btn btn--primary header-submit" to="/upload">投稿</RouterLink>
 
-        <NotificationBell />
+        <NotificationBell v-if="auth.isAuthenticated" />
 
         <div v-if="auth.isAuthenticated" ref="userMenuRef" class="user-menu">
           <button
@@ -58,6 +59,9 @@
           <div v-if="menuOpen" class="user-pop" role="menu">
             <p class="user-name">{{ userName }}</p>
             <RouterLink class="user-item" role="menuitem" to="/my-submissions" @click="menuOpen = false">我的投稿</RouterLink>
+            <RouterLink class="user-item" role="menuitem" to="/favorites" @click="menuOpen = false">我的收藏</RouterLink>
+            <RouterLink class="user-item" role="menuitem" to="/my-collections" @click="menuOpen = false">我的策展</RouterLink>
+            <RouterLink class="user-item" role="menuitem" to="/notifications" @click="menuOpen = false">通知中心</RouterLink>
             <RouterLink class="user-item" role="menuitem" to="/profile" @click="menuOpen = false">个人中心</RouterLink>
             <RouterLink
               v-if="auth.isAuditor"
@@ -120,20 +124,23 @@
           <RouterLink class="drawer-link" to="/explore" @click="closeDrawer">
             <span class="drawer-num">01</span>探索
           </RouterLink>
-          <RouterLink class="drawer-link" :to="{ path: '/', hash: '#seasons' }" @click="closeDrawer">
-            <span class="drawer-num">02</span>四季
+          <RouterLink class="drawer-link" to="/collections" @click="closeDrawer">
+            <span class="drawer-num">02</span>专题
           </RouterLink>
           <RouterLink class="drawer-link" to="/spectrum" @click="closeDrawer">
             <span class="drawer-num">03</span>光谱
           </RouterLink>
+          <RouterLink class="drawer-link" to="/creators" @click="closeDrawer">
+            <span class="drawer-num">04</span>创作者
+          </RouterLink>
           <RouterLink class="drawer-link" to="/aigc" @click="closeDrawer">
-            <span class="drawer-num">04</span>AI 作品
+            <span class="drawer-num">05</span>AI 作品
           </RouterLink>
           <RouterLink class="drawer-link" to="/create" @click="closeDrawer">
-            <span class="drawer-num">05</span>创作
+            <span class="drawer-num">06</span>创作
           </RouterLink>
           <RouterLink class="drawer-link" to="/upload" @click="closeDrawer">
-            <span class="drawer-num">06</span>投稿
+            <span class="drawer-num">07</span>投稿
           </RouterLink>
         </nav>
 
@@ -157,7 +164,17 @@
               <span class="drawer-user">{{ userName }}</span>
               <RouterLink class="drawer-auth-link" to="/notifications" @click="closeDrawer">通知中心</RouterLink>
               <RouterLink class="drawer-auth-link" to="/my-submissions" @click="closeDrawer">我的投稿</RouterLink>
+              <RouterLink class="drawer-auth-link" to="/favorites" @click="closeDrawer">我的收藏</RouterLink>
+              <RouterLink class="drawer-auth-link" to="/my-collections" @click="closeDrawer">我的策展</RouterLink>
               <RouterLink class="drawer-auth-link" to="/profile" @click="closeDrawer">个人中心</RouterLink>
+              <RouterLink
+                v-if="auth.isAuditor"
+                class="drawer-auth-link"
+                to="/admin/dashboard"
+                @click="closeDrawer"
+              >
+                管理后台
+              </RouterLink>
               <button class="drawer-auth-link" type="button" @click="handleLogout">退出登录</button>
             </template>
             <template v-else>
@@ -171,10 +188,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../../stores/auth'
-import NotificationBell from '../common/NotificationBell.vue'
+
+// 仅在登录态加载通知铃铛，避免匿名游客首包打入 Naive Popover / vueuc 运行时
+const NotificationBell = defineAsyncComponent(() => import('../common/NotificationBell.vue'))
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -189,9 +208,19 @@ const menuTriggerRef = ref<HTMLElement | null>(null)
 const drawerEl = ref<HTMLElement | null>(null)
 
 const isExplore = computed(() => route.path.startsWith('/explore'))
+const isCollections = computed(() => route.path.startsWith('/collections'))
+const isSpectrum = computed(() => route.path.startsWith('/spectrum'))
+const isCreators = computed(() => route.path.startsWith('/creators') || route.path.startsWith('/u/'))
 const isAigcGallery = computed(() => route.path === '/aigc')
 const isCreate = computed(() => route.path.startsWith('/create'))
-const userName = computed(() => auth.user?.full_name || auth.user?.email?.split('@')[0] || '同学')
+const userName = computed(
+  () =>
+    auth.user?.display_name ||
+    auth.user?.username ||
+    auth.user?.full_name ||
+    auth.user?.email?.split('@')[0] ||
+    '同学',
+)
 const userInitial = computed(() => userName.value.slice(0, 1))
 
 function submitSearch() {
@@ -466,20 +495,23 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   min-height: 38px;
-  padding: 0 16px;
+  padding: 0 15px;
   border-radius: var(--r-pill);
-  background: var(--sakura);
-  color: #fff;
+  border: 1.5px solid var(--sakura-deep);
+  background: var(--surface);
+  color: var(--sakura-deep);
   font-size: var(--fs-sm);
   font-weight: 600;
   letter-spacing: 0.01em;
   transition:
     background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
     transform var(--dur-fast) var(--ease-out);
 }
 
 .register-cta:hover {
   background: var(--sakura-deep);
+  color: #fff;
   transform: translateY(-1px);
 }
 

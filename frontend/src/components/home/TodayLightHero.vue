@@ -15,13 +15,17 @@
     </div>
 
     <template v-else-if="slides.length">
-      <div class="today-stage">
+      <RouterLink
+        class="today-stage today-stage--link"
+        :to="activePhoto ? `/photo/${activePhoto.id}` : '/explore'"
+        :aria-label="activePhoto ? `查看作品：${activePhoto.title || '今日之光'}` : '进入探索页'"
+      >
         <picture
           v-for="slot in layers"
           :key="`${slot}-${slides[slot].id}`"
         >
           <source
-            v-if="slot === 0 && slideSrcset(slides[slot])"
+            v-if="slideSrcset(slides[slot])"
             type="image/webp"
             :srcset="slideSrcset(slides[slot])"
             sizes="(max-width: 1100px) 100vw, 56vw"
@@ -43,7 +47,7 @@
         </picture>
         <span class="today-tag">LIGHT OF DAY · {{ activeMeta.label }}</span>
         <span class="today-author">{{ activeAuthor }}</span>
-      </div>
+      </RouterLink>
 
       <figcaption class="today-caption">
         <span class="today-title" :title="activePhoto?.title">
@@ -161,8 +165,10 @@ function slideFallbackUrl(photo: PublicPhoto): string {
 }
 
 function slideSrcset(photo: PublicPhoto): string {
-  return photo.variants
-    .filter(variant => variant.webpUrl)
+  // 限制 Hero 最大档位为 1600w，防止 2× 桌面屏跳过 1600w 拉取 2400w 超大图
+  const capped = photo.variants.filter(variant => variant.webpUrl && variant.size <= 1600)
+  const list = capped.length ? capped : photo.variants.filter(variant => variant.webpUrl)
+  return list
     .map(variant => `${variant.webpUrl} ${variant.width || variant.size}w`)
     .join(', ')
 }
@@ -172,7 +178,7 @@ function preloadNext() {
   const next = slides.value[(index.value + 1) % slides.value.length]
   if (!next) return
   const img = new Image()
-  img.src = variantUrl(next, [640, 320])
+  img.src = slideImageUrl(next)
 }
 
 function slideAlt(photo: PublicPhoto): string {
@@ -278,12 +284,19 @@ onBeforeUnmount(() => {
 
 .today-stage {
   position: relative;
+  display: block;
   overflow: hidden;
   aspect-ratio: 4 / 3;
   border: 10px solid var(--surface);
   border-radius: var(--r-card);
   background: var(--sakura-mist);
   box-shadow: var(--shadow-lift);
+  color: inherit;
+  text-decoration: none;
+}
+
+.today-stage--link {
+  cursor: pointer;
 }
 
 .today-img {

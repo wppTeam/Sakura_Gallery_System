@@ -102,18 +102,26 @@
               :style="itemStyle(photo)"
             >
               <span class="sp-item-mat">
-                <img
-                  class="sp-item-img"
-                  :src="photo.thumbUrl"
-                  :srcset="itemSrcset(photo) || undefined"
-                  :sizes="itemSizes(photo)"
-                  :alt="itemAlt(photo)"
-                  :width="photo.width || undefined"
-                  :height="photo.height || undefined"
-                  loading="lazy"
-                  decoding="async"
-                  @error="onImageError(photo.id)"
-                />
+                <picture class="sp-item-picture">
+                  <source
+                    v-if="itemWebpSrcset(photo)"
+                    type="image/webp"
+                    :srcset="itemWebpSrcset(photo)"
+                    :sizes="ITEM_SIZES"
+                  />
+                  <img
+                    class="sp-item-img"
+                    :src="photo.thumbUrl"
+                    :srcset="itemJpegSrcset(photo) || undefined"
+                    :sizes="itemJpegSrcset(photo) ? ITEM_SIZES : undefined"
+                    :alt="itemAlt(photo)"
+                    :width="photo.width || undefined"
+                    :height="photo.height || undefined"
+                    loading="lazy"
+                    decoding="async"
+                    @error="onImageError(photo.id)"
+                  />
+                </picture>
                 <span v-if="photo.aigc" class="sp-item-aigc">AI</span>
               </span>
               <span class="sp-item-title">
@@ -191,12 +199,14 @@ function itemStyle(photo: PublicPhoto): Record<string, string> {
   return { '--ar': String(Number(clamped.toFixed(3))) }
 }
 
-function itemSrcset(photo: PublicPhoto): string {
-  return buildSrcset(photo.variants, 'webp') ? buildSrcset(photo.variants, 'jpeg') : ''
+function itemWebpSrcset(photo: PublicPhoto): string {
+  const capped = photo.variants.filter((v) => v.size <= 640)
+  return buildSrcset(capped.length ? capped : photo.variants, 'webp')
 }
 
-function itemSizes(photo: PublicPhoto): string {
-  return itemSrcset(photo) ? ITEM_SIZES : ''
+function itemJpegSrcset(photo: PublicPhoto): string {
+  const capped = photo.variants.filter((v) => v.size <= 640)
+  return buildSrcset(capped.length ? capped : photo.variants, 'jpeg')
 }
 
 function itemAlt(photo: PublicPhoto): string {
@@ -516,6 +526,10 @@ onMounted(async () => {
   overflow: hidden;
 }
 
+.sp-item-picture {
+  display: contents;
+}
+
 .sp-item-img {
   max-width: 100%;
   max-height: 100%;
@@ -525,7 +539,11 @@ onMounted(async () => {
 }
 
 .sp-item:hover .sp-item-img,
-.sp-item:focus-visible .sp-item-img {
+.sp-item:focus-visible .sp-item-picture {
+  display: contents;
+}
+
+.sp-item-img {
   transform: scale(1.015);
 }
 
@@ -735,7 +753,11 @@ onMounted(async () => {
     animation: none;
   }
 
-  .sp-item-img {
+  .sp-item-picture {
+  display: contents;
+}
+
+.sp-item-img {
     transition: none;
   }
 }

@@ -212,19 +212,6 @@
           </div>
         </div>
       </n-modal>
-
-      <Transition name="backtop">
-        <button
-          v-if="showBackTop"
-          type="button"
-          class="back-to-top"
-          aria-label="回到页面顶部"
-          title="回到顶部"
-          @click="scrollToTop"
-        >
-          <n-icon :component="ArrowUpOutline" :size="18" />
-        </button>
-      </Transition>
     </div>
   </div>
 </template>
@@ -236,7 +223,6 @@ import { NIcon, useMessage } from 'naive-ui'
 import {
   AlertCircleOutline,
   ArrowBackOutline,
-  ArrowUpOutline,
   CheckmarkCircleOutline,
   ChevronBackOutline,
   ChevronForwardOutline,
@@ -338,24 +324,6 @@ const isAuthor = computed(() => {
   return auth.user.id === detail.value.uploaderId
 })
 
-/** 长页回到顶部按钮：滚动超过约两屏才出现 */
-const showBackTop = ref(false)
-function onScroll() {
-  const maxScroll = Math.max(
-    0,
-    document.documentElement.scrollHeight - window.innerHeight,
-  )
-  // 长页：约 1.5 屏；短页：滚到底前 120px 也出现（避免阈值高于可滚动距离导致永不出现）
-  const threshold = Math.min(window.innerHeight * 1.5, Math.max(0, maxScroll - 120))
-  showBackTop.value = window.scrollY > threshold
-}
-function prefersReduced(): boolean {
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-function scrollToTop() {
-  window.scrollTo({ top: 0, behavior: prefersReduced() ? 'auto' : 'smooth' })
-}
-
 const kindLabel = computed(() => {
   const kind = detail.value?.kind.toLowerCase() || 'photo'
   if (kind === 'aigc') return 'AI 生成作品'
@@ -433,14 +401,14 @@ async function load(preserveViewer = false) {
   const reopenLightbox = readReopenFlag() === id
   clearReopenFlag()
   try {
-    // 只需 id 的增强请求（收藏/邻居/申诉）与详情并行，省一个串行 RTT；
-    // 相关推荐需要详情里的季节/分类，仍等详情到达后再发。
+    // 只需 id 的增强请求（收藏/邻居）与详情并行，省一个串行 RTT；
+    // 申诉状态依赖 detail.status，相关推荐依赖季节/分类，等详情到达后再发。
     void loadFavorite()
     void loadNeighbors(id)
-    void loadAppeal(id)
     const data = await fetchWorkDetail(id)
     if (workId.value !== id) return
     detail.value = data
+    void loadAppeal(id)
     document.title = `${data.title} · 视觉百花 Sakura Gallery`
     void incrementView(id).catch(() => {
       // 浏览量统计失败不影响阅读
@@ -655,14 +623,11 @@ watch(workId, () => {
 
 onMounted(() => {
   void load()
-  window.addEventListener('scroll', onScroll, { passive: true })
   document.addEventListener('keydown', onGlobalKeydown)
-  onScroll()
 })
 
 onBeforeUnmount(() => {
   document.title = '视觉百花 Sakura Gallery'
-  window.removeEventListener('scroll', onScroll)
   document.removeEventListener('keydown', onGlobalKeydown)
 })
 </script>

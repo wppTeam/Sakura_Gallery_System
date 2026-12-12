@@ -6,20 +6,27 @@
       :class="{ 'is-empty': !collection.cover }"
       aria-hidden="true"
     >
-      <img
-        v-if="collection.cover"
-        class="cc-cover-img"
-        :class="{ 'is-loaded': loaded }"
-        :src="coverImageSrc"
-        :srcset="coverSrcset || undefined"
-        :sizes="COVER_SIZES"
-        :alt="`${collection.title} 封面`"
-        :width="collection.cover.width || undefined"
-        :height="collection.cover.height || undefined"
-        loading="lazy"
-        decoding="async"
-        @load="loaded = true"
-      />
+      <picture v-if="collection.cover" class="cc-cover-picture">
+        <source
+          v-if="coverWebpSrcset"
+          type="image/webp"
+          :srcset="coverWebpSrcset"
+          :sizes="COVER_SIZES"
+        />
+        <img
+          class="cc-cover-img"
+          :class="{ 'is-loaded': loaded }"
+          :src="coverImageSrc"
+          :srcset="coverJpegSrcset || undefined"
+          :sizes="coverJpegSrcset ? COVER_SIZES : undefined"
+          :alt="`${collection.title} 封面`"
+          :width="collection.cover.width || undefined"
+          :height="collection.cover.height || undefined"
+          loading="lazy"
+          decoding="async"
+          @load="loaded = true"
+        />
+      </picture>
       <svg v-else class="cc-cover-mark" width="56" height="56" viewBox="0 0 56 56" fill="none">
         <circle cx="28" cy="28" r="26" fill="var(--sakura-pale)" />
         <g transform="translate(28 28)">
@@ -80,12 +87,23 @@ watch(
 
 const cover = computed<PublicPhoto | null>(() => props.collection.cover)
 
-/** 封面主图：优先 compressed（1600 JPEG），保留原始比例，contain 不裁切 */
-const coverImageSrc = computed(() => cover.value?.imageUrl || cover.value?.thumbUrl || '')
-const coverSrcset = computed(() => buildSrcset(cover.value?.variants || [], 'jpeg'))
+/** 封面主图：优先 WebP 640w 变体 + JPEG 兜底，保留原始比例 contain 不裁切 */
+const coverVariants = computed(() => {
+  const list = cover.value?.variants || []
+  const capped = list.filter((v) => v.size <= 640)
+  return capped.length ? capped : list
+})
+const coverImageSrc = computed(() => cover.value?.thumbUrl || cover.value?.imageUrl || '')
+const coverWebpSrcset = computed(() => buildSrcset(coverVariants.value, 'webp'))
+const coverJpegSrcset = computed(() => buildSrcset(coverVariants.value, 'jpeg'))
 
 const coverStyle = computed(() => {
   const style: Record<string, string> = {}
+  if (loaded.value) {
+    style.backgroundImage = 'none'
+    if (cover.value?.lqipColor) style.backgroundColor = cover.value.lqipColor
+    return style
+  }
   const lqip = cover.value?.lqip
   if (lqip) {
     style.backgroundImage = `url("${lqip}")`
@@ -136,6 +154,10 @@ const coverStyle = computed(() => {
 
 .cc-cover.is-empty {
   background-image: radial-gradient(circle at 30% 20%, var(--sakura-mist), transparent 62%);
+}
+
+.cc-cover-picture {
+  display: contents;
 }
 
 .cc-cover-img {

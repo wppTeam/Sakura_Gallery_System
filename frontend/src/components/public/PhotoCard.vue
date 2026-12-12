@@ -159,15 +159,23 @@ const broken = ref(false)
 
 /**
  * 瀑布流列宽近似值：Explore 最多 5 列 / 首页 3 列。
- * 用 vw 描述符让浏览器按实际容器宽度选档，避免一次下载 2400 大图。
+ * 卡片级最高选用 640w 档位，防止 1440px 2× Retina 屏因 24vw=690px 跳级拉取 1080w（省 40-60% 流量）。
  */
 const SRC_SIZES = '(max-width: 640px) 50vw, (max-width: 960px) 46vw, (max-width: 1280px) 33vw, 24vw'
-const webpSrcset = computed(() => buildSrcset(props.photo.variants, 'webp'))
-const jpegSrcset = computed(() => buildSrcset(props.photo.variants, 'jpeg'))
+const cardVariants = computed(() => {
+  const capped = props.photo.variants.filter((v) => v.size <= 640)
+  return capped.length ? capped : props.photo.variants
+})
+const webpSrcset = computed(() => buildSrcset(cardVariants.value, 'webp'))
+const jpegSrcset = computed(() => buildSrcset(cardVariants.value, 'jpeg'))
 
 const thumbStyle = computed(() => {
   const style: Record<string, string> = { aspectRatio: String(props.photo.aspectRatio) }
-  if (props.photo.lqip) {
+  if (loaded.value) {
+    // 锐利图片加载完成后撤掉模糊 LQIP 背景，避免超宽/超长图 letterbox 周围永久露糊边
+    style.backgroundImage = 'none'
+    if (props.photo.lqipColor) style.backgroundColor = props.photo.lqipColor
+  } else if (props.photo.lqip) {
     style.backgroundImage = `url("${props.photo.lqip}")`
   } else if (props.photo.lqipColor) {
     // 没有 LQIP 小图时至少用主色占位，避免露出渐变纹理

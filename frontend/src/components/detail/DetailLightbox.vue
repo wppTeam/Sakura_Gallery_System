@@ -202,7 +202,7 @@ const sizeOptions = computed<SizeOption[]>(() => {
   push('fit', '适配屏幕', props.detail.displayUrl)
   if (props.detail.canViewOriginal) push('original', '原始尺寸', props.detail.originalUrl)
   for (const variant of props.detail.variants) {
-    push(`v-${variant.label}`, variant.label, variant.url)
+    push(`v-${variant.label}`, variant.label, variant.webpUrl || variant.url)
   }
   return list
 })
@@ -293,6 +293,8 @@ function onTouchStart(event: TouchEvent) {
 }
 
 function onTouchEnd(event: TouchEvent) {
+  // 放大查看细节时，触摸拖动用于平移画面，禁止误触发切图或关闭灯箱
+  if (isEnlarged.value) return
   const touch = event.changedTouches[0]
   if (!touch) return
   const dx = touch.clientX - touchStartX

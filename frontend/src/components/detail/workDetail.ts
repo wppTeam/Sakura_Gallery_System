@@ -76,6 +76,7 @@ export interface WorkDetail {
   mimeType: string
 
   thumbUrl: string
+  lqip?: string | null
   displayUrl: string
   originalUrl: string
   downloadUrl: string
@@ -424,6 +425,7 @@ export function normalizeWorkDetail(raw: RawPhoto): WorkDetail {
     thumbUrl:
       normalizeImageUrl(firstString((raw as UnknownRecord).thumb_url)) ||
       getPhotoUrl(id, 'thumbnail'),
+    lqip: firstString((raw as UnknownRecord).lqip) || null,
     displayUrl,
     originalUrl: canViewOriginal
       ? normalizeImageUrl(firstString((raw as UnknownRecord).original_url)) ||

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { NIcon } from 'naive-ui'
 import { ArrowForwardOutline, ImageOutline, SparklesOutline } from '@vicons/ionicons5'
 import type { SearchWork } from '../../api/search'
@@ -14,7 +13,6 @@ const props = withDefaults(
   { scoreHint: '与检索意图的相关度' },
 )
 
-const router = useRouter()
 const imageFailed = ref(false)
 const imageLoaded = ref(false)
 
@@ -63,36 +61,30 @@ const reasonChips = computed(() =>
     .filter(Boolean)
     .slice(0, 2),
 )
-
-function open() {
-  void router.push(`/photo/${props.work.id}`)
-}
 </script>
 
 <template>
-  <article
+  <RouterLink
     class="work-card"
-    role="link"
-    tabindex="0"
+    :to="`/photo/${work.id}`"
     :aria-label="`查看作品：${title}`"
-    @click="open"
-    @keydown.enter.prevent="open"
-    @keydown.space.prevent="open"
   >
     <div class="work-card__media" :style="{ aspectRatio: ratio }">
-      <img
-        v-if="!imageFailed && work.thumbUrl"
-        class="work-card__img"
-        :class="{ 'is-loaded': imageLoaded }"
-        :src="work.thumbUrl"
-        :alt="title"
-        :width="width || undefined"
-        :height="height || undefined"
-        loading="lazy"
-        decoding="async"
-        @load="imageLoaded = true"
-        @error="imageFailed = true"
-      />
+      <picture v-if="!imageFailed && work.thumbUrl" class="work-card__picture">
+        <source v-if="work.thumbWebpUrl" type="image/webp" :srcset="work.thumbWebpUrl" />
+        <img
+          class="work-card__img"
+          :class="{ 'is-loaded': imageLoaded }"
+          :src="work.thumbUrl"
+          :alt="title"
+          :width="width || undefined"
+          :height="height || undefined"
+          loading="lazy"
+          decoding="async"
+          @load="imageLoaded = true"
+          @error="imageFailed = true"
+        />
+      </picture>
       <div v-else class="work-card__fallback">
         <n-icon :component="ImageOutline" :size="26" />
         <span>预览暂不可用</span>
@@ -121,13 +113,19 @@ function open() {
         <li v-for="tag in visibleTags" :key="tag"># {{ tag }}</li>
       </ul>
     </div>
-  </article>
+  </RouterLink>
 </template>
 
 <style scoped>
+.work-card__picture {
+  display: contents;
+}
+
 .work-card {
   position: relative;
   display: block;
+  color: inherit;
+  text-decoration: none;
   background: var(--surface, #fff);
   border: 1px solid var(--line, #f3dde5);
   border-radius: var(--r-card, 20px);
