@@ -11,6 +11,7 @@ TAG="${TAG:?TAG required}"
 ACR_USER="${ACR_USER:?ACR_USER required}"
 
 if [ -z "${ACR_PASS:-}" ]; then read -r ACR_PASS; fi
+: "${ACR_PASS:?ACR_PASS must be non-empty}"
 printf '%s' "$ACR_PASS" | docker login "$REGISTRY" --username "$ACR_USER" --password-stdin
 
 for repo in sakura-gallery-backend sakura-gallery-frontend; do
@@ -22,5 +23,14 @@ cd "$DEPLOY_DIR"
 docker compose -f docker-compose.prod.yml -f docker-compose.server.yml \
   --env-file .env.prod up -d --no-build backend nginx
 
-curl -sf --max-time 15 http://127.0.0.1:18080/healthz >/dev/null
+for service in backend frontend; do
+  expected=$(docker image inspect "$REGISTRY/$NS/sakura-gallery-$service:$TAG" --format '{{.Id}}')
+  actual=$(docker inspect "sakura-prod-$service" --format '{{.Image}}')
+  if [ "$expected" != "$actual" ]; then
+    echo "deployment image mismatch: $service expected=$expected actual=$actual" >&2
+    exit 1
+  fi
+done
+
+curl -sf --retry 10 --retry-connrefused --retry-delay 2 --max-time 15 http://127.0.0.1:18080/healthz >/dev/null
 echo "deployed tag=$TAG"

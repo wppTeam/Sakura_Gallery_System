@@ -80,6 +80,7 @@ jobs:
     needs: build
     if: always() && (needs.build.result == 'success' || inputs.image_tag != '')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -96,22 +97,31 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
+          set -o pipefail
+          {
+            cat scripts/ci_deploy.sh
+            printf '\n%s\n' "$ACR_PASSWORD"
+          } | ssh -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
             "${{ secrets.DEPLOY_HOST }}" \
-            "TAG='$TAG' ACR_USER='$ACR_USERNAME' bash -s" \
-            < scripts/ci_deploy.sh <<< "$ACR_PASSWORD"
+            "TAG='$TAG' ACR_USER='$ACR_USERNAME' bash -s"
       - name: sync SPA dist to Aliyun edge
         env:
           ALIYUN_KEY: ${{ secrets.ALIYUN_SSH_KEY }}
         run: |
+          set -o pipefail
           printf '%s\n' "$ALIYUN_KEY" > ~/.ssh/aliyun_key
           chmod 600 ~/.ssh/aliyun_key
-          tar czf - -C frontend dist | ssh -i ~/.ssh/aliyun_key -o StrictHostKeyChecking=accept-new \
-            root@47.122.108.88 'tar xzf - -C /www/wwwroot/buct-sakura --strip-components=1'
+          tar czf - -C frontend dist | ssh -i ~/.ssh/aliyun_key \
+            -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            root@47.122.108.88 'timeout 180s tar xzf - -C /www/wwwroot/buct-sakura --strip-components=1'
 
   check:
     needs: deploy
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
