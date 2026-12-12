@@ -607,7 +607,7 @@ def _pg_term_condition(term_index: int, caps: _DialectCaps, weights: LexicalWeig
     parts = [
         f"p.title ILIKE {like}",
         f"p.description ILIKE {like}",
-        f"COALESCE(p.search_document, '') ILIKE {like}",
+        f"p.search_document ILIKE {like}",
         f"EXISTS (SELECT 1 FROM photo_tags pt2 JOIN tags t2 ON t2.id = pt2.tag_id "
         f"WHERE pt2.photo_id = p.id AND t2.name ILIKE {like})",
         "EXISTS (SELECT 1 FROM photo_classifications pc2 "
@@ -623,11 +623,11 @@ def _pg_term_condition(term_index: int, caps: _DialectCaps, weights: LexicalWeig
     if caps.trgm:
         parts.extend(
             [
-                f"COALESCE(similarity(p.title, {q}), 0) >= {weights.similarity_threshold}",
-                f"COALESCE(similarity(p.description, {q}), 0) >= {weights.similarity_threshold}",
-                f"COALESCE(similarity(p.search_document, {q}), 0) >= {weights.similarity_threshold}",
+                f"(p.title % {q} AND similarity(p.title, {q}) >= {weights.similarity_threshold})",
+                f"(p.description % {q} AND similarity(p.description, {q}) >= {weights.similarity_threshold})",
+                f"(p.search_document % {q} AND similarity(p.search_document, {q}) >= {weights.similarity_threshold})",
                 f"EXISTS (SELECT 1 FROM photo_tags pt3 JOIN tags t3 ON t3.id = pt3.tag_id "
-                f"WHERE pt3.photo_id = p.id AND COALESCE(similarity(t3.name, {q}), 0) >= "
+                f"WHERE pt3.photo_id = p.id AND t3.name % {q} AND similarity(t3.name, {q}) >= "
                 f"{weights.taxonomy_similarity_threshold})",
                 "EXISTS (SELECT 1 FROM photo_classifications pc3 "
                 "JOIN taxonomy_facets tf3 ON tf3.id = pc3.facet_id "
@@ -635,10 +635,10 @@ def _pg_term_condition(term_index: int, caps: _DialectCaps, weights: LexicalWeig
                 "LEFT JOIN taxonomy_aliases ta3 ON ta3.node_id = tn3.id "
                 f"WHERE pc3.photo_id = p.id AND tf3.is_active = TRUE "
                 f"AND tn3.is_active = TRUE AND tn3.is_selectable = TRUE "
-                f"AND (COALESCE(similarity(tn3.name, {q}), 0) >= "
-                f"{weights.taxonomy_similarity_threshold} "
-                f"OR COALESCE(similarity(ta3.alias, {q}), 0) >= "
-                f"{weights.taxonomy_similarity_threshold}))",
+                f"AND ((tn3.name % {q} AND similarity(tn3.name, {q}) >= "
+                f"{weights.taxonomy_similarity_threshold}) "
+                f"OR (ta3.alias % {q} AND similarity(ta3.alias, {q}) >= "
+                f"{weights.taxonomy_similarity_threshold})))",
             ]
         )
     return "(" + " OR ".join(parts) + ")"
@@ -951,7 +951,6 @@ async def get_hits_by_ids(
         detail_columns = (
             ", LEFT(COALESCE(p.description, ''), 500) AS description"
             ", COALESCE(p.search_document, '') AS search_document"
-            ", COALESCE(p.search_document, '') AS search_document"
             ", COALESCE(("
             "  SELECT json_agg(x.name) FROM ("
             "    SELECT t.name FROM photo_tags pt JOIN tags t ON t.id = pt.tag_id"
@@ -970,7 +969,6 @@ async def get_hits_by_ids(
     else:
         detail_columns = (
             ", substr(COALESCE(p.description, ''), 1, 500) AS description"
-            ", COALESCE(p.search_document, '') AS search_document"
             ", COALESCE(p.search_document, '') AS search_document"
             ", COALESCE(("
             "  SELECT group_concat(t.name, char(31)) FROM photo_tags pt"

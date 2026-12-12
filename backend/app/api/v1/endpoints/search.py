@@ -125,6 +125,7 @@ class SearchPhotoResult(BaseModel):
     filename: Optional[str] = None
     author: Optional[str] = Field(None, description="作者署名（用户自填，非真实姓名）")
     thumb_url: Optional[str] = Field(None, description="缩略图路径")
+    thumb_webp_url: Optional[str] = Field(None, description="WebP 缩略图路径（主用，省流 30-45%）")
     width: Optional[int] = None
     height: Optional[int] = None
     aspect_ratio: Optional[float] = None
@@ -234,6 +235,12 @@ def _to_result_item(hit: SearchHit) -> SearchPhotoResult:
         )
         or f"/api/v1/photos/{hit.photo_id}/image/thumbnail"
     )
+    thumb_webp_url = (
+        direct_media_url(
+            f"variants/{hit.photo_id}_640.webp", content_type="image/webp"
+        )
+        or f"/api/v1/photos/{hit.photo_id}/image/variant/640?format=webp"
+    )
     aspect_ratio: Optional[float] = None
     if hit.width and hit.height:
         try:
@@ -253,6 +260,7 @@ def _to_result_item(hit: SearchHit) -> SearchPhotoResult:
         filename=hit.filename,
         author=hit.author,
         thumb_url=thumb_url,
+        thumb_webp_url=thumb_webp_url,
         width=hit.width,
         height=hit.height,
         aspect_ratio=aspect_ratio,
@@ -325,6 +333,10 @@ def _visual_result_item(
         author=photo.author,
         thumb_url=direct_media_url(photo.thumb_path, content_type="image/jpeg")
         or f"/api/v1/photos/{photo.id}/image/thumbnail",
+        thumb_webp_url=direct_media_url(
+            f"variants/{photo.id}_640.webp", content_type="image/webp"
+        )
+        or f"/api/v1/photos/{photo.id}/image/variant/640?format=webp",
         width=photo.width,
         height=photo.height,
         aspect_ratio=aspect_ratio,

@@ -103,7 +103,7 @@ async def get_photos(
     kind: Optional[str] = None,
 ) -> tuple[List[Photo], int]:
     query = select(Photo)
-    count_query = select(func.count(Photo.id.distinct()))
+    count_query = select(func.count(Photo.id))
 
     if uploader_id:
         query = query.where(Photo.uploader_id == uploader_id)

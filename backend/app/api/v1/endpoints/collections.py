@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.endpoints.photos import serialize_photo
+from app.crud import photo as photo_crud
 from app.core.deps import get_current_user, get_db
 from app.crud.photo import _photo_with_relations
 from app.models import Collection, CollectionPhoto, Photo, User
@@ -106,6 +107,7 @@ async def _serialize_cover(
     collection: Collection,
     approved: list[str],
     photo_map: dict[str, Photo],
+    tags_map: dict[str, list[str]] | None = None,
 ) -> PhotoResponse | None:
     cover_id = _pick_cover_id(collection, approved)
     if not cover_id:
@@ -119,7 +121,8 @@ async def _serialize_cover(
         ).scalars().first()
     if photo is None or photo.status != "approved":
         return None
-    return await serialize_photo(db, photo)
+    free_tags = tags_map.get(str(photo.id), []) if tags_map is not None else None
+    return await serialize_photo(db, photo, free_tags=free_tags)
 
 
 async def _published_collections(db: AsyncSession) -> list[Collection]:
@@ -180,21 +183,29 @@ async def _build_detail(
         approved = await _entries_all(db, collection.id)
 
     photo_map = await _photos_by_id(db, approved)
-    photos: list[PhotoResponse] = []
+    ordered_photos: list[Photo] = []
     for photo_id in approved:
         photo = photo_map.get(photo_id)
         if photo is None:
             continue
         if approved_only and photo.status != "approved":
             continue
-        photos.append(await serialize_photo(db, photo))
+        ordered_photos.append(photo)
+
+    tags_map = await photo_crud.get_tags_for_photos(
+        db, [photo.id for photo in ordered_photos]
+    )
+    photos: list[PhotoResponse] = [
+        await serialize_photo(db, photo, free_tags=tags_map.get(str(photo.id), []))
+        for photo in ordered_photos
+    ]
 
     if owner_map is None:
         owner_map = await _owners_by_id(db, [collection.owner_id])
     owner = owner_map.get(collection.owner_id) if collection.owner_id else None
 
     cover = await _serialize_cover(
-        db, collection, [photo.id for photo in photos], photo_map
+        db, collection, [photo.id for photo in photos], photo_map, tags_map=tags_map
     )
 
     prev_slug = next_slug = None
@@ -272,12 +283,15 @@ async def list_public_collections(
         if (cover_id := _pick_cover_id(c, entries.get(c.id, []))) is not None
     ]
     photo_map = await _photos_by_id(db, cover_ids)
+    tags_map = await photo_crud.get_tags_for_photos(db, list(photo_map.keys()))
     owner_map = await _owners_by_id(db, [c.owner_id for c in page])
 
     items: list[CollectionSummary] = []
     for collection in page:
         approved = entries.get(collection.id, [])
-        cover = await _serialize_cover(db, collection, approved, photo_map)
+        cover = await _serialize_cover(
+            db, collection, approved, photo_map, tags_map=tags_map
+        )
         items.append(
             CollectionSummary(
                 id=collection.id,
@@ -324,13 +338,16 @@ async def list_spectrum(db: AsyncSession = Depends(get_db)) -> SpectrumResponse:
         if (cover_id := _pick_cover_id(c, entries.get(c.id, []))) is not None
     ]
     photo_map = await _photos_by_id(db, cover_ids)
+    tags_map = await photo_crud.get_tags_for_photos(db, list(photo_map.keys()))
 
     palettes: list[SpectrumSwatch] = []
     for palette in PALETTES:
         collection = by_slug.get(palette.slug)
         approved = entries.get(collection.id, []) if collection else []
         cover = (
-            await _serialize_cover(db, collection, approved, photo_map)
+            await _serialize_cover(
+                db, collection, approved, photo_map, tags_map=tags_map
+            )
             if collection is not None
             else None
         )
@@ -385,6 +402,7 @@ async def list_light_periods(
         all_ids.extend(picked)
 
     photo_map = await _photos_by_id(db, all_ids)
+    tags_map = await photo_crud.get_tags_for_photos(db, list(photo_map.keys()))
 
     periods: list[LightPeriodResponse] = []
     for period, (collection, picked) in zip(LIGHT_PERIODS, wanted, strict=True):
@@ -392,7 +410,11 @@ async def list_light_periods(
         for photo_id in picked:
             photo = photo_map.get(photo_id)
             if photo is not None:
-                photos.append(await serialize_photo(db, photo))
+                photos.append(
+                    await serialize_photo(
+                        db, photo, free_tags=tags_map.get(str(photo.id), [])
+                    )
+                )
         approved_count = len(entries.get(collection.id, [])) if collection else 0
         periods.append(
             LightPeriodResponse(
@@ -489,6 +511,7 @@ async def list_my_collections(
         if (cover_id := _pick_cover_id(c, entries.get(c.id, []))) is not None
     ]
     photo_map = await _photos_by_id(db, cover_ids)
+    tags_map = await photo_crud.get_tags_for_photos(db, list(photo_map.keys()))
     owner = CollectionOwnerBrief(
         username=getattr(current_user, "username", None),
         display_name=getattr(current_user, "display_name", None),
@@ -505,7 +528,9 @@ async def list_my_collections(
                 kind=collection.kind,
                 sort_order=collection.sort_order,
                 photo_count=len(approved),
-                cover=await _serialize_cover(db, collection, approved, photo_map),
+                cover=await _serialize_cover(
+                    db, collection, approved, photo_map, tags_map=tags_map
+                ),
                 status=collection.status,
                 owner=owner,
             )

@@ -279,3 +279,183 @@ def embed_aigc_label(data: bytes, mime_type: Optional[str], packet: bytes) -> Op
 def has_aigc_xmp(data: bytes) -> bool:
     """测试/校验用：文件字节里是否已含本系统写入的 XMP 标识。"""
     return b"sakura:IsAIGC" in data or _XMP_APP1_PREFIX in data
+
+
+# ---------------------------------------------------------------------------
+# 流式文件写入（512MB 小内存容器下避免 20MB 原图产生 60–80MB 字节拷贝峰值）
+# ---------------------------------------------------------------------------
+
+_STREAM_CHUNK = 64 * 1024
+
+
+def _copy_range(src, dst, remaining: int) -> None:
+    while remaining > 0:
+        buf = src.read(min(_STREAM_CHUNK, remaining))
+        if not buf:
+            break
+        dst.write(buf)
+        remaining -= len(buf)
+
+
+def _copy_rest(src, dst) -> None:
+    while True:
+        buf = src.read(_STREAM_CHUNK)
+        if not buf:
+            break
+        dst.write(buf)
+
+
+def _stream_embed_jpeg(src_path: str, dst_path: str, packet: bytes) -> bool:
+    payload = _XMP_APP1_PREFIX + packet
+    if len(payload) + 2 > 0xFFFF:
+        logger.warning("AIGC XMP too large for JPEG APP1 (%s bytes)", len(payload))
+        return False
+    app1 = b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+    with open(src_path, "rb") as src:
+        head = src.read(2)
+        if head != b"\xff\xd8":
+            return False
+        # 跳过紧跟 SOI 之后已有的 XMP APP1 段（只读段头，不加载整图）
+        while True:
+            pos = src.tell()
+            seg_head = src.read(4)
+            if len(seg_head) < 4 or seg_head[0] != 0xFF or seg_head[1] != 0xE1:
+                src.seek(pos)
+                break
+            seg_len = struct.unpack(">H", seg_head[2:4])[0]
+            if seg_len < 2:
+                src.seek(pos)
+                break
+            prefix = src.read(len(_XMP_APP1_PREFIX))
+            if prefix == _XMP_APP1_PREFIX:
+                src.seek(pos + 2 + seg_len)
+                continue
+            src.seek(pos)
+            break
+        with open(dst_path, "wb") as dst:
+            dst.write(b"\xff\xd8")
+            dst.write(app1)
+            _copy_rest(src, dst)
+    return True
+
+
+def _stream_embed_png(src_path: str, dst_path: str, packet: bytes) -> bool:
+    import os
+
+    file_size = os.path.getsize(src_path)
+    xmp_chunk = _png_chunk(
+        b"iTXt",
+        b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + packet,
+    )
+    with open(src_path, "rb") as src:
+        if src.read(8) != b"\x89PNG\r\n\x1a\n":
+            return False
+        pos = 8
+        replace_span: Optional[tuple[int, int]] = None
+        insert_at: Optional[int] = None
+        while pos + 8 <= file_size:
+            src.seek(pos)
+            header = src.read(8)
+            if len(header) < 8:
+                break
+            length = struct.unpack(">I", header[:4])[0]
+            chunk_type = header[4:8]
+            chunk_end = pos + 12 + length
+            if chunk_end > file_size:
+                return False
+            if chunk_type == b"iTXt":
+                keyword = src.read(22)
+                if keyword.startswith(b"XML:com.adobe.xmp"):
+                    replace_span = (pos, chunk_end)
+                    break
+            if chunk_type in (b"IDAT", b"IEND"):
+                insert_at = pos
+                break
+            pos = chunk_end
+
+        if replace_span is None and insert_at is None:
+            return False
+
+        src.seek(0)
+        with open(dst_path, "wb") as dst:
+            if replace_span is not None:
+                start, end = replace_span
+                _copy_range(src, dst, start)
+                dst.write(xmp_chunk)
+                src.seek(end)
+                _copy_rest(src, dst)
+            else:
+                assert insert_at is not None
+                _copy_range(src, dst, insert_at)
+                dst.write(xmp_chunk)
+                _copy_rest(src, dst)
+    return True
+
+
+def _stream_embed_webp(src_path: str, dst_path: str, packet: bytes) -> bool:
+    import os
+
+    file_size = os.path.getsize(src_path)
+    if file_size < 12:
+        return False
+    keep_spans: list[tuple[int, int]] = []
+    with open(src_path, "rb") as src:
+        riff = src.read(12)
+        if riff[:4] != b"RIFF" or riff[8:12] != b"WEBP":
+            return False
+        pos = 12
+        while pos + 8 <= file_size:
+            src.seek(pos)
+            header = src.read(8)
+            if len(header) < 8:
+                break
+            fourcc = header[:4]
+            size = struct.unpack("<I", header[4:8])[0]
+            end = pos + 8 + size + (size & 1)
+            if end > file_size:
+                return False
+            if fourcc != _XMP_WEBP_CHUNK:
+                keep_spans.append((pos, end))
+            pos = end
+        if pos < file_size:
+            keep_spans.append((pos, file_size))
+
+        xmp_payload = packet + (b"\x00" if len(packet) & 1 else b"")
+        xmp_chunk = _XMP_WEBP_CHUNK + struct.pack("<I", len(packet)) + xmp_payload
+        body_len = 4 + sum(end - start for start, end in keep_spans) + len(xmp_chunk)
+        if body_len + 8 > 0xFFFFFFFF:
+            return False
+
+        with open(dst_path, "wb") as dst:
+            dst.write(b"RIFF" + struct.pack("<I", body_len) + b"WEBP")
+            for start, end in keep_spans:
+                src.seek(start)
+                _copy_range(src, dst, end - start)
+            dst.write(xmp_chunk)
+    return True
+
+
+def embed_aigc_label_to_file(
+    src_path: str,
+    dst_path: str,
+    mime_type: Optional[str],
+    packet: bytes,
+) -> tuple[Optional[str], bool]:
+    """流式把 XMP 隐式标识写入目标文件（峰值内存 <256KB），返回 ``(嗅探后的 mime, 是否已写入)``。"""
+    import shutil
+
+    with open(src_path, "rb") as f:
+        magic = f.read(16)
+    actual = detect_image_mime(magic) or (mime_type or "").lower() or None
+
+    written = False
+    if actual == "image/jpeg":
+        written = _stream_embed_jpeg(src_path, dst_path, packet)
+    elif actual == "image/png":
+        written = _stream_embed_png(src_path, dst_path, packet)
+    elif actual == "image/webp":
+        written = _stream_embed_webp(src_path, dst_path, packet)
+
+    if not written:
+        shutil.copyfile(src_path, dst_path)
+    return actual, written

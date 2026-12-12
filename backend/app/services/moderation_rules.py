@@ -410,7 +410,10 @@ _DHASH_CACHE: dict[str, str] = {}
 
 def _cache_put(photo_id: str, value: str) -> None:
     if len(_DHASH_CACHE) >= _DHASH_CACHE_LIMIT:
-        _DHASH_CACHE.clear()
+        # 淘汰最旧 1/4，避免整表清空引发冷启动风暴
+        evict_count = max(1, _DHASH_CACHE_LIMIT // 4)
+        for old_key in list(_DHASH_CACHE.keys())[:evict_count]:
+            _DHASH_CACHE.pop(old_key, None)
     _DHASH_CACHE[photo_id] = value
 
 
@@ -448,11 +451,11 @@ async def find_near_duplicates(
     threshold: int | None = None,
     scan_limit: int = DUPLICATE_SCAN_LIMIT,
 ) -> list[RuleHit]:
-    """与最近入库的照片做 dhash 近重复检测。"""
+    """与最近入库的照片做 dhash 近重复检测。优先复用已落库的 exif_data['_dhash']，避免磁盘/COS 扫描。"""
     if not target_hash:
         return []
     limit = max(1, min(int(scan_limit or DUPLICATE_SCAN_LIMIT), 1000))
-    stmt = select(Photo.id, Photo.thumb_path, Photo.original_path).order_by(
+    stmt = select(Photo.id, Photo.thumb_path, Photo.original_path, Photo.exif_data).order_by(
         Photo.created_at.desc()
     ).limit(limit)
     if exclude_photo_id:
@@ -467,8 +470,17 @@ async def find_near_duplicates(
         threshold if threshold is not None else settings.MODERATION_DUPLICATE_HAMMING or 5
     )
     hits: list[RuleHit] = []
-    for photo_id, thumb_path, original_path in rows:
-        candidate = await asyncio.to_thread(_hash_stored_photo, photo_id, thumb_path, original_path)
+    for photo_id, thumb_path, original_path, exif_data in rows:
+        candidate = _DHASH_CACHE.get(photo_id)
+        if candidate is None:
+            stored = exif_data.get("_dhash") if isinstance(exif_data, dict) else None
+            if isinstance(stored, str) and len(stored) == 64:
+                candidate = stored
+                _cache_put(photo_id, candidate)
+            else:
+                candidate = await asyncio.to_thread(
+                    _hash_stored_photo, photo_id, thumb_path, original_path
+                )
         if not candidate:
             continue
         distance = hamming_distance_hex(target_hash, candidate)
@@ -492,6 +504,14 @@ async def find_near_duplicates(
 # 统一入口
 # ---------------------------------------------------------------------------
 
+_MIME_TO_FORMAT = {
+    "image/jpeg": "JPEG",
+    "image/png": "PNG",
+    "image/webp": "WEBP",
+    "image/gif": "GIF",
+}
+
+
 def _inspect_sync(storage, storage_path: str, filename: str) -> RuleResult:
     """同步版本的规则检查（Pillow 解码 + dhash + EXIF）。
 
@@ -502,15 +522,68 @@ def _inspect_sync(storage, storage_path: str, filename: str) -> RuleResult:
         return inspect_image_file(local_path, filename=filename)
 
 
+def _inspect_from_persisted_metadata(storage, photo: Photo) -> Optional[RuleResult]:
+    """当上传阶段已产出原图宽高/体积/MIME 且存在本地缩略图时，跳过从 COS 重拉 20MB 原图解码。
+
+    仍验证本地缩略图可读与全部尺寸/体积/格式/宽高比规则，并复用已算好的 _dhash 或对缩略图计算。
+    """
+    width = getattr(photo, "width", None)
+    height = getattr(photo, "height", None)
+    file_size = getattr(photo, "file_size", None)
+    mime_type = getattr(photo, "mime_type", None)
+    thumb_path = getattr(photo, "thumb_path", None)
+    if not (width and height and file_size and mime_type and thumb_path):
+        return None
+
+    result = RuleResult(
+        checked=True,
+        file_size=int(file_size),
+        width=int(width),
+        height=int(height),
+        image_format=_MIME_TO_FORMAT.get(str(mime_type).lower()),
+    )
+    if result.file_size < MIN_FILE_BYTES:
+        _file_hit(result, "file_too_small", "block", f"照片文件过小（{result.file_size} B）")
+    limit = int(settings.MAX_UPLOAD_SIZE or 0)
+    if limit > 0 and result.file_size > limit:
+        _file_hit(
+            result,
+            "file_too_large",
+            "block",
+            f"照片体积 {result.file_size / 1024 / 1024:.1f} MB 超过上限 {limit / 1024 / 1024:.1f} MB",
+        )
+    if result.image_format and result.image_format not in ALLOWED_IMAGE_FORMATS:
+        _file_hit(result, "file_unsupported_format", "block", f"不支持的图片格式：{result.image_format}")
+    if max(result.width, result.height) < int(MIN_LONG_EDGE):
+        _file_hit(result, "image_too_small", "warn", f"图片长边仅 {max(result.width, result.height)}px，展示质量不足")
+    ratio = max(result.width / result.height, result.height / result.width)
+    if ratio > MAX_ASPECT_RATIO:
+        _file_hit(result, "image_extreme_aspect", "warn", f"极端宽高比 {ratio:.1f}:1，请确认构图未被裁切")
+
+    stored_dhash = photo.exif_data.get("_dhash") if isinstance(photo.exif_data, dict) else None
+    if isinstance(stored_dhash, str) and len(stored_dhash) == 64:
+        result.dhash = stored_dhash
+        return result
+
+    with storage.local_copy(thumb_path) as local_thumb:
+        result.dhash = dhash_from_path(local_thumb)
+    return result
+
+
 async def run_rules(db: AsyncSession, photo: Photo) -> RuleResult:
     """对一张照片执行完整规则前置。绝不抛异常，失败降级为 warn 命中。"""
     result = RuleResult()
     try:
+        storage = get_storage()
         storage_path = photo.original_path or photo.thumb_path
         try:
-            result = await asyncio.to_thread(
-                _inspect_sync, get_storage(), storage_path, photo.filename
-            )
+            fast_result = await asyncio.to_thread(_inspect_from_persisted_metadata, storage, photo)
+            if fast_result is not None:
+                result = fast_result
+            else:
+                result = await asyncio.to_thread(
+                    _inspect_sync, storage, storage_path, photo.filename
+                )
         except (FileNotFoundError, OSError):
             result.checked = True
             result.add("file_missing", "block", "照片文件不存在或不可读")

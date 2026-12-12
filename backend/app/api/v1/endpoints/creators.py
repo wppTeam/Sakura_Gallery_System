@@ -104,6 +104,7 @@ async def _load_works(
         sort_by=sort_by,
         sort_order=sort_order,
     )
+    tags_map = await photo_crud.get_tags_for_photos(db, [photo.id for photo in photos])
     items = []
     for photo in photos:
         items.append(
@@ -111,6 +112,7 @@ async def _load_works(
                 db, photo,
                 redact=privacy.should_redact_for_viewer(photo, viewer),
                 uploader_username=user.username,
+                free_tags=tags_map.get(str(photo.id), []),
             )
         )
     return items, int(total or 0)
@@ -177,11 +179,17 @@ async def _load_collections(
             .all()
         )
         cover_map = {photo.id: photo for photo in cover_photos}
+        cover_tags_map = await photo_crud.get_tags_for_photos(
+            db, [photo.id for photo in cover_photos]
+        )
         for collection_id, photo_id in cover_ids.items():
             photo = cover_map.get(photo_id)
             if photo is not None:
                 covers[collection_id] = await serialize_photo(
-                    db, photo, uploader_username=user.username
+                    db,
+                    photo,
+                    uploader_username=user.username,
+                    free_tags=cover_tags_map.get(str(photo.id), []),
                 )
 
     cards: List[CreatorCollectionCard] = []

@@ -289,14 +289,57 @@ def _write_jpeg_with_limit(
     start_quality: int = 82,
     max_size_bytes: int = THUMBNAIL_MAX_BYTES,
 ) -> int:
-    """写 JPEG，按质量阶梯回退直到不超过 max_size_bytes。返回文件字节数。"""
+    """写渐进式 JPEG，按质量阶梯回退直到不超过 max_size_bytes。返回文件字节数。"""
     size = 0
     for quality in (start_quality, 78, 72, 66, 60, 52):
-        img.save(target_path, "JPEG", quality=quality, optimize=True)
+        img.save(target_path, "JPEG", quality=quality, optimize=True, progressive=True)
         size = os.path.getsize(target_path)
         if size <= max_size_bytes:
             return size
     return size
+
+
+def _save_thumbnail_from_image(
+    source_img: Image.Image,
+    thumb_path: str,
+    max_width: int = THUMBNAIL_LONG_EDGE,
+    quality: int = THUMBNAIL_QUALITY,
+    max_size_bytes: int = THUMBNAIL_MAX_BYTES,
+) -> tuple[str, int, int, Image.Image]:
+    img = _resize_long_edge(source_img, max_width)
+    Path(thumb_path).parent.mkdir(parents=True, exist_ok=True)
+    _write_jpeg_with_limit(img, thumb_path, start_quality=quality, max_size_bytes=max_size_bytes)
+    width, height = img.size
+    return thumb_path, width, height, img
+
+
+def _save_compressed_from_image(
+    source_img: Image.Image,
+    compressed_path: str,
+    max_size_bytes: int = COMPRESSED_MAX_BYTES,
+    max_long_edge: int = COMPRESSED_LONG_EDGE,
+) -> tuple[str, int, int, int, Image.Image]:
+    img = _resize_long_edge(source_img, max_long_edge)
+    Path(compressed_path).parent.mkdir(parents=True, exist_ok=True)
+
+    edge = max(img.size)
+    size = _write_jpeg_with_limit(
+        img,
+        compressed_path,
+        start_quality=COMPRESSED_QUALITY,
+        max_size_bytes=max_size_bytes,
+    )
+    while size > max_size_bytes and edge > 800:
+        edge = max(800, int(edge * 0.85))
+        img = _resize_long_edge(img, edge)
+        size = _write_jpeg_with_limit(
+            img,
+            compressed_path,
+            start_quality=70,
+            max_size_bytes=max_size_bytes,
+        )
+    width, height = img.size
+    return compressed_path, width, height, size, img
 
 
 def create_thumbnail(
@@ -320,11 +363,10 @@ def create_thumbnail(
         tuple: ``(thumb_path, thumb_width, thumb_height)``
     """
     img = _load_oriented(image_path)
-    img = _resize_long_edge(img, max_width)
-    Path(thumb_path).parent.mkdir(parents=True, exist_ok=True)
-    _write_jpeg_with_limit(img, thumb_path, start_quality=quality, max_size_bytes=max_size_bytes)
-    width, height = img.size
-    return thumb_path, width, height
+    out_path, width, height, _ = _save_thumbnail_from_image(
+        img, thumb_path, max_width=max_width, quality=quality, max_size_bytes=max_size_bytes
+    )
+    return out_path, width, height
 
 
 def create_compressed(
@@ -342,27 +384,63 @@ def create_compressed(
         tuple: ``(compressed_path, width, height, file_size_bytes)``
     """
     img = _load_oriented(image_path)
-    img = _resize_long_edge(img, max_long_edge)
-    Path(compressed_path).parent.mkdir(parents=True, exist_ok=True)
-
-    edge = max(img.size)
-    size = _write_jpeg_with_limit(
-        img,
-        compressed_path,
-        start_quality=COMPRESSED_QUALITY,
-        max_size_bytes=max_size_bytes,
+    out_path, width, height, size, _ = _save_compressed_from_image(
+        img, compressed_path, max_size_bytes=max_size_bytes, max_long_edge=max_long_edge
     )
-    while size > max_size_bytes and edge > 800:
-        edge = max(800, int(edge * 0.85))
-        img = _resize_long_edge(img, edge)
-        size = _write_jpeg_with_limit(
-            img,
-            compressed_path,
-            start_quality=70,
-            max_size_bytes=max_size_bytes,
+    return out_path, width, height, size
+
+
+def _generate_variants_from_image(
+    source_img: Image.Image,
+    output_dir: str,
+    stem: str,
+    sizes: Optional[Sequence[int]] = None,
+    webp_quality: int = VARIANT_WEBP_QUALITY,
+    jpeg_quality: int = VARIANT_JPEG_QUALITY,
+    force: bool = False,
+) -> tuple[Dict[int, Dict[str, Any]], Optional[Image.Image], Optional[Image.Image]]:
+    requested = tuple(sizes) if sizes else VARIANT_LONG_EDGES
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    img = source_img
+    native_long_edge = max(img.size)
+    targets = sorted({int(size) for size in requested if 0 < int(size) <= native_long_edge})
+    if not targets:
+        targets = [native_long_edge]
+
+    variants: Dict[int, Dict[str, Any]] = {}
+    img_1600: Optional[Image.Image] = None
+    img_640: Optional[Image.Image] = None
+    # 从大到小逐级缩放（避免每次从 6000px 原图重采样），同时缓存 ≤1600 / ≤640 供后续复用
+    for size in sorted(targets, reverse=True):
+        img = _resize_long_edge(img, size)
+        if img_1600 is None and max(img.size) <= COMPRESSED_LONG_EDGE:
+            img_1600 = img
+        if img_640 is None and max(img.size) <= THUMBNAIL_LONG_EDGE:
+            img_640 = img
+        webp_path = out_dir / f"{stem}_{size}.webp"
+        jpeg_path = out_dir / f"{stem}_{size}.jpg"
+        already_exists = (
+            not force
+            and webp_path.exists()
+            and jpeg_path.exists()
+            and webp_path.stat().st_size > 0
+            and jpeg_path.stat().st_size > 0
         )
-    width, height = img.size
-    return compressed_path, width, height, size
+        if not already_exists:
+            img.save(webp_path, "WEBP", quality=webp_quality, method=4)
+            img.save(jpeg_path, "JPEG", quality=jpeg_quality, optimize=True, progressive=True)
+        width, height = img.size
+        variants[size] = {
+            "width": width,
+            "height": height,
+            "webp": str(webp_path),
+            "jpeg": str(jpeg_path),
+            "webp_bytes": os.path.getsize(webp_path),
+            "jpeg_bytes": os.path.getsize(jpeg_path),
+        }
+    return variants, img_1600, img_640
 
 
 def generate_variants(
@@ -384,42 +462,17 @@ def generate_variants(
     Returns:
         dict: ``{size: {"width", "height", "webp", "jpeg", "webp_bytes", "jpeg_bytes"}}``
     """
-    requested = tuple(sizes) if sizes else VARIANT_LONG_EDGES
     stem = photo_uuid or Path(image_path).stem
-    out_dir = Path(output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     img = _load_oriented(image_path)
-    native_long_edge = max(img.size)
-    targets = sorted({int(size) for size in requested if 0 < int(size) <= native_long_edge})
-    if not targets:
-        targets = [native_long_edge]
-
-    variants: Dict[int, Dict[str, Any]] = {}
-    # 从大到小逐级缩放（避免每次从 6000px 原图重采样）
-    for size in sorted(targets, reverse=True):
-        img = _resize_long_edge(img, size)
-        webp_path = out_dir / f"{stem}_{size}.webp"
-        jpeg_path = out_dir / f"{stem}_{size}.jpg"
-        already_exists = (
-            not force
-            and webp_path.exists()
-            and jpeg_path.exists()
-            and webp_path.stat().st_size > 0
-            and jpeg_path.stat().st_size > 0
-        )
-        if not already_exists:
-            img.save(webp_path, "WEBP", quality=webp_quality, method=4)
-            img.save(jpeg_path, "JPEG", quality=jpeg_quality, optimize=True)
-        width, height = img.size
-        variants[size] = {
-            "width": width,
-            "height": height,
-            "webp": str(webp_path),
-            "jpeg": str(jpeg_path),
-            "webp_bytes": os.path.getsize(webp_path),
-            "jpeg_bytes": os.path.getsize(jpeg_path),
-        }
+    variants, _, _ = _generate_variants_from_image(
+        img,
+        output_dir,
+        stem=stem,
+        sizes=sizes,
+        webp_quality=webp_quality,
+        jpeg_quality=jpeg_quality,
+        force=force,
+    )
     return variants
 
 
@@ -480,16 +533,20 @@ def create_redacted_images(
     return results
 
 
-def _build_placeholder(image_path: str) -> tuple[str, str]:
-    """生成 20px 内联占位图 data URI 与主色，用于消除加载跳动。"""
-    img = _load_oriented(image_path)
-    img = _resize_long_edge(img, LQIP_LONG_EDGE)
+def _build_placeholder_from_image(source_img: Image.Image) -> tuple[str, str]:
+    """从内存中的图像生成 20px 内联占位图 data URI 与主色，避免重复解码原图。"""
+    img = _resize_long_edge(source_img, LQIP_LONG_EDGE)
     buffer = io.BytesIO()
     img.save(buffer, "WEBP", quality=LQIP_QUALITY, method=4)
     data_uri = "data:image/webp;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
     color_img = img.resize((1, 1), Image.Resampling.BILINEAR)
     red, green, blue = color_img.getpixel((0, 0))[:3]
     return data_uri, "#{:02x}{:02x}{:02x}".format(red, green, blue)
+
+
+def _build_placeholder(image_path: str) -> tuple[str, str]:
+    """生成 20px 内联占位图 data URI 与主色，用于消除加载跳动。"""
+    return _build_placeholder_from_image(_load_oriented(image_path))
 
 
 def create_lqip(image_path: str) -> str:
@@ -597,30 +654,57 @@ def process_uploaded_image(
         results["exif_data"] = exif_data
         results["captured_at"] = extract_date_taken(exif_data)
 
-        # 3. 缩略图（长边 640，等比不裁切）
+        # 3–6. 单次解码原图，按 2400 → 1600 → 1080 → 640 → 320 → 20px 级联下采样，
+        # 避免对 24MP 原图重复解码 4 次造成 CPU 与 512m 内存峰值翻倍。
         derived_dir = Path(output_dir) if output_dir else (Path(settings.UPLOAD_DIR) / "thumbnails")
         derived_dir.mkdir(parents=True, exist_ok=True)
 
         thumb_path = derived_dir / f"{photo_uuid}_thumb.jpg"
-        if force or not thumb_path.exists() or thumb_path.stat().st_size == 0:
-            create_thumbnail(original_path, str(thumb_path))
-        results["thumb_path"] = str(thumb_path)
-
-        # 4. 压缩图（长边 ≤1600）：始终生成，避免详情页直接拉十几 MB 原图
         compressed_path = derived_dir / f"{photo_uuid}_compressed.jpg"
-        if force or not compressed_path.exists() or compressed_path.stat().st_size == 0:
-            create_compressed(original_path, str(compressed_path))
+        need_thumb = force or not thumb_path.exists() or thumb_path.stat().st_size == 0
+        need_compressed = force or not compressed_path.exists() or compressed_path.stat().st_size == 0
+
+        base_img: Optional[Image.Image] = None
+        img_1600: Optional[Image.Image] = None
+        img_640: Optional[Image.Image] = None
+
+        if variants_dir or need_compressed or need_thumb or generate_placeholder:
+            base_img = _load_oriented(original_path)
+
+        if variants_dir and base_img is not None:
+            variants, img_1600, img_640 = _generate_variants_from_image(
+                base_img, variants_dir, stem=photo_uuid, force=force
+            )
+            results["variants"] = variants
+
+        # 压缩图（长边 ≤1600）：复用已下采样的 1600px 图，再立刻释放超大原图对象
+        if need_compressed and base_img is not None:
+            comp_source = img_1600 if img_1600 is not None else base_img
+            _, _, _, _, img_1600 = _save_compressed_from_image(comp_source, str(compressed_path))
         results["compressed_path"] = str(compressed_path)
 
-        # 5. LQIP 内联占位图
-        if generate_placeholder:
-            placeholder = create_lqip_meta(original_path)
-            results["lqip"] = placeholder["lqip"]
-            results["lqip_color"] = placeholder["color"]
-            exif_data["_lqip"] = placeholder["lqip"]
-            exif_data["_lqip_color"] = placeholder["color"]
+        # 缩略图（长边 640）：复用已下采样的 640px 或 1600px 图
+        if need_thumb and base_img is not None:
+            thumb_source = img_640 or img_1600 or base_img
+            _, _, _, img_640 = _save_thumbnail_from_image(thumb_source, str(thumb_path))
+        results["thumb_path"] = str(thumb_path)
 
-        # 5.6 视觉签名：缩略图 dhash，供「视觉相似」检索使用（失败不影响上传）
+        # 提前释放完整原图内存，后续 LQIP 只用 640px 小图
+        lqip_source = img_640 or img_1600 or base_img
+        base_img = None
+        img_1600 = None
+
+        # LQIP 内联占位图
+        if generate_placeholder and lqip_source is not None:
+            lqip_uri, lqip_color = _build_placeholder_from_image(lqip_source)
+            results["lqip"] = lqip_uri
+            results["lqip_color"] = lqip_color
+            exif_data["_lqip"] = lqip_uri
+            exif_data["_lqip_color"] = lqip_color
+        lqip_source = None
+        img_640 = None
+
+        # 视觉签名：缩略图 dhash，供「视觉相似」与审核查重使用（失败不影响上传）
         try:
             from app.services.visual_similarity import compute_dhash
 
@@ -632,7 +716,7 @@ def process_uploaded_image(
         except Exception:  # noqa: BLE001 - 签名是锦上添花
             pass
 
-        # 5.5 樱色光谱：用缩略图采样主色，供「光谱」策展使用（失败不影响上传）
+        # 樱色光谱：用缩略图采样主色，供「光谱」策展使用（失败不影响上传）
         try:
             from app.services.spectrum import classify_image
 
@@ -645,13 +729,6 @@ def process_uploaded_image(
                 exif_data["_spectrum"] = spectrum
         except Exception:  # noqa: BLE001 - 采样是锦上添花
             pass
-
-        # 6. 响应式变体（仅显式要求时生成；需要端点/存储层配合才能对外提供 URL）
-        if variants_dir:
-            variants = generate_variants(
-                original_path, variants_dir, photo_uuid=photo_uuid, force=force
-            )
-            results["variants"] = variants
 
     except Exception as exc:  # noqa: BLE001 - 上传流程不应因单图失败而整体失败
         if strict:

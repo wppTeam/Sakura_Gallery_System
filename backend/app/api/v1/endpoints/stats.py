@@ -5,7 +5,7 @@ from typing import Any, List
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import func, desc, select
+from sqlalchemy import func, desc, select, update
 from app.core import deps
 from app.models.photo import Photo
 from app.models.tag import Tag, PhotoTag
@@ -13,9 +13,23 @@ from app.models.user import User
 
 router = APIRouter()
 
-# 简单的内存级防刷缓存: {(ip, photo_id): last_view_time}
+# 有界内存级防刷缓存: {(ip, photo_id): last_view_time}
 _view_cache: dict[tuple[str, str], datetime] = {}
 VIEW_COOLDOWN_MINUTES = 5
+VIEW_CACHE_MAX_SIZE = 10_000
+
+
+def _prune_view_cache(now: datetime) -> None:
+    if len(_view_cache) < VIEW_CACHE_MAX_SIZE:
+        return
+    cutoff = now - timedelta(minutes=VIEW_COOLDOWN_MINUTES)
+    expired = [k for k, ts in _view_cache.items() if ts < cutoff]
+    for k in expired:
+        _view_cache.pop(k, None)
+    if len(_view_cache) >= VIEW_CACHE_MAX_SIZE:
+        evict = max(1, VIEW_CACHE_MAX_SIZE // 4)
+        for k in list(_view_cache.keys())[:evict]:
+            _view_cache.pop(k, None)
 
 
 def _get_client_ip(request: Request) -> str:
@@ -33,6 +47,7 @@ def _should_count_view(client_ip: str, photo_id: str) -> bool:
     last_view = _view_cache.get(key)
 
     if last_view is None:
+        _prune_view_cache(now)
         _view_cache[key] = now
         return True
 
@@ -62,11 +77,17 @@ async def increment_view(
     if not _should_count_view(client_ip, photo_id):
         return {"message": "View count not incremented (cooldown)", "views": photo.views or 0}
 
-    # 使用 coalesce 处理可能的 None 值
-    current_views = photo.views if photo.views is not None else 0
-    photo.views = current_views + 1
+    # 原子自增，避免并发读改写丢计数（AGENTS.md §3）
+    await db.execute(
+        update(Photo)
+        .where(Photo.id == photo_id)
+        .values(views=func.coalesce(Photo.views, 0) + 1)
+    )
     await db.commit()
-    return {"message": "View count incremented", "views": photo.views}
+    updated_views = (
+        await db.execute(select(Photo.views).where(Photo.id == photo_id))
+    ).scalar_one_or_none()
+    return {"message": "View count incremented", "views": int(updated_views or 0)}
 
 @router.get("/dashboard")
 async def get_dashboard_stats(
