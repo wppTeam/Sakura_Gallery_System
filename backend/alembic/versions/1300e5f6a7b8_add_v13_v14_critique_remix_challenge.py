@@ -1,7 +1,7 @@
 """add v1.3 photo_critiques and v1.4 remix/challenge columns
 
-Revision ID: d4e5f6a7b8c9
-Revises: c3d4e5f6a7b8
+Revision ID: 1300e5f6a7b8
+Revises: 1200a1b2c3d4
 Create Date: 2026-12-13
 """
 from __future__ import annotations
@@ -9,8 +9,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "d4e5f6a7b8c9"
-down_revision = "c3d4e5f6a7b8"
+revision = "1300e5f6a7b8"
+down_revision = "1200a1b2c3d4"
 branch_labels = None
 depends_on = None
 

@@ -14,6 +14,7 @@
       <nav class="desktop-nav" aria-label="主导航">
         <RouterLink class="nav-link" :class="{ 'is-active': isExplore }" to="/explore">探索</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isCollections }" to="/collections">专题</RouterLink>
+        <RouterLink class="nav-link" :class="{ 'is-active': isChallenges }" to="/challenges">征集</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isSpectrum }" to="/spectrum">光谱</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isCreators }" to="/creators">创作者</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isAigcGallery }" to="/aigc">AI 作品</RouterLink>
@@ -127,8 +128,11 @@
           <RouterLink class="drawer-link" to="/collections" @click="closeDrawer">
             <span class="drawer-num">02</span>专题
           </RouterLink>
+          <RouterLink class="drawer-link" to="/challenges" @click="closeDrawer">
+            <span class="drawer-num">03</span>主题征集
+          </RouterLink>
           <RouterLink class="drawer-link" to="/spectrum" @click="closeDrawer">
-            <span class="drawer-num">03</span>光谱
+            <span class="drawer-num">04</span>光谱
           </RouterLink>
           <RouterLink class="drawer-link" to="/creators" @click="closeDrawer">
             <span class="drawer-num">04</span>创作者
@@ -209,6 +213,7 @@ const drawerEl = ref<HTMLElement | null>(null)
 
 const isExplore = computed(() => route.path.startsWith('/explore'))
 const isCollections = computed(() => route.path.startsWith('/collections'))
+const isChallenges = computed(() => route.path.startsWith('/challenges'))
 const isSpectrum = computed(() => route.path.startsWith('/spectrum'))
 const isCreators = computed(() => route.path.startsWith('/creators') || route.path.startsWith('/u/'))
 const isAigcGallery = computed(() => route.path === '/aigc')

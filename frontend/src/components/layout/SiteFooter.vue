@@ -30,6 +30,7 @@
         <div class="foot-col">
           <h2 class="foot-head">参与</h2>
           <RouterLink class="foot-link" to="/upload">投稿</RouterLink>
+          <RouterLink class="foot-link" to="/challenges">主题征集</RouterLink>
           <RouterLink class="foot-link" to="/open-api">开源 API</RouterLink>
           <a class="foot-link" :href="REPO_URL" target="_blank" rel="noopener noreferrer">开源仓库</a>
           <a class="foot-link" :href="`${REPO_URL}/blob/master/AGENTS.md`" target="_blank" rel="noopener noreferrer">开发指南</a>

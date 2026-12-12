@@ -15,8 +15,12 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import tempfile
+import uuid
+from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import (
     APIRouter,
@@ -32,20 +36,29 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
-from app.core.deps import get_current_user, get_db
+from app.core.deps import get_current_user, get_db, get_optional_current_user
+from app.crud import photo as photo_crud
 from app.models.aigc_generation import AIGCGeneration
+from app.models.collection import Collection, CollectionPhoto
+from app.models.photo import Photo
 from app.models.user import User
 from app.schemas.aigc_generation import (
     AigcConfigResponse,
+    AigcDirectPublishRequest,
+    AigcDirectPublishResponse,
     AigcGenerationCreate,
     AigcGenerationListResponse,
     AigcGenerationResponse,
     AigcPromptPolishRequest,
     AigcPromptPolishResponse,
     AigcQuotaResponse,
+    AigcRemixCreate,
     AigcSizeOption,
+    LineageWorkBrief,
+    PhotoLineageResponse,
 )
 from app.services import aigc_generation as aigc_service
 from app.services import aigc_prompt, aigc_quota
@@ -54,12 +67,57 @@ from app.services.aigc_generation import (
     run_generation,
     size_dimensions,
 )
+from app.services.image_processing import process_uploaded_image
+from app.services.licenses import allows_remix, normalize_license
+from app.services.moderation_worker import enqueue_moderation
+from app.services.notification import notify_user
+from app.services.storage import direct_media_url, get_storage
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
 router = APIRouter()
+lineage_router = APIRouter()
 limiter = Limiter(key_func=get_remote_address)
+
+REMIX_PRESETS: dict[str, dict[str, str]] = {
+    "anime": {
+        "key": "anime",
+        "label": "二次元樱花动画风",
+        "desc": "新海诚通透天空、柔和丁达尔光线与动漫细腻赛璐璐质感",
+        "prompt_suffix": "新海诚二次元动画电影风格，清透晴空与柔和丁达尔逆光，细腻手绘建筑细节，樱花粉高光点缀",
+    },
+    "sakura_bloom": {
+        "key": "sakura_bloom",
+        "label": "樱花满开春日限定",
+        "desc": "校园瞬间覆满盛放樱花与微风飘落花瓣",
+        "prompt_suffix": "春日盛放的樱花树与随风飘落的淡粉色花瓣，清柔日光，日系校园胶片色调，唯美浪漫",
+    },
+    "first_snow": {
+        "key": "first_snow",
+        "label": "北化初雪冬日静谧",
+        "desc": "银装素裹的北化校园、清冷蓝调与暖黄路灯",
+        "prompt_suffix": "冬日初雪覆盖校园屋檐与树梢，柔和雪花飘落，冷蓝雪影与温暖路灯光晕形成治愈对比",
+    },
+    "watercolor": {
+        "key": "watercolor",
+        "label": "日系水彩手绘插画",
+        "desc": "纸纹晕染、明信片质感水彩画风",
+        "prompt_suffix": "精致透明水彩手绘插画，保留水彩纸纹与颜料自然晕染边缘，明信片配色，温柔治愈",
+    },
+    "cyber_night": {
+        "key": "cyber_night",
+        "label": "霓虹夜色校园",
+        "desc": "雨后倒影、星夜霓虹与青春赛博光感",
+        "prompt_suffix": "细雨微湿的校园夜色，温柔樱粉与靛青霓虹光斑映照路面，电影感浅景深，精致光影",
+    },
+    "custom": {
+        "key": "custom",
+        "label": "自定义风格",
+        "desc": "自由输入你的二次创作氛围描述",
+        "prompt_suffix": "",
+    },
+}
 
 _SIZE_LABELS = {
     "square": ("方图", "1:1"),
@@ -99,6 +157,8 @@ def _to_response(generation: AIGCGeneration) -> AigcGenerationResponse:
         status=generation.status,  # type: ignore[arg-type]
         model=generation.model_id,
         quota_source=generation.quota_source or "daily",  # type: ignore[arg-type]
+        source_photo_id=getattr(generation, "source_photo_id", None),
+        style_preset=getattr(generation, "style_preset", None),
         image_url=_image_url(generation),
         error=generation.error,
         latency_ms=generation.latency_ms,
@@ -337,3 +397,393 @@ async def delete_generation(
             logger.warning("failed to remove generated file %s", path)
     await db.delete(generation)
     await db.commit()
+
+
+# ---------------------------------------------------------------------------
+# v1.4 C6：校园实景 AI Remix（二创衍生）+ 服务端直发 + 血缘谱系
+# ---------------------------------------------------------------------------
+
+
+@router.get("/remix-presets", summary="获取校园二创风格预设列表")
+async def list_remix_presets():
+    return {
+        "items": [
+            {"key": v["key"], "label": v["label"], "desc": v["desc"]}
+            for v in REMIX_PRESETS.values()
+        ]
+    }
+
+
+def _pick_remix_size(photo: Photo, requested: Optional[str]) -> str:
+    if requested and requested in settings.AIGC_IMAGE_SIZES:
+        return requested
+    w = photo.width or 0
+    h = photo.height or 0
+    if w > 0 and h > 0:
+        ratio = w / h
+        if ratio > 1.15 and "landscape" in settings.AIGC_IMAGE_SIZES:
+            return "landscape"
+        if ratio < 0.85 and "portrait" in settings.AIGC_IMAGE_SIZES:
+            return "portrait"
+    return "square" if "square" in settings.AIGC_IMAGE_SIZES else next(iter(settings.AIGC_IMAGE_SIZES))
+
+
+@router.post(
+    "/remix",
+    response_model=AigcGenerationResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="C6：对允许二次创作的校园作品发起 AI Remix",
+)
+@limiter.limit("3/minute")
+async def create_remix_generation(
+    request: Request,
+    payload: AigcRemixCreate,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AigcGenerationResponse:
+    if not aigc_service.generation_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI 创作台暂未开启（未配置生图渠道）",
+        )
+
+    source = await db.get(Photo, payload.source_photo_id)
+    if source is None or source.status != "approved":
+        raise HTTPException(status_code=404, detail="源作品不存在或尚未公开发布")
+    if (source.privacy_level or "normal") == "sensitive":
+        raise HTTPException(status_code=403, detail="含可识别人像的隐私保护作品不支持 AI 二创")
+    if not allows_remix(source.license):
+        raise HTTPException(
+            status_code=403,
+            detail="该作品授权协议为「保留所有权利」，不允许二次创作",
+        )
+
+    preset_key = (payload.style_preset or "anime").strip().lower()
+    if preset_key not in REMIX_PRESETS:
+        raise HTTPException(status_code=400, detail="不支持的二创风格预设")
+    preset = REMIX_PRESETS[preset_key]
+    custom = (payload.custom_prompt or "").strip()
+    if preset_key == "custom" and len(custom) < 2:
+        raise HTTPException(status_code=400, detail="自定义风格请至少填写 2 个字的描述")
+
+    try:
+        quota_source = await aigc_quota.resolve_quota_source(db, current_user)
+    except aigc_quota.QuotaExhausted as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+        ) from exc
+
+    exif = source.exif_data if isinstance(source.exif_data, dict) else {}
+    scene_hint = (
+        str(exif.get("_ai_caption") or "").strip()
+        or str(source.description or "").strip()
+        or str(source.title or "北京化工大学校园风景").strip()
+    )
+    campus_hint = f"{source.campus}，" if source.campus else "北京化工大学校园，"
+    style_bits = [bit for bit in (preset["prompt_suffix"], custom) if bit]
+    combined_prompt = f"以{campus_hint}{scene_hint[:110]}为灵感进行二次创作；风格要求：{'，'.join(style_bits)}"
+    combined_prompt = combined_prompt[:_PROMPT_MAX]
+
+    size_key = _pick_remix_size(source, payload.size)
+    width, height = size_dimensions(size_key)
+
+    generation = AIGCGeneration(
+        user_id=current_user.id,
+        prompt=combined_prompt,
+        size_key=size_key,
+        source_photo_id=source.id,
+        style_preset=preset_key,
+        status="queued",
+        provider="dashscope",
+        model_id=settings.AIGC_IMAGE_MODEL,
+        quota_source=quota_source,
+        width=width,
+        height=height,
+    )
+    db.add(generation)
+    await db.commit()
+    await db.refresh(generation)
+
+    background_tasks.add_task(run_generation, generation.id)
+    return _to_response(generation)
+
+
+@router.post(
+    "/generations/{generation_id}/publish",
+    response_model=AigcDirectPublishResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="服务端直发 AI 生成草稿为 AIGC 作品（零二次上传流量）",
+)
+async def publish_generation_direct(
+    generation_id: str,
+    payload: AigcDirectPublishRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AigcDirectPublishResponse:
+    generation = await db.get(AIGCGeneration, generation_id)
+    if generation is None:
+        raise HTTPException(status_code=404, detail="生成记录不存在")
+    _assert_owner_or_admin(generation, current_user)
+    if generation.status != "succeeded" or not generation.image_path:
+        raise HTTPException(status_code=400, detail="草稿尚未生成完成，无法发布")
+
+    draft_path = Path(settings.UPLOAD_DIR) / generation.image_path
+    if not draft_path.is_file():
+        raise HTTPException(status_code=404, detail="草稿文件已过期清理，请重新生成")
+
+    source_photo: Optional[Photo] = None
+    if generation.source_photo_id:
+        source_photo = await db.get(Photo, generation.source_photo_id)
+        if source_photo is None or source_photo.status != "approved":
+            raise HTTPException(status_code=400, detail="源作品已不可用，无法发布二创")
+        if not payload.consent_confirmed:
+            raise HTTPException(
+                status_code=400,
+                detail="图生图/二创作品必须确认遵循原作者署名与许可条款",
+            )
+
+    try:
+        chosen_license = normalize_license(payload.license or "CC-BY-4.0") or "CC-BY-4.0"
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Share-Alike 约束：源作品为 CC-BY-SA-4.0 时，衍生作品自动沿用 CC-BY-SA-4.0
+    if source_photo is not None and source_photo.license == "CC-BY-SA-4.0":
+        chosen_license = "CC-BY-SA-4.0"
+
+    ext = f".{(generation.image_format or 'png').lower().lstrip('.')}"
+    photo_uuid = str(uuid.uuid4())
+    temp_dir = tempfile.mkdtemp(prefix="buct-aigc-publish-")
+    try:
+        staged_original = str(Path(temp_dir) / f"{photo_uuid}{ext}")
+        await run_in_threadpool(shutil.copy2, str(draft_path), staged_original)
+        processing = await run_in_threadpool(
+            process_uploaded_image, staged_original, photo_uuid, temp_dir
+        )
+        stored_media = await run_in_threadpool(
+            get_storage().persist_photo_files,
+            photo_uuid,
+            staged_original,
+            processing.get("thumb_path"),
+            processing.get("compressed_path"),
+            processing.get("variants") or {},
+        )
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+    stored_exif: dict[str, Any] = dict(processing.get("exif_data") or {})
+    variant_meta = {
+        str(size): {"width": info.get("width"), "height": info.get("height")}
+        for size, info in (stored_media.variants or {}).items()
+    }
+    if variant_meta:
+        stored_exif["_variants"] = variant_meta
+    if processing.get("spectrum"):
+        stored_exif["_spectrum"] = processing["spectrum"]
+
+    aigc_meta: dict[str, Any] = {
+        "model": generation.model_id,
+        "provider": generation.provider or "dashscope",
+        "prompt": generation.prompt,
+        "prompt_public": bool(payload.prompt_public),
+        "declared_at": datetime.utcnow().isoformat() + "Z",
+        "generation_id": generation.id,
+    }
+    if source_photo is not None:
+        aigc_meta["source_work_id"] = source_photo.id
+        aigc_meta["style_preset"] = generation.style_preset or "anime"
+        aigc_meta["consent_confirmed"] = True
+
+    default_title = (
+        f"{source_photo.title or '校园作品'} · AI 二创"
+        if source_photo is not None
+        else f"AI 创作 · {generation.prompt[:18]}"
+    )
+    author_name = current_user.display_name or current_user.username or "视觉百花创作者"
+
+    photo = await photo_crud.create_photo(
+        db,
+        {
+            "id": photo_uuid,
+            "filename": f"sakura-ai-{photo_uuid[:8]}{ext}",
+            "title": (payload.title or "").strip() or default_title,
+            "author": author_name,
+            "original_path": stored_media.original_path,
+            "thumb_path": stored_media.thumb_path,
+            "compressed_path": stored_media.compressed_path,
+            "width": processing.get("width") or generation.width,
+            "height": processing.get("height") or generation.height,
+            "file_size": stored_media.file_size,
+            "mime_type": aigc_service.image_media_type(generation.image_format),
+            "exif_data": stored_exif,
+            "description": (payload.description or "").strip() or None,
+            "season": source_photo.season if source_photo else None,
+            "campus": source_photo.campus if source_photo else None,
+            "status": "pending",
+            "processing_status": "pending" if settings.MODERATION_ENABLED else "manual",
+            "is_aigc": True,
+            "aigc_label": "AI 生成",
+            "aigc_meta": aigc_meta,
+            "label_written": False,
+            "license": chosen_license,
+            "palette_colors": processing.get("palette_colors") or None,
+        },
+        str(current_user.id),
+    )
+
+    # 可选加入主题征集
+    if payload.challenge_slug:
+        col = (
+            await db.execute(
+                select(Collection).where(
+                    Collection.slug == payload.challenge_slug.strip(),
+                    Collection.kind == "challenge",
+                    Collection.status == "published",
+                )
+            )
+        ).scalars().first()
+        if col is not None:
+            now = datetime.utcnow()
+            if col.challenge_ends_at is None or col.challenge_ends_at >= now:
+                max_pos = (
+                    await db.execute(
+                        select(func.coalesce(func.max(CollectionPhoto.position), -1)).where(
+                            CollectionPhoto.collection_id == col.id
+                        )
+                    )
+                ).scalar_one()
+                db.add(
+                    CollectionPhoto(
+                        collection_id=col.id,
+                        photo_id=photo.id,
+                        position=int(max_pos) + 1,
+                    )
+                )
+
+    if source_photo is not None and source_photo.uploader_id and source_photo.uploader_id != current_user.id:
+        await notify_user(
+            db,
+            user_id=source_photo.uploader_id,
+            title="你的作品收到了新的 AI 二创",
+            content=f"{author_name} 基于你的《{source_photo.title or '作品'}》创作了衍生作品，审核通过后将在作品详情页展示血缘联动。",
+            type="system",
+            related_id=source_photo.id,
+        )
+
+    await db.commit()
+
+    if settings.MODERATION_ENABLED:
+        await enqueue_moderation(db, background_tasks, photo.id)
+
+    return AigcDirectPublishResponse(
+        photo_id=photo.id,
+        status=photo.status,
+        license=photo.license,
+        source_work_id=source_photo.id if source_photo else None,
+        message="已提交发布并进入合规审核队列",
+    )
+
+
+def _lineage_brief(photo: Photo, user_map: dict[str, User]) -> LineageWorkBrief:
+    u = user_map.get(photo.uploader_id) if photo.uploader_id else None
+    meta = photo.aigc_meta if isinstance(photo.aigc_meta, dict) else {}
+    thumb = (
+        direct_media_url(f"variants/{photo.id}_640.webp", content_type="image/webp")
+        or direct_media_url(f"thumbnails/{photo.id}_thumb.jpg", content_type="image/jpeg")
+        or f"/api/v1/photos/{photo.id}/image/thumbnail"
+    )
+    return LineageWorkBrief(
+        id=photo.id,
+        title=photo.title or photo.filename or "未命名作品",
+        author=(u.display_name or u.username) if u else (photo.author or "视觉百花创作者"),
+        author_username=u.username if u else None,
+        license=photo.license,
+        is_aigc=bool(photo.is_aigc),
+        style_preset=str(meta.get("style_preset")) if meta.get("style_preset") else None,
+        thumb_url=thumb,
+        likes_count=int(photo.likes_count or 0),
+        published_at=photo.published_at or photo.created_at,
+    )
+
+
+@lineage_router.get(
+    "/{photo_id}/lineage",
+    response_model=PhotoLineageResponse,
+    summary="获取作品的原作 ↔ AI 二创衍生谱系",
+)
+async def get_photo_lineage(
+    photo_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_current_user),
+) -> PhotoLineageResponse:
+    photo = await db.get(Photo, photo_id)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="作品不存在")
+    is_owner_or_admin = bool(
+        current_user is not None
+        and (
+            current_user.id == photo.uploader_id
+            or getattr(current_user, "role", None) in ("admin", "auditor")
+        )
+    )
+    if photo.status != "approved" and not is_owner_or_admin:
+        raise HTTPException(status_code=404, detail="作品不存在")
+
+    source_work_obj: Optional[Photo] = None
+    meta = photo.aigc_meta if isinstance(photo.aigc_meta, dict) else {}
+    src_id = meta.get("source_work_id")
+    if isinstance(src_id, str) and src_id.strip():
+        cand = await db.get(Photo, src_id.strip())
+        if (
+            cand is not None
+            and cand.status == "approved"
+            and (cand.privacy_level or "normal") != "sensitive"
+        ):
+            source_work_obj = cand
+
+    # 查找所有公开的 AIGC 衍生作品（跨 SQLite & PG 兼容：只拉 approved AIGC 作品，量级轻）
+    aigc_rows = (
+        await db.execute(
+            select(Photo)
+            .where(
+                Photo.is_aigc.is_(True),
+                Photo.status == "approved",
+                func.coalesce(Photo.privacy_level, "normal") != "sensitive",
+                Photo.id != photo.id,
+            )
+            .order_by(func.coalesce(Photo.published_at, Photo.created_at).desc())
+            .limit(200)
+        )
+    ).scalars().all()
+    remixes_objs = [
+        p
+        for p in aigc_rows
+        if isinstance(p.aigc_meta, dict) and p.aigc_meta.get("source_work_id") == photo.id
+    ][:12]
+
+    uid_set = {
+        p.uploader_id
+        for p in ([source_work_obj] if source_work_obj else []) + remixes_objs
+        if p.uploader_id
+    }
+    user_map: dict[str, User] = {}
+    if uid_set:
+        users = (
+            await db.execute(select(User).where(User.id.in_(list(uid_set))))
+        ).scalars().all()
+        user_map = {u.id: u for u in users}
+
+    can_remix = bool(
+        photo.status == "approved"
+        and (photo.privacy_level or "normal") != "sensitive"
+        and allows_remix(photo.license)
+    )
+
+    return PhotoLineageResponse(
+        photo_id=photo.id,
+        allows_remix=can_remix,
+        source_work=_lineage_brief(source_work_obj, user_map) if source_work_obj else None,
+        remixes=[_lineage_brief(p, user_map) for p in remixes_objs],
+    )

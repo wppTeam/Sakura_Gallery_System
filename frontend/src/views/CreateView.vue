@@ -339,7 +339,7 @@ import {
   getAigcQuota,
   listAigcGenerations,
   polishAigcPrompt,
-  publishAigcDraft,
+  publishGenerationDirect,
   type AigcConfig,
   type AigcGeneration,
   type AigcGenerationStatus,
@@ -841,7 +841,7 @@ function openPublish() {
 }
 
 async function submitPublish() {
-  if (!generation.value || !imageBlob.value) return
+  if (!generation.value) return
   const title = publishTitle.value.trim()
   if (!title) {
     message.warning('给作品起个标题再发布')
@@ -849,18 +849,17 @@ async function submitPublish() {
   }
   publishing.value = true
   try {
-    const result = await publishAigcDraft({
-      blob: imageBlob.value,
+    // v1.4：服务端直发草稿，免去浏览器重新上传数 MB PNG Blob
+    const result = await publishGenerationDirect(generation.value.id, {
       title,
-      prompt: prompt.value.trim(),
-      model: generation.value.model,
-      provider: '阿里云百炼',
       promptPublic: publishPromptPublic.value,
+      license: 'CC-BY-4.0',
+      consentConfirmed: true,
     })
     publishOpen.value = false
-    message.success('已提交，正在进入审核')
+    message.success('已直发提交，正在进入审核')
     rememberLastId(null)
-    await router.push(`/photo/${result.id}`)
+    await router.push(`/photo/${result.photo_id}`)
   } catch (error) {
     message.error(describeError(error, '发布失败，请稍后再试'))
   } finally {

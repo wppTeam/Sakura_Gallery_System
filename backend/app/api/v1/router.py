@@ -18,6 +18,7 @@ from app.api.v1.endpoints import (
     admin_search,
     admin_users,
     auth,
+    challenges,
     collections,
     community,
     favorites,
@@ -74,8 +75,13 @@ api_router.include_router(collections.photo_router, prefix="/photos", tags=["Col
 # Search endpoint (public, no auth required)
 api_router.include_router(search.router, prefix="", tags=["Search"])
 
-# 站内 AI 生图（AI 创作台）
+# 站内 AI 生图（AI 创作台 + C6 校园二创 Remix 与血缘谱系）
 api_router.include_router(aigc.router, prefix="/aigc", tags=["AI 创作台"])
+api_router.include_router(aigc.lineage_router, prefix="/photos", tags=["作品二创血缘"])
+
+# B5 主题征集与社区精选评审
+api_router.include_router(challenges.router, prefix="/challenges", tags=["主题征集"])
+api_router.include_router(challenges.admin_router, prefix="/admin/challenges", tags=["主题征集管理"])
 
 # 社区轻量互动（点赞 / 评论 / 关注）
 api_router.include_router(community.photo_community_router, prefix="/photos", tags=["Community"])

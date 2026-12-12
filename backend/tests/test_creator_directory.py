@@ -180,6 +180,7 @@ def test_directory_does_not_leak_identity(directory_client):
         assert set(item) == {
             "username",
             "display_name",
+            "buct_verified",
             "joined_at",
             "works_count",
             "views_total",

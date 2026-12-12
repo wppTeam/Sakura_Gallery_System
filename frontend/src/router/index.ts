@@ -100,6 +100,18 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: false },
       },
       {
+        path: 'challenges',
+        name: 'Challenges',
+        component: () => import('../views/ChallengesView.vue'),
+        meta: { requiresAuth: false },
+      },
+      {
+        path: 'challenges/:slug',
+        name: 'ChallengeDetail',
+        component: () => import('../views/ChallengeDetailView.vue'),
+        meta: { requiresAuth: false },
+      },
+      {
         path: 'terms',
         name: 'Terms',
         component: () => import('../views/LegalView.vue'),

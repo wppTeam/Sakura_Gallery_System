@@ -326,3 +326,84 @@ export async function publishAigcDraft(payload: PublishAigcPayload): Promise<Pub
   if (!id) throw new Error('发布失败：服务器未返回作品 ID')
   return { id, status: textOf(record.status), message: textOf(record.message) }
 }
+
+/* ------------------------------------------------------------------ */
+/* v1.4 C6：服务端直发草稿 + 校园实景 AI Remix + 血缘谱系                  */
+/* ------------------------------------------------------------------ */
+
+export interface RemixPreset {
+  key: string
+  label: string
+  desc: string
+}
+
+export interface LineageWorkBrief {
+  id: string
+  title: string
+  author: string
+  author_username: string | null
+  license: string | null
+  is_aigc: boolean
+  style_preset: string | null
+  thumb_url: string
+  likes_count: number
+  published_at: string | null
+}
+
+export interface PhotoLineage {
+  photo_id: string
+  allows_remix: boolean
+  source_work: LineageWorkBrief | null
+  remixes: LineageWorkBrief[]
+}
+
+export async function fetchRemixPresets(): Promise<RemixPreset[]> {
+  const data = await request.get<{ items?: RemixPreset[] }>('/api/v1/aigc/remix-presets')
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function createRemixGeneration(payload: {
+  sourcePhotoId: string
+  stylePreset: string
+  customPrompt?: string
+  size?: string
+}): Promise<AigcGeneration> {
+  const data = await request.post('/api/v1/aigc/remix', {
+    source_photo_id: payload.sourcePhotoId,
+    style_preset: payload.stylePreset,
+    custom_prompt: payload.customPrompt?.trim() || undefined,
+    size: payload.size || undefined,
+  })
+  const gen = normalizeAigcGeneration(data)
+  if (!gen) throw new Error('二创任务创建失败')
+  return gen
+}
+
+export async function publishGenerationDirect(
+  generationId: string,
+  payload: {
+    title?: string
+    description?: string
+    promptPublic?: boolean
+    license?: string
+    consentConfirmed?: boolean
+    challengeSlug?: string
+  },
+): Promise<{ photo_id: string; status: string; license: string | null; message: string }> {
+  return await request.post(
+    `/api/v1/aigc/generations/${encodeURIComponent(generationId)}/publish`,
+    {
+      title: payload.title?.trim() || undefined,
+      description: payload.description?.trim() || undefined,
+      prompt_public: payload.promptPublic ?? true,
+      license: payload.license || 'CC-BY-4.0',
+      consent_confirmed: payload.consentConfirmed ?? true,
+      challenge_slug: payload.challengeSlug || undefined,
+    },
+    { timeout: 60000 },
+  )
+}
+
+export async function fetchPhotoLineage(photoId: string): Promise<PhotoLineage> {
+  return await request.get<PhotoLineage>(`/api/v1/photos/${encodeURIComponent(photoId)}/lineage`)
+}

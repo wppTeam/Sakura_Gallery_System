@@ -362,12 +362,16 @@ def _photo_common_dict(photo: Photo, *, redact: bool = False) -> dict:
         "created_at": photo.created_at,
         "updated_at": photo.updated_at,
         # 开源协议、互动计数与 5 色灵感板
-        "license": photo.license,
-        "license_info": _license_info(photo.license),
-        "views": int(photo.views or 0),
-        "downloads": int(photo.downloads or 0),
-        "likes_count": int(photo.likes_count or 0),
-        "palette_colors": list(photo.palette_colors) if isinstance(photo.palette_colors, list) else [],
+        "license": getattr(photo, "license", None),
+        "license_info": _license_info(getattr(photo, "license", None)),
+        "views": int(getattr(photo, "views", 0) or 0),
+        "downloads": int(getattr(photo, "downloads", 0) or 0),
+        "likes_count": int(getattr(photo, "likes_count", 0) or 0),
+        "palette_colors": (
+            list(getattr(photo, "palette_colors", None))
+            if isinstance(getattr(photo, "palette_colors", None), list)
+            else []
+        ),
         # 首屏占位（内部存于 exif_data["_lqip"]，不随公开 EXIF 白名单泄漏）
         "lqip": _internal_exif(photo, "_lqip"),
         "lqip_color": _internal_exif(photo, "_lqip_color"),

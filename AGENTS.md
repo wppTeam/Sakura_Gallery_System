@@ -761,6 +761,20 @@ Body: {"model":"qwen-image-3.0-pro",
 - 在 async 端点/后台任务里直接执行 Pillow、boto3、同步文件 IO 等阻塞调用
 - 在 `main.ts` 里 `app.use(naive)` 全量注册组件（会打爆首屏体积）
 
-## 12. 路线图
+## 12. v1.2–v1.4 已落地功能概要（2026-12-13）
+
+- **v1.2 开源共享底座 + 传播三件套 + 轻社区**（迁移 `1200a1b2c3d4`）：
+  - 开源授权协议（`CC0` / `CC-BY-4.0` / `CC-BY-SA-4.0` / `BUCT-NC` / `ARR`）、原子 `downloads` 计数、5 色 `palette_colors`（存量回填 `backend/scripts/backfill_palette_colors.py`）、北化校园邮箱认证徽章（`POST /api/v1/user/buct-verify/{send-code,confirm}`）。
+  - 传播工具箱：前端 Canvas 明信片/壁纸/相框工坊（`FrameStudioModal.vue`）、5 色配色工具包（`PaletteKitCard.vue`）、开源随机一图 API（`GET /api/v1/open/random?format=json|redirect|svg` + `/open-api` 交互页）。
+  - 轻社区：公开点赞（`/photos/{id}/like`）、评论与回复（`/photos/{id}/comments`）、创作者关注（`/creators/{username}/follow`）、详情页快捷收入专辑（`POST /collections/{id}/photos/{photo_id}`）。
+- **v1.3 视觉原生 AI Agent**（迁移 `1300e5f6a7b8`）：
+  - 真 Function Calling / Tool-Use 视觉检索 Agent（`ai_client.chat_with_tools` + `agent_search/tool_agent.py` + `POST /api/v1/search/agent/stream` SSE 流式进度、支持 `#1..#12` 多轮指代与图+文混合搜；`VECTOR_MIN_SCORE=0.22` 去噪）。
+  - 看图策展与视觉审核闭环：策展助手自动拼接 `P01..P24` 编号缩略图 Contact Sheet 喂给 VLM 并支持多轮微调（`feedback` + `previous_photo_ids`）；二阶段审核复核 `_run_escalation` 传入图片；`GET /api/v1/admin/moderation/stats` 返回 AI vs 人工一致率/误杀/漏判统计。
+  - 按需 AI 摄影小助教（`GET/POST /api/v1/photos/{id}/critique`）：Pillow 影调直方图 + EXIF + VLM 结构化点评与后期调色参考，缓存于 `photo_critiques` 表。
+- **v1.4 校园二创 Remix 与主题征集**：
+  - 校园实景 AI Remix（`POST /api/v1/aigc/remix` + `POST /api/v1/aigc/generations/{id}/publish` 服务端直发草稿免二次上传 + `GET /api/v1/photos/{id}/lineage` 双向血缘谱系）：仅对允许二创且非敏感作品开放，自动继承 `CC-BY-SA-4.0` 并保留 AIGC 显/隐式标识。
+  - 主题征集与社区 L1 评审（`/challenges` + `/challenges/:slug` + `POST /api/v1/admin/challenges/{slug}/promote/{photo_id}`）：复用 `collections(kind='challenge')`，社区点赞榜单排序，管理员一键晋升优胜作品进 `featured-picks` 精选集并通知作者。
+
+## 13. 路线图
 
 分期时间表与验收标准见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。

@@ -75,6 +75,8 @@ class AigcGenerationResponse(BaseModel):
     status: Literal["queued", "running", "succeeded", "failed"]
     model: str
     quota_source: Literal["daily", "bonus", "unlimited"] = "daily"
+    source_photo_id: Optional[str] = None
+    style_preset: Optional[str] = None
     image_url: Optional[str] = None
     error: Optional[str] = None
     latency_ms: Optional[int] = None
@@ -87,3 +89,54 @@ class AigcGenerationListResponse(BaseModel):
     items: list[AigcGenerationResponse]
     total: int
     quota: AigcQuotaResponse
+
+
+class AigcRemixCreate(BaseModel):
+    """C6：基于允许二创的校园作品发起 AI 风格 Remix。"""
+
+    source_photo_id: str = Field(..., min_length=8, max_length=36)
+    style_preset: str = Field(
+        "anime",
+        description="anime / sakura_bloom / first_snow / watercolor / cyber_night / custom",
+    )
+    custom_prompt: Optional[str] = Field(None, max_length=200)
+    size: Optional[str] = Field(None, description="可选覆盖尺寸：square / landscape / portrait")
+
+
+class AigcDirectPublishRequest(BaseModel):
+    """服务端直发 AI 草稿（无需浏览器下载再重传数 MB Blob）。"""
+
+    title: Optional[str] = Field(None, max_length=200)
+    description: Optional[str] = Field(None, max_length=500)
+    prompt_public: bool = True
+    license: Optional[str] = Field("CC-BY-4.0", max_length=32)
+    consent_confirmed: bool = True
+    challenge_slug: Optional[str] = Field(None, max_length=80)
+
+
+class AigcDirectPublishResponse(BaseModel):
+    photo_id: str
+    status: str
+    license: Optional[str] = None
+    source_work_id: Optional[str] = None
+    message: str
+
+
+class LineageWorkBrief(BaseModel):
+    id: str
+    title: str
+    author: str
+    author_username: Optional[str] = None
+    license: Optional[str] = None
+    is_aigc: bool = False
+    style_preset: Optional[str] = None
+    thumb_url: str
+    likes_count: int = 0
+    published_at: Optional[datetime] = None
+
+
+class PhotoLineageResponse(BaseModel):
+    photo_id: str
+    allows_remix: bool = False
+    source_work: Optional[LineageWorkBrief] = None
+    remixes: list[LineageWorkBrief] = Field(default_factory=list)

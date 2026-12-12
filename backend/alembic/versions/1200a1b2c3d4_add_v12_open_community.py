@@ -1,6 +1,6 @@
 """add v1.2 open license, downloads, palette colors, BUCT badge, and community tables
 
-Revision ID: c3d4e5f6a7b8
+Revision ID: 1200a1b2c3d4
 Revises: b2c3d4e5f6a8
 Create Date: 2026-12-13 01:55:00.000000
 """
@@ -10,7 +10,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "c3d4e5f6a7b8"
+revision = "1200a1b2c3d4"
 down_revision = "b2c3d4e5f6a8"
 branch_labels = None
 depends_on = None

@@ -154,6 +154,12 @@
           :is-author="isAuthor"
         />
 
+        <WorkLineageCard
+          v-if="!detail.isRedacted && detail.status === 'approved'"
+          :work-id="detail.id"
+          @open-remix="remixOpen = true"
+        />
+
         <WorkComments v-if="detail.status === 'approved'" :work-id="detail.id" />
 
         <div class="detail-related">
@@ -166,6 +172,7 @@
         </div>
 
         <FrameStudioModal v-model:show="frameStudioOpen" :detail="detail" />
+        <RemixModal v-model:show="remixOpen" :detail="detail" />
 
         <n-modal
           v-model:show="collectOpen"
@@ -286,6 +293,8 @@ import DetailErrorState from '../components/detail/DetailErrorState.vue'
 import RelatedWorks from '../components/detail/RelatedWorks.vue'
 import WorkComments from '../components/detail/WorkComments.vue'
 import PhotoCoachCard from '../components/detail/PhotoCoachCard.vue'
+import WorkLineageCard from '../components/detail/WorkLineageCard.vue'
+import RemixModal from '../components/detail/RemixModal.vue'
 import FrameStudioModal from '../components/detail/FrameStudioModal.vue'
 import { getPhotoLikeState, likePhoto, unlikePhoto, addPhotoToCollection } from '../api/community'
 import { fetchMyCollections, type MyCollection } from '../api/collections'
@@ -334,6 +343,7 @@ const liked = ref(false)
 const likesCount = ref<number | null>(null)
 const likePending = ref(false)
 const frameStudioOpen = ref(false)
+const remixOpen = ref(false)
 
 const collectOpen = ref(false)
 const collectLoading = ref(false)
