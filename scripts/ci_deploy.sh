@@ -10,12 +10,20 @@ DEPLOY_DIR="$HOME/sakura-gallery/deploy"
 TAG="${TAG:?TAG required}"
 ACR_USER="${ACR_USER:?ACR_USER required}"
 
-if [ -z "${ACR_PASS:-}" ]; then read -r ACR_PASS; fi
-: "${ACR_PASS:?ACR_PASS must be non-empty}"
-printf '%s' "$ACR_PASS" | docker login "$REGISTRY" --username "$ACR_USER" --password-stdin
+pull_image() {
+  local repo="$1"
+  if docker pull "$REGISTRY/$NS/$repo:$TAG"; then
+    return 0
+  fi
+  echo "registry authentication required; refreshing login" >&2
+  if [ -z "${ACR_PASS:-}" ]; then read -r ACR_PASS; fi
+  : "${ACR_PASS:?ACR_PASS must be non-empty when registry login is required}"
+  printf '%s' "$ACR_PASS" | docker login "$REGISTRY" --username "$ACR_USER" --password-stdin
+  docker pull "$REGISTRY/$NS/$repo:$TAG"
+}
 
 for repo in sakura-gallery-backend sakura-gallery-frontend; do
-  docker pull "$REGISTRY/$NS/$repo:$TAG"
+  pull_image "$repo"
   docker tag "$REGISTRY/$NS/$repo:$TAG" "$repo:latest"
 done
 

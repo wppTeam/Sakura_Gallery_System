@@ -493,7 +493,8 @@ AI 成本观测（admin）：`GET /api/v1/admin/ai/usage?days=7` 聚合 `ai_usag
   的链路保留作应急；回滚 = 重跑 ci_deploy.sh 传旧 tag 并同步对应版本的 dist。
   旧 scp tar 流与 `deploy/deploy-from-local.sh` 废弃。镜像构建限时 20 分钟；registry 登录最多
   重试 3 次（凭据仅走 Secrets），仍失败立即停止，不得用旧 latest 冒充本次发布成功。
-  `ci_deploy.sh` 以同一 stdin 流传递脚本与非空 `ACR_PASS`，拉取目标 tag 后校验运行中
+  `ci_deploy.sh` 以同一 stdin 流传递脚本与 `ACR_PASS`；优先复用服务器有效的 registry 认证，
+  认证失败时才使用非空 Secret，避免失效 Secret 覆盖可用登录。拉取目标 tag 后校验运行中
   backend/frontend 的镜像 ID 与目标一致，避免“工作流成功但实际仍是旧容器”。
   deploy 限时 15 分钟、check 限时 5 分钟；SSH 设置连接与保活超时，边缘 tar 限时 180 秒。
 - 模板走 S3 直传 + 预签名下载；预览由 LibreOffice headless 异步渲染
