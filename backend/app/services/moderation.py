@@ -377,7 +377,8 @@ async def _run_escalation(
     rule_result: moderation_rules.RuleResult,
     prefilter: dict[str, Any],
 ) -> tuple[dict[str, Any], AIJSONResult]:
-    """复核推理。调用失败向上抛，由 ``moderate_photo`` 统一降级。"""
+    """二阶段视觉复核推理：带图复核，不再纯靠快筛文本二次猜测。"""
+    image_base64, image_mime = await _load_image_for_ai(photo)
     prompt_rules = _prompt_rules(rule_result)
     user_prompt = get_escalation_prompt(
         title=photo.title,
@@ -393,9 +394,12 @@ async def _run_escalation(
         system=ESCALATION_SYSTEM,
         user=user_prompt,
         model=settings.MODERATION_ESCALATION_MODEL or None,
+        image_base64=image_base64,
+        image_mime=image_mime,
         max_tokens=int(settings.MODERATION_ESCALATION_MAX_TOKENS or 3072),
         temperature=float(settings.MODERATION_ESCALATION_TEMPERATURE or 0.2),
         timeout=ESCALATION_TIMEOUT_SECONDS,
+        fallback_models=["qwen3-vl-plus"] if image_base64 else None,
         ref_type="photo",
         ref_id=photo.id,
     )
@@ -474,10 +478,21 @@ async def moderate_photo(
             usage.prompt_tokens = preflight.prompt_tokens or 0
             usage.completion_tokens = preflight.completion_tokens or 0
             usage.cost_usd = preflight.cost_usd or 0.0
+            preflight_title = str((preflight.result or {}).get("title") or "").strip()
+            preflight_desc = str((preflight.result or {}).get("description") or "").strip()
+            text_changed = bool(
+                (photo.title and preflight_title and photo.title.strip() != preflight_title)
+                or (
+                    photo.description
+                    and preflight_desc
+                    and photo.description.strip() != preflight_desc
+                )
+            )
             rules_payload["preflight"] = {
                 "id": preflight.id,
                 "reused": True,
                 "dhash": preflight.dhash,
+                "text_changed": text_changed,
             }
             review.rules = dict(rules_payload)
         else:

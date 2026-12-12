@@ -66,6 +66,19 @@
           <strong class="stat-value">{{ stats.remainingCalls === null ? '—' : formatInteger(stats.remainingCalls) }}</strong>
           <span class="stat-hint">{{ stats.remainingCalls === null ? '未配置预算' : '按今日预算估算' }}</span>
         </article>
+
+        <article v-if="stats.agreement" class="stat">
+          <span class="stat-label"><n-icon :size="14"><StatsChartOutline /></n-icon>AI/人工一致率</span>
+          <strong class="stat-value">
+            {{ stats.agreement.reviewedTotal ? `${Math.round(stats.agreement.agreementRate * 100)}%` : '—' }}
+          </strong>
+          <span class="stat-hint">
+            <template v-if="stats.agreement.reviewedTotal">
+              误拦截 {{ stats.agreement.falsePositiveCount }} · 漏判 {{ stats.agreement.falseNegativeCount }} / 共 {{ stats.agreement.reviewedTotal }}
+            </template>
+            <template v-else>暂无人工终判样本</template>
+          </span>
+        </article>
       </div>
 
       <div class="tier-row">

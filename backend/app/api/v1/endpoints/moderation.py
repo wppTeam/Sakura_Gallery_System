@@ -204,6 +204,18 @@ class ModerationDrainResponse(BaseModel):
     message: str = "已消费审核队列中的待办"
 
 
+class ModerationAgreementStats(BaseModel):
+    """AI 建议与人工终判的一致性统计（误杀/漏判观测）。"""
+
+    reviewed_total: int = 0
+    agreed_count: int = 0
+    agreement_rate: float = 0.0
+    false_positive_count: int = 0
+    false_positive_rate: float = 0.0
+    false_negative_count: int = 0
+    false_negative_rate: float = 0.0
+
+
 class ModerationStatsResponse(BaseModel):
     days: int
     total: int
@@ -217,6 +229,7 @@ class ModerationStatsResponse(BaseModel):
     today_calls: int
     daily_budget: int
     remaining_calls: Optional[int] = None
+    agreement: ModerationAgreementStats = Field(default_factory=ModerationAgreementStats)
 
 
 # ---------------------------------------------------------------------------
@@ -454,6 +467,48 @@ async def get_moderation_stats(
     budget = int(settings.MODERATION_DAILY_CALL_BUDGET or 0)
     remaining = max(0, budget - int(today_calls or 0)) if budget > 0 else None
 
+    # AI vs 人工终判一致性统计（仅计入有人工 reviewer_id 的终判记录）
+    human_rows = (
+        await db.execute(
+            select(
+                ModerationReview.tier,
+                ModerationReview.suggested_tier,
+                ModerationReview.final_decision,
+            ).where(
+                window,
+                ModerationReview.final_decision.is_not(None),
+                ModerationReview.reviewer_id.is_not(None),
+            )
+        )
+    ).all()
+    reviewed_total = len(human_rows)
+    agreed_count = 0
+    fp_count = 0  # AI 判 L2（高风险拦截），人工最终通过
+    fn_count = 0  # AI 建议 L0/L1（低/中风险），人工最终驳回
+    for tier_v, suggested_v, decision_v in human_rows:
+        ai_tier = (tier_v or suggested_v or "L1").upper()
+        dec = (decision_v or "").lower()
+        if ai_tier == "L2":
+            if dec == "approve":
+                fp_count += 1
+            else:
+                agreed_count += 1
+        else:
+            if dec == "reject":
+                fn_count += 1
+            else:
+                agreed_count += 1
+
+    agreement = ModerationAgreementStats(
+        reviewed_total=reviewed_total,
+        agreed_count=agreed_count,
+        agreement_rate=round(agreed_count / reviewed_total, 4) if reviewed_total else 0.0,
+        false_positive_count=fp_count,
+        false_positive_rate=round(fp_count / reviewed_total, 4) if reviewed_total else 0.0,
+        false_negative_count=fn_count,
+        false_negative_rate=round(fn_count / reviewed_total, 4) if reviewed_total else 0.0,
+    )
+
     return ModerationStatsResponse(
         days=days,
         total=int(total or 0),
@@ -467,6 +522,7 @@ async def get_moderation_stats(
         today_calls=int(today_calls or 0),
         daily_budget=budget,
         remaining_calls=remaining,
+        agreement=agreement,
     )
 
 

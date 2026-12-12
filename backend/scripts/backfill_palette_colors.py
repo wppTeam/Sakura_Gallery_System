@@ -35,7 +35,7 @@ async def backfill(*, dry_run: bool = False, limit: int = 0, force: bool = False
         updated = 0
         skipped = 0
         for photo in photos:
-            key = photo.thumbnail_path or photo.compressed_path or photo.file_path
+            key = photo.thumb_path or photo.compressed_path or photo.original_path
             if not key:
                 skipped += 1
                 continue

@@ -13,9 +13,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import io
 import logging
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,14 +29,18 @@ from app.models.photo import Photo
 from app.models.tag import PhotoTag, Tag
 from app.models.taxonomy import PhotoClassification
 from app.models.user import User
-from app.services import lexical_search
+from app.services import embedding_client, lexical_search, vector_search
 from app.services.ai_client import AIError, AIJSONResult, chat_json
 from app.services.light_of_day import period_for_hour
 from app.services.moderation_rules import hamming_distance_hex
+from app.services.storage import get_storage
 
 logger = logging.getLogger(__name__)
 
 MAX_CANDIDATES = 60
+CONTACT_SHEET_MAX_TILES = 24
+CONTACT_SHEET_COLS = 4
+CONTACT_SHEET_CELL = 200
 MAX_PICKS = 24
 MIN_PICKS = 3
 MAX_PROMPT_CHARS = 200
@@ -85,6 +93,7 @@ class AssistantProposal:
     cost_usd: float = 0.0
     latency_ms: int = 0
     model_id: str | None = None
+    used_contact_sheet: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,6 +132,18 @@ def _catalog_line(ref: str, photo: Photo, tags: list[str]) -> str:
         when.append(str(photo.campus))
     if when:
         parts.append("·".join(when))
+    # 视觉元数据：构图方向与主色板，辅助模型排布视觉节奏
+    visual_bits: list[str] = []
+    w = getattr(photo, "width", None) or 0
+    h = getattr(photo, "height", None) or 0
+    if w > 0 and h > 0:
+        ratio = w / h
+        visual_bits.append("横图" if ratio > 1.1 else "竖图" if ratio < 0.9 else "方图")
+    palette = getattr(photo, "palette_colors", None)
+    if isinstance(palette, list) and palette:
+        visual_bits.append("色板:" + ",".join(str(c) for c in palette[:3]))
+    if visual_bits:
+        parts.append("/".join(visual_bits))
     if tags:
         parts.append("标签：" + "、".join(tags[:4]))
     caption = _candidate_caption(photo)
@@ -131,6 +152,62 @@ def _catalog_line(ref: str, photo: Photo, tags: list[str]) -> str:
     if not parts:
         parts.append(photo.filename or "未命名")
     return f"{ref} | " + "；".join(parts)
+
+
+def _build_contact_sheet_sync(candidates: list[_Candidate]) -> str | None:
+    """把前 24 张候选缩略图拼成带 P01..P24 编号角标的 Contact Sheet（base64 JPEG）。
+
+    单张合成图 ≤ 200KB，让视觉模型在一次调用内真正「看图挑片」并编排色彩与构图节奏。
+    任何读图或 Pillow 异常都静默返回 None，回退为纯文本目录模式。
+    """
+    if not candidates:
+        return None
+    try:
+        from PIL import Image, ImageDraw, ImageOps
+    except Exception:
+        return None
+
+    storage = get_storage()
+    tiles: list[tuple[str, Any]] = []
+    cell = CONTACT_SHEET_CELL
+
+    for cand in candidates[:CONTACT_SHEET_MAX_TILES]:
+        key = cand.photo.thumb_path or cand.photo.compressed_path or cand.photo.original_path
+        if not key:
+            continue
+        try:
+            raw = storage.read_bytes(key)
+            with Image.open(io.BytesIO(raw)) as im:
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                im.thumbnail((cell, cell), Image.Resampling.LANCZOS)
+                tile = Image.new("RGB", (cell, cell), (248, 242, 245))
+                ox = (cell - im.width) // 2
+                oy = (cell - im.height) // 2
+                tile.paste(im, (ox, oy))
+                draw = ImageDraw.Draw(tile)
+                # 高对比度左上角编号角标
+                draw.rectangle([4, 4, 46, 22], fill=(35, 22, 28))
+                draw.text((9, 7), cand.ref, fill=(255, 245, 248))
+                tiles.append((cand.ref, tile))
+        except Exception:
+            continue
+
+    if not tiles:
+        return None
+
+    cols = min(CONTACT_SHEET_COLS, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    gap = 6
+    sheet_w = cols * cell + (cols + 1) * gap
+    sheet_h = rows * cell + (rows + 1) * gap
+    sheet = Image.new("RGB", (sheet_w, sheet_h), (255, 250, 252))
+    for idx, (_ref, tile) in enumerate(tiles):
+        r, c = divmod(idx, cols)
+        sheet.paste(tile, (gap + c * (cell + gap), gap + r * (cell + gap)))
+
+    buf = io.BytesIO()
+    sheet.save(buf, format="JPEG", quality=78, optimize=True)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def _owned_photo_query(user: User):
@@ -292,6 +369,33 @@ async def _load_candidates(
             limit=MAX_LEXICAL_RECALL,
         )
         relevant_ids = list(dict.fromkeys(str(hit.photo_id) for hit in hits if hit.photo_id))
+        # 语义向量召回增强：与词法召回合并，让「温柔的傍晚」等抽象主题也能找回老作品
+        if embedding_client.embedding_enabled():
+            try:
+                qvec = await asyncio.wait_for(
+                    embedding_client.embed_text(db, text=prompt.strip(), ref_type="curation_recall"),
+                    timeout=3.0,
+                )
+                if qvec is not None:
+                    own_ids = (
+                        await db.execute(
+                            select(Photo.id).where(
+                                Photo.uploader_id == user.id,
+                                Photo.status == "approved",
+                                func.coalesce(Photo.privacy_level, "normal") != "sensitive",
+                            )
+                        )
+                    ).scalars().all()
+                    vids, mat = await vector_search.load_matrix(db, [str(i) for i in own_ids])
+                    if mat is not None:
+                        vres = vector_search.cosine_top_k(
+                            qvec, vids, mat, limit=40, min_score=0.22
+                        )
+                        for pid, _sc in vres:
+                            if pid not in relevant_ids:
+                                relevant_ids.append(pid)
+            except Exception:
+                logger.debug("curation vector recall skipped", exc_info=True)
         relevant_id_set = set(relevant_ids)
         latest_by_id = {str(photo.id): photo for photo in latest}
         extra_ids = [photo_id for photo_id in relevant_ids if photo_id not in latest_by_id]
@@ -352,11 +456,16 @@ async def propose_collection(
     db: AsyncSession,
     user: User,
     prompt: str,
+    *,
+    feedback: str | None = None,
+    previous_photo_ids: list[str] | None = None,
 ) -> AssistantProposal:
-    """生成一份专辑提案（只读，不落库）。
+    """生成一份专辑提案（只读，不落库；支持 Contact Sheet 看图挑片与多轮微调）。
 
     Args:
         prompt: 作者的一句话主题，比如「雨天的校园」「黄昏的操场」。
+        feedback: 可选多轮微调指令，比如「去掉夜景、开头放最亮的一张」。
+        previous_photo_ids: 上一轮提案选中的作品 ID，便于多轮微调参照。
 
     Raises:
         AIError: 渠道不可用 / 预算耗尽 / 模型返回无法解析。
@@ -370,10 +479,36 @@ async def propose_collection(
         for row in candidate_rows
     )
 
+    # 拼出前 24 张候选的 Contact Sheet，让 VLM 真正看到画面构图、光影与色板
+    contact_sheet_b64 = await asyncio.to_thread(_build_contact_sheet_sync, candidate_rows)
+
+    ref_by_photo_id = {str(row.photo.id): row.ref for row in candidate_rows}
+    refinement_block = ""
+    if feedback and feedback.strip():
+        prev_refs = [
+            ref_by_photo_id[pid]
+            for pid in (previous_photo_ids or [])
+            if pid in ref_by_photo_id
+        ]
+        prev_hint = f"上一轮已选编号：{', '.join(prev_refs)}\n" if prev_refs else ""
+        refinement_block = (
+            f"\n\n作者对上一轮提案的微调要求：\n{prev_hint}{feedback.strip()[:200]}\n"
+            "请结合微调要求重新编排并输出完整 JSON。"
+        )
+
+    sheet_note = (
+        "\n\n附带了一张候选缩略图拼图（Contact Sheet），每张图左上角标注了对应编号（P01..P24），"
+        "请结合真实画面的色彩和谐度、构图与光线起承转合来挑选并排序。"
+        if contact_sheet_b64
+        else ""
+    )
+
     user_prompt = (
         f"作者想做的专辑主题：\n{prompt.strip()}\n\n"
-        f"候选作品（共 {len(candidate_rows)} 张，格式：编号 | 标题 | 季节·时段·校区 | 标签 | 画面描述）：\n"
-        f"{catalog}\n\n"
+        f"候选作品（共 {len(candidate_rows)} 张，格式：编号 | 标题 | 季节·时段·校区 | 构图/色板 | 标签 | 画面描述）：\n"
+        f"{catalog}"
+        f"{sheet_note}"
+        f"{refinement_block}\n\n"
         "请按主题挑选，直接输出 JSON。"
     )
     result: AIJSONResult = await chat_json(
@@ -381,10 +516,13 @@ async def propose_collection(
         operation="collection.assist",
         system=_SYSTEM_PROMPT,
         user=user_prompt,
+        image_base64=contact_sheet_b64,
+        image_mime="image/jpeg",
         # 推理型模型（deepseek-v4.1-flash）会先输出思维链，预算给小了可见内容会被吃光；
         # 这里给足余量，JSON 本体只有几百 token，多出来的都是推理开销。
         max_tokens=8192,
         temperature=0.4,
+        fallback_models=["qwen3-vl-plus"] if contact_sheet_b64 else None,
         ref_type="user",
         ref_id=str(user.id),
     )
@@ -409,6 +547,7 @@ async def propose_collection(
         cost_usd=float(result.cost_usd or 0.0),
         latency_ms=int(result.latency_ms or 0),
         model_id=result.model_id,
+        used_contact_sheet=bool(contact_sheet_b64),
     )
 
 

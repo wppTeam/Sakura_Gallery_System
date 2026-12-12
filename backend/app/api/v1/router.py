@@ -24,6 +24,7 @@ from app.api.v1.endpoints import (
     import_photos,
     notifications,
     open_api,
+    photo_coach,
     reports,
     photos,
     creators,
@@ -82,3 +83,6 @@ api_router.include_router(community.creator_community_router, prefix="/creators"
 
 # 开源随机一图 API & 公开统计
 api_router.include_router(open_api.router, prefix="/open", tags=["Open API"])
+
+# AI 摄影小助教（按需点评 + 缓存）
+api_router.include_router(photo_coach.router, prefix="", tags=["AI 摄影小助教"])

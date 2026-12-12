@@ -27,6 +27,7 @@ from app.models.photo_embedding import PhotoEmbedding
 from app.models.photo_cluster import PhotoCluster
 from app.models.upload_preflight import UploadPreflight
 from app.models.community import PhotoLike, PhotoComment, UserFollow
+from app.models.photo_critique import PhotoCritique
 
 __all__ = [
     "User",
@@ -68,5 +69,6 @@ __all__ = [
     "PhotoLike",
     "PhotoComment",
     "UserFollow",
+    "PhotoCritique",
 ]
 

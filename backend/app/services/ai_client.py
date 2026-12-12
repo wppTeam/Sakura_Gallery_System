@@ -106,6 +106,32 @@ class AIJSONResult:
 
 
 @dataclass(slots=True)
+class AIToolCall:
+    """一次工具调用请求（OpenAI function calling 语义）。"""
+
+    id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class AIToolTurnResult:
+    """支持 tools/tool_choice 的单轮模型响应。"""
+
+    content: str
+    tool_calls: list[AIToolCall]
+    assistant_message: dict[str, Any]
+    provider: str
+    model_id: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    cost_usd: float = 0.0
+    latency_ms: int = 0
+    source: str = "env"
+
+
+@dataclass(slots=True)
 class _Target:
     """解析后的调用目标。"""
 
@@ -365,22 +391,34 @@ def _build_messages(
     return messages
 
 
-def _request_payload(target: _Target, messages: list[dict[str, Any]], max_tokens: int, temperature: float) -> tuple[str, dict[str, Any]]:
+def _request_payload(
+    target: _Target,
+    messages: list[dict[str, Any]],
+    max_tokens: int,
+    temperature: float,
+    extra_body: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
     base = target.base_url.rstrip("/")
     if target.provider_type == "ollama":
-        return f"{base}/api/chat", {
+        body: dict[str, Any] = {
             "model": target.model_id,
             "messages": messages,
             "stream": False,
             "options": {"temperature": temperature, "num_predict": max_tokens},
         }
-    return f"{base}/chat/completions", {
+        if extra_body:
+            body.update(extra_body)
+        return f"{base}/api/chat", body
+    body = {
         "model": target.model_id,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": False,
     }
+    if extra_body:
+        body.update(extra_body)
+    return f"{base}/chat/completions", body
 
 
 async def _post_once(
@@ -389,8 +427,11 @@ async def _post_once(
     max_tokens: int,
     temperature: float,
     timeout_seconds: float,
+    extra_body: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    url, payload = _request_payload(target, messages, max_tokens, temperature)
+    url, payload = _request_payload(
+        target, messages, max_tokens, temperature, extra_body=extra_body
+    )
     headers: dict[str, str] = {"Content-Type": "application/json", **target.headers}
     if target.api_key:
         headers.setdefault("Authorization", f"Bearer {target.api_key}")
@@ -425,6 +466,7 @@ async def _request_with_retry(
     temperature: float,
     timeout_seconds: float,
     deadline: float,
+    extra_body: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     attempts = max(1, min(target.max_retries, 3) + 1)
     actual_attempts = 0
@@ -438,7 +480,12 @@ async def _request_with_retry(
         request_timeout = max(0.001, min(timeout_seconds, remaining))
         try:
             return await _post_once(
-                target, messages, max_tokens, temperature, request_timeout
+                target,
+                messages,
+                max_tokens,
+                temperature,
+                request_timeout,
+                extra_body=extra_body,
             )
         except _RetryableError as exc:
             last = exc
@@ -906,3 +953,172 @@ async def chat_json(
     if last_error is not None:
         raise last_error
     raise AICallFailed("no AI call was attempted")
+
+
+def _extract_tool_turn(
+    response: dict[str, Any], provider_type: str
+) -> tuple[str, list[AIToolCall], dict[str, Any], dict[str, int]]:
+    """从响应提取文本、tool_calls、原始 assistant_message 与 usage。"""
+    if provider_type == "ollama":
+        msg = response.get("message") or {}
+        content = str(msg.get("content") or "")
+        raw_calls = msg.get("tool_calls") or []
+        usage = {
+            "prompt_tokens": int(response.get("prompt_eval_count") or 0),
+            "completion_tokens": int(response.get("eval_count") or 0),
+        }
+    else:
+        choices = response.get("choices") or []
+        if not choices:
+            raise AICallFailed("response has no choices")
+        msg = (choices[0] or {}).get("message") or {}
+        content_raw = msg.get("content")
+        if isinstance(content_raw, list):
+            content = "".join(
+                str(p.get("text", "")) for p in content_raw if isinstance(p, dict)
+            )
+        else:
+            content = str(content_raw or "")
+        raw_calls = msg.get("tool_calls") or []
+        usage_raw = response.get("usage") or {}
+        usage = {
+            "prompt_tokens": int(usage_raw.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage_raw.get("completion_tokens") or 0),
+        }
+
+    calls: list[AIToolCall] = []
+    if isinstance(raw_calls, list):
+        for idx, item in enumerate(raw_calls):
+            if not isinstance(item, dict):
+                continue
+            fn = item.get("function") if isinstance(item.get("function"), dict) else {}
+            name = str(fn.get("name") or item.get("name") or "").strip()
+            if not name:
+                continue
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, dict):
+                args = raw_args
+            elif isinstance(raw_args, str):
+                parsed = parse_json_text(raw_args)
+                args = parsed if isinstance(parsed, dict) else {}
+            else:
+                args = {}
+            call_id = str(item.get("id") or f"call_{idx}_{name}")
+            calls.append(AIToolCall(id=call_id, name=name, arguments=args))
+
+    assistant_msg: dict[str, Any] = {"role": "assistant", "content": content}
+    if calls:
+        assistant_msg["tool_calls"] = [
+            {
+                "id": c.id,
+                "type": "function",
+                "function": {
+                    "name": c.name,
+                    "arguments": json.dumps(c.arguments, ensure_ascii=False),
+                },
+            }
+            for c in calls
+        ]
+    return content, calls, assistant_msg, usage
+
+
+async def chat_with_tools(
+    db: AsyncSession | None = None,
+    *,
+    operation: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    tool_choice: str | dict[str, Any] = "auto",
+    model: str | None = None,
+    max_tokens: int = 1200,
+    temperature: float = 0.1,
+    timeout: float | None = None,
+    ref_type: str | None = None,
+    ref_id: str | None = None,
+    fallback_models: list[str] | None = None,
+) -> AIToolTurnResult:
+    """发起支持 Function Calling / Tool Use 的一轮对话（含容灾与用量记录）。"""
+    started = time.perf_counter()
+    await _enforce_budget(db, operation)
+    providers = await _resolve_targets(db, model=model, image_base64=None)
+    targets = _expand_model_targets(providers, fallback_models)
+    deadline = _failover_deadline(started, timeout)
+
+    extra_body: dict[str, Any] = {"tools": tools}
+    if tool_choice:
+        extra_body["tool_choice"] = tool_choice
+
+    last_error: AICallFailed | None = None
+    for index, target in enumerate(targets):
+        now = time.perf_counter()
+        remaining = deadline - now
+        if remaining <= 0:
+            last_error = AICallFailed("AI failover time budget exhausted", retryable=True)
+            break
+        target_deadline = min(deadline, now + remaining / (len(targets) - index))
+        timeout_seconds = float(
+            timeout if timeout is not None else (target.timeout_seconds or settings.AI_TIMEOUT)
+        )
+        req_started = time.perf_counter()
+        try:
+            response = await _request_with_retry(
+                target,
+                messages,
+                max_tokens,
+                temperature,
+                timeout_seconds,
+                target_deadline,
+                extra_body=extra_body,
+            )
+            content, calls, assistant_msg, usage = _extract_tool_turn(
+                response, target.provider_type
+            )
+            prompt_tokens = usage["prompt_tokens"]
+            completion_tokens = usage["completion_tokens"]
+            cost = _estimate_cost(target.model_id, prompt_tokens, completion_tokens)
+            latency_ms = int((time.perf_counter() - req_started) * 1000)
+            await _record_usage(
+                db,
+                operation=operation,
+                target=target,
+                ref_type=ref_type,
+                ref_id=ref_id,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cost_usd=cost,
+                latency_ms=latency_ms,
+                success=True,
+            )
+            return AIToolTurnResult(
+                content=content,
+                tool_calls=calls,
+                assistant_message=assistant_msg,
+                provider=target.provider_type,
+                model_id=target.model_id,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=prompt_tokens + completion_tokens,
+                cost_usd=cost,
+                latency_ms=latency_ms,
+                source=target.source,
+            )
+        except AICallFailed as exc:
+            await _record_usage(
+                db,
+                operation=operation,
+                target=target,
+                ref_type=ref_type,
+                ref_id=ref_id,
+                prompt_tokens=0,
+                completion_tokens=0,
+                cost_usd=0.0,
+                latency_ms=int((time.perf_counter() - req_started) * 1000),
+                success=False,
+                error=str(exc),
+            )
+            last_error = exc
+            if not exc.retryable:
+                raise
+    if last_error is not None:
+        raise last_error
+    raise AICallFailed("no AI tool call was attempted")

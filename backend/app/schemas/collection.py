@@ -133,9 +133,11 @@ class LightPeriodsResponse(BaseModel):
 
 
 class CuratorAssistRequest(BaseModel):
-    """作者的一句话策展主题，例如「雨天的校园」「黄昏的操场」。"""
+    """作者的一句话策展主题，例如「雨天的校园」「黄昏的操场」；支持多轮微调。"""
 
     prompt: str = Field(..., min_length=2, max_length=200)
+    feedback: str | None = Field(default=None, max_length=200)
+    previous_photo_ids: list[str] | None = Field(default=None, max_length=30)
 
 
 class CuratorPickItem(BaseModel):
@@ -156,3 +158,4 @@ class CuratorAssistResponse(BaseModel):
     cost_usd: float = 0.0
     latency_ms: int = 0
     model_id: str | None = None
+    used_contact_sheet: bool = False

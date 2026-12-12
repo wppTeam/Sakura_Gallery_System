@@ -33,6 +33,18 @@ class AIGCGeneration(Base):
 
     prompt = Column(Text, nullable=False, comment="用户提示词（原样保存，用于回填 AIGC 声明）")
     size_key = Column(String(20), nullable=False, comment="尺寸档位：square/landscape/portrait")
+    source_photo_id = Column(
+        String(36),
+        ForeignKey("photos.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="C6 校园实景二创源作品 ID（普通文生图为空）",
+    )
+    style_preset = Column(
+        String(40),
+        nullable=True,
+        comment="C6 二创风格预设：anime / sakura_bloom / first_snow / watercolor / custom",
+    )
     status = Column(
         String(20),
         nullable=False,

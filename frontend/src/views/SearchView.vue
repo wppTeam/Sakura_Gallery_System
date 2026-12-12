@@ -14,10 +14,12 @@ import {
   getSearchFacets,
   getSearchSuggestions,
   searchWorks,
+  streamAgentSearch,
   type AgentSearchResult,
   type SearchFacets,
   type SearchMode,
   type SearchWork,
+  type StreamSearchStep,
   type VisualSearchResponse,
 } from '../api/search'
 import SkeletonCard from '../components/public/SkeletonCard.vue'
@@ -43,6 +45,8 @@ const SKELETON_SHAPES = [4 / 3, 3 / 4, 1, 3 / 4, 4 / 3, 1, 3 / 4, 4 / 3]
 
 const MODE_LABELS: Record<string, string> = {
   agent: 'Agent 智能检索',
+  agent_tools: 'Agent 多工具协同检索',
+  agent_hybrid: '图 + 文混合检索',
   fast: '快速检索',
   keyword: '关键词检索',
   vector: '语义检索',
@@ -96,6 +100,9 @@ const activeResultIndex = ref(-1)
 
 // 多轮追问上下文：最近 3 条上一轮提问（不含当前，不写 URL，仅 agent 文本检索生效）
 const contextHistory = ref<string[]>([])
+// v1.3 C9a：SSE 实时工具调用步骤 & 上一轮展示结果摘要（供 #1..#12 指代）
+const liveSteps = ref<StreamSearchStep[]>([])
+let streamAbortController: AbortController | null = null
 
 // 以图搜图（独立于文本检索的模式，不写入 URL）
 const imagePanelOpen = ref(false)
@@ -303,10 +310,20 @@ async function performSearch() {
   }
   visualResult.value = null
   const seq = ++searchSeq
+  streamAbortController?.abort()
+  streamAbortController = null
+  const previousSnapshot = works.value.slice(0, 12).map((w) => ({
+    id: w.id,
+    title: w.title,
+    season: w.season || undefined,
+    campus: w.campus || undefined,
+    aspect_ratio: w.width && w.height ? Number((w.width / w.height).toFixed(3)) : undefined,
+  }))
   loading.value = true
   loadingMore.value = false
   error.value = ''
   fallbackDismissed.value = false
+  liveSteps.value = []
   works.value = []
   total.value = 0
   result.value = null
@@ -316,14 +333,55 @@ async function performSearch() {
   closeSuggestions()
 
   try {
-    const response = await searchWorks({
-      q: query,
-      mode: mode.value,
-      limit: PAGE_SIZE,
-      offset: 0,
-      ...facetParams(),
-      history: agentHistory(),
-    })
+    let response: AgentSearchResult
+    if (mode.value === 'agent' && !ignoreInferredFilters.value) {
+      const controller = new AbortController()
+      streamAbortController = controller
+      const rawFilters = facetParams()
+      const cleanFilters: Record<string, string> = {}
+      for (const [k, v] of Object.entries(rawFilters)) {
+        if (typeof v === 'string' && v) cleanFilters[k] = v
+      }
+      try {
+        response = await streamAgentSearch({
+          q: query,
+          filters: cleanFilters,
+          history: agentHistory(),
+          previousResults: previousSnapshot,
+          limit: PAGE_SIZE,
+          offset: 0,
+          signal: controller.signal,
+          onStep: (step) => {
+            if (seq !== searchSeq) return
+            const next = [...liveSteps.value]
+            const idx = next.findIndex((s) => s.tool === step.tool && s.status === 'running')
+            if (idx >= 0) next[idx] = step
+            else next.push(step)
+            liveSteps.value = next.slice(-6)
+          },
+        })
+      } catch (streamErr) {
+        if (controller.signal.aborted || seq !== searchSeq) return
+        // SSE 流失败时无缝回退 GET /api/v1/search
+        response = await searchWorks({
+          q: query,
+          mode: mode.value,
+          limit: PAGE_SIZE,
+          offset: 0,
+          ...facetParams(),
+          history: agentHistory(),
+        })
+      }
+    } else {
+      response = await searchWorks({
+        q: query,
+        mode: mode.value,
+        limit: PAGE_SIZE,
+        offset: 0,
+        ...facetParams(),
+        history: agentHistory(),
+      })
+    }
     if (seq !== searchSeq) return
     result.value = response
     works.value = response.works
@@ -908,6 +966,22 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
+        <div v-if="loading && mode === 'agent' && liveSteps.length && !visualResult" class="live-steps-bar" role="status">
+          <div class="live-steps-list">
+            <span
+              v-for="(step, idx) in liveSteps"
+              :key="`${step.tool}-${idx}`"
+              class="live-step-pill"
+              :class="`is-${step.status}`"
+            >
+              {{ step.label }}
+            </span>
+          </div>
+          <button type="button" class="live-step-fast" @click="setMode('fast')">
+            切换极速模式 →
+          </button>
+        </div>
+
         <div v-if="showSkeleton && !visualResult" class="search-skeleton" aria-busy="true" aria-label="正在检索">
           <SkeletonCard
             v-for="(shape, index) in SKELETON_SHAPES"
@@ -1207,6 +1281,49 @@ onBeforeUnmount(() => {
   .visual-summary__clear {
     min-height: 44px;
   }
+}
+
+.live-steps-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line, #f3dde5);
+  background: var(--sakura-mist, #fff6f9);
+}
+
+.live-steps-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.live-step-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--ink, #4a2b35);
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #f3dde5);
+}
+
+.live-step-pill.is-running {
+  border-color: var(--sakura, #f2799b);
+  color: var(--sakura-deep, #c93a63);
+  font-weight: 600;
+}
+
+.live-step-fast {
+  border: 0;
+  background: transparent;
+  color: var(--sakura-deep, #c93a63);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {

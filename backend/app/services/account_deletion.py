@@ -28,6 +28,7 @@ from app.models.favorite import Favorite
 from app.models.notification import Notification
 from app.models.permission import ResourcePermission
 from app.models.photo import Photo
+from app.models.photo_critique import PhotoCritique
 from app.models.tag import PhotoTag
 from app.models.tagging_task import TaggingTask, TaggingTaskItem
 from app.models.taxonomy import PhotoClassification
@@ -211,6 +212,7 @@ async def delete_account(
     if photo_ids:
         await db.execute(delete(PhotoLike).where(PhotoLike.photo_id.in_(photo_ids)))
         await db.execute(delete(PhotoComment).where(PhotoComment.photo_id.in_(photo_ids)))
+        await db.execute(delete(PhotoCritique).where(PhotoCritique.photo_id.in_(photo_ids)))
     await db.execute(delete(PhotoLike).where(PhotoLike.user_id == user.id))
     await db.execute(delete(PhotoComment).where(PhotoComment.user_id == user.id))
     await db.execute(

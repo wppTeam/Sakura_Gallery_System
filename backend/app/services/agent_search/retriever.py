@@ -36,6 +36,8 @@ RRF_RANK_CONSTANT = 60
 _RRF_NORMALIZER = (FUSION_LEXICAL_WEIGHT + FUSION_VECTOR_WEIGHT) / (RRF_RANK_CONSTANT + 1)
 # 1024 维 float32 在 2 万候选时矩阵约 80MB；超过后先取最近发布的公开候选。
 VECTOR_CANDIDATE_LIMIT = 20_000
+# 向量余弦相似度下限：过滤噪声弱匹配，避免无关作品混入 RRF 融合。
+VECTOR_MIN_SCORE = 0.22
 # 远程 embedding 不应拖住整个搜索；超时后保留词法结果。
 VECTOR_EMBED_TIMEOUT_SECONDS = 3.0
 # 由 planner 推断出来、可以为了召回而放宽的 facet key
@@ -372,7 +374,7 @@ async def retrieve(
                             vector_ids,
                             matrix,
                             limit=fetch_limit,
-                            min_score=0.0,
+                            min_score=VECTOR_MIN_SCORE,
                         )
                         if vector_results:
                             vector_step.status = "ok"

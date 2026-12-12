@@ -218,6 +218,16 @@ export interface ModerationQueueResponse {
   offset: number
 }
 
+export interface ModerationAgreement {
+  reviewedTotal: number
+  agreedCount: number
+  agreementRate: number
+  falsePositiveCount: number
+  falsePositiveRate: number
+  falseNegativeCount: number
+  falseNegativeRate: number
+}
+
 export interface ModerationStats {
   days: number
   total: number
@@ -231,6 +241,7 @@ export interface ModerationStats {
   todayCalls: number
   dailyBudget: number
   remainingCalls: number | null
+  agreement: ModerationAgreement
 }
 
 export interface ModerationRunResponse {
@@ -516,6 +527,16 @@ export async function getModerationStats(days = 7): Promise<ModerationStats> {
     byStatus[String(key)] = toNumber(value)
   }
   const remainingRaw = root.remaining_calls ?? root.remainingCalls
+  const agrRaw = isRecord(root.agreement) ? root.agreement : {}
+  const agreement: ModerationAgreement = {
+    reviewedTotal: toNumber(agrRaw.reviewed_total ?? agrRaw.reviewedTotal),
+    agreedCount: toNumber(agrRaw.agreed_count ?? agrRaw.agreedCount),
+    agreementRate: toNumber(agrRaw.agreement_rate ?? agrRaw.agreementRate),
+    falsePositiveCount: toNumber(agrRaw.false_positive_count ?? agrRaw.falsePositiveCount),
+    falsePositiveRate: toNumber(agrRaw.false_positive_rate ?? agrRaw.falsePositiveRate),
+    falseNegativeCount: toNumber(agrRaw.false_negative_count ?? agrRaw.falseNegativeCount),
+    falseNegativeRate: toNumber(agrRaw.false_negative_rate ?? agrRaw.falseNegativeRate),
+  }
   return {
     days: toNumber(root.days, days),
     total: toNumber(root.total),
@@ -529,6 +550,7 @@ export async function getModerationStats(days = 7): Promise<ModerationStats> {
     todayCalls: toNumber(root.today_calls ?? root.todayCalls),
     dailyBudget: toNumber(root.daily_budget ?? root.dailyBudget),
     remainingCalls: remainingRaw === null || remainingRaw === undefined ? null : toNumber(remainingRaw),
+    agreement,
   }
 }
 

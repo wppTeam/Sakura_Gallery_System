@@ -69,7 +69,10 @@
 
     <div v-if="proposal" class="asst-proposal">
       <div class="asst-proposal-head">
-        <p class="asst-proposal-title">提案 · 将挑选 {{ proposal.picks.length }} 张作品</p>
+        <p class="asst-proposal-title">
+          提案 · 将挑选 {{ proposal.picks.length }} 张作品
+          <span v-if="proposal.usedContactSheet" class="asst-visual-tag">已看图编排</span>
+        </p>
         <p v-if="proposal.note" class="asst-note">{{ proposal.note }}</p>
       </div>
 
@@ -112,6 +115,26 @@
         </li>
       </ul>
 
+      <div class="asst-refine-box">
+        <n-input
+          v-model:value="refineFeedback"
+          size="small"
+          maxlength="200"
+          :disabled="generating"
+          placeholder="继续微调提案，例如：去掉夜景、把最亮的一张放到开头…"
+          @keydown.enter.prevent="refine"
+        />
+        <n-button
+          size="small"
+          secondary
+          :loading="generating"
+          :disabled="generating || !refineFeedback.trim()"
+          @click="refine"
+        >
+          微调提案
+        </n-button>
+      </div>
+
       <div class="asst-proposal-actions">
         <n-button type="primary" size="small" @click="apply">
           <template #icon>
@@ -143,6 +166,7 @@ const emit = defineEmits<{ apply: [payload: CollectionAssistantApplyPayload] }>(
 const examples = ['黄昏的校园', '雨天的北区']
 
 const prompt = ref('')
+const refineFeedback = ref('')
 const generating = ref(false)
 const error = ref('')
 const proposal = ref<CollectionAssistantProposal | null>(null)
@@ -212,6 +236,34 @@ async function generate() {
     draftTitle.value = result.title
     draftSubtitle.value = result.subtitle
     draftDescription.value = result.description
+    refineFeedback.value = ''
+  } catch (e) {
+    error.value = describeError(e)
+  } finally {
+    generating.value = false
+  }
+}
+
+async function refine() {
+  if (generating.value || !proposal.value) return
+  const fb = refineFeedback.value.trim()
+  if (!fb) return
+  generating.value = true
+  error.value = ''
+  try {
+    const result = await generateCollectionAssistant(prompt.value.trim(), {
+      feedback: fb,
+      previousPhotoIds: proposal.value.photoIds,
+    })
+    if (!result.picks.length) {
+      error.value = '微调后未找到合适作品，已保留上一轮提案。'
+      return
+    }
+    proposal.value = result
+    draftTitle.value = result.title
+    draftSubtitle.value = result.subtitle
+    draftDescription.value = result.description
+    refineFeedback.value = ''
   } catch (e) {
     error.value = describeError(e)
   } finally {
@@ -237,6 +289,23 @@ function dismiss() {
 </script>
 
 <style scoped>
+.asst-visual-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sakura-deep, #c93a63);
+  background: var(--sakura-pale, #fde4ed);
+}
+
+.asst-refine-box {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
 .asst-card {
   margin-top: 20px;
   padding: 16px;

@@ -44,6 +44,9 @@ class Collection(Base):
     visibility = Column(String(20), nullable=False, default="public", server_default="public")
     status = Column(String(20), nullable=False, default="published", server_default="published")
     sort_order = Column(Integer, nullable=False, default=0, server_default="0")
+    challenge_starts_at = Column(DateTime, nullable=True, comment="B5 主题征集开始时间")
+    challenge_ends_at = Column(DateTime, nullable=True, comment="B5 主题征集截止时间")
+    challenge_rules = Column(Text, nullable=True, comment="B5 主题征集规则说明")
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False

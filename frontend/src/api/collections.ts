@@ -425,6 +425,7 @@ export interface CollectionAssistantProposal {
   costUsd: number | null
   latencyMs: number | null
   modelId: string | null
+  usedContactSheet?: boolean
 }
 
 export interface CollectionAssistantApplyPayload {
@@ -450,6 +451,7 @@ interface RawAssistant {
   cost_usd?: unknown
   latency_ms?: unknown
   model_id?: unknown
+  used_contact_sheet?: unknown
 }
 
 function numberOrNull(value: unknown): number | null {
@@ -486,19 +488,23 @@ function toAssistantProposal(raw: RawAssistant): CollectionAssistantProposal {
     costUsd: numberOrNull(raw.cost_usd),
     latencyMs: numberOrNull(raw.latency_ms),
     modelId: nullableText(raw.model_id),
+    usedContactSheet: raw.used_contact_sheet === true,
   }
 }
 
 /**
- * AI 策展助手：作者写一句话主题，模型只从本人 approved 且非 sensitive 的作品里
- * 挑 3–24 张并排好顺序，返回可编辑的专辑提案（只出提案、不落库）。
- * 生成约 5–10 秒；限流 5 次/分钟。
+ * AI 策展助手：作者写一句话主题，模型结合缩略图 Contact Sheet 从本人 approved 且非 sensitive
+ * 的作品里挑 3–24 张并排好顺序，支持多轮微调（只出提案、不落库）。
  */
 export async function generateCollectionAssistant(
   prompt: string,
+  options?: { feedback?: string; previousPhotoIds?: string[] },
 ): Promise<CollectionAssistantProposal> {
-  const raw = await request.post<RawAssistant>('/api/v1/collections/assistant', {
-    prompt: prompt.trim(),
+  const payload: Record<string, unknown> = { prompt: prompt.trim() }
+  if (options?.feedback?.trim()) payload.feedback = options.feedback.trim()
+  if (options?.previousPhotoIds?.length) payload.previous_photo_ids = options.previousPhotoIds
+  const raw = await request.post<RawAssistant>('/api/v1/collections/assistant', payload, {
+    timeout: 60000,
   })
   return toAssistantProposal(raw ?? {})
 }

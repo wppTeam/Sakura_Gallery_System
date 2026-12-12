@@ -659,4 +659,134 @@ export function interpretSearch(query: string): Promise<{
   return request.post('/api/v1/photos/interpret-search', { query })
 }
 
+/**
+ * v1.3 C9a：SSE 流式 Tool-Use 视觉检索（实时返回工具调用进度，支持 #1..#12 多轮引用与图+文混合搜）。
+ */
+export interface StreamSearchStep {
+  tool: string
+  status: string
+  label: string
+  resultCount?: number | null
+  latencyMs?: number | null
+}
+
+export interface StreamAgentSearchOptions {
+  q: string
+  filters?: Record<string, string>
+  history?: string[]
+  previousResults?: Array<{
+    id: string
+    title: string
+    season?: string
+    campus?: string
+    aspect_ratio?: number
+  }>
+  image?: File | null
+  limit?: number
+  offset?: number
+  signal?: AbortSignal
+  onStep?: (step: StreamSearchStep) => void
+}
+
+export async function streamAgentSearch(
+  options: StreamAgentSearchOptions,
+): Promise<AgentSearchResult> {
+  const baseUrl = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+  const url = `${baseUrl}/api/v1/search/agent/stream`
+  const token = localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token')
+  const headers: Record<string, string> = {}
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  let body: BodyInit
+  if (options.image) {
+    const fd = new FormData()
+    fd.append('q', options.q || '')
+    if (options.filters && Object.keys(options.filters).length) {
+      fd.append('filters', JSON.stringify(options.filters))
+    }
+    if (options.history?.length) {
+      fd.append('history', JSON.stringify(options.history))
+    }
+    if (options.previousResults?.length) {
+      fd.append('previous_results', JSON.stringify(options.previousResults.slice(0, 12)))
+    }
+    if (options.limit) fd.append('limit', String(options.limit))
+    if (options.offset) fd.append('offset', String(options.offset))
+    fd.append('image', options.image)
+    body = fd
+  } else {
+    headers['Content-Type'] = 'application/json'
+    body = JSON.stringify({
+      q: options.q || '',
+      filters: options.filters || {},
+      history: options.history || [],
+      previous_results: (options.previousResults || []).slice(0, 12),
+      limit: options.limit || 24,
+      offset: options.offset || 0,
+    })
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body,
+    signal: options.signal,
+  })
+  if (!response.ok || !response.body) {
+    const err = new Error(`HTTP ${response.status}`) as Error & { response?: { status: number } }
+    err.response = { status: response.status }
+    throw err
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  let finalResult: AgentSearchResult | null = null
+
+  const consumeBlock = (block: string) => {
+    let eventName = 'message'
+    const dataLines: string[] = []
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+    }
+    if (!dataLines.length) return
+    let parsed: UnknownRecord | null = null
+    try {
+      const raw = JSON.parse(dataLines.join('\n'))
+      if (isRecord(raw)) parsed = raw
+    } catch {
+      return
+    }
+    if (!parsed) return
+    if (eventName === 'step' && options.onStep) {
+      options.onStep({
+        tool: firstString(parsed.tool) || 'agent',
+        status: firstString(parsed.status) || 'running',
+        label: firstString(parsed.label) || '正在检索…',
+        resultCount: firstNumber(parsed.result_count),
+        latencyMs: firstNumber(parsed.latency_ms),
+      })
+    } else if (eventName === 'results') {
+      finalResult = normalizeSearchResponse(parsed)
+    }
+  }
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const parts = buffer.split(/\r?\n\r?\n/)
+    buffer = parts.pop() || ''
+    for (const part of parts) {
+      if (part.trim()) consumeBlock(part)
+    }
+  }
+  if (buffer.trim()) consumeBlock(buffer)
+  if (!finalResult) {
+    throw new Error('流式检索未返回结果')
+  }
+  return finalResult
+}
+
 export { EMPTY_FACETS }

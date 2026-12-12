@@ -455,7 +455,13 @@ async def assist_collection(
     不创建专辑、不改作品；前端在编辑页里确认后才走 `POST /collections`。
     """
     try:
-        proposal = await propose_collection(db, current_user, payload.prompt)
+        proposal = await propose_collection(
+            db,
+            current_user,
+            payload.prompt,
+            feedback=payload.feedback,
+            previous_photo_ids=payload.previous_photo_ids,
+        )
     except AIError as exc:
         logger.warning("curation assistant failed: %s", exc)
         raise HTTPException(
@@ -488,6 +494,7 @@ async def assist_collection(
         cost_usd=proposal.cost_usd,
         latency_ms=proposal.latency_ms,
         model_id=proposal.model_id,
+        used_contact_sheet=proposal.used_contact_sheet,
     )
 
 

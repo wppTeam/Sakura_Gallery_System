@@ -12,12 +12,14 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import datetime
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -32,6 +34,7 @@ from app.models.search_trace import AgentSearchTrace
 from app.models.tag import PhotoTag, Tag
 from app.services import lexical_search
 from app.services.agent_search import run_agent_search
+from app.services.agent_search.tool_agent import stream_tool_agent_search
 from app.services.agent_search.types import AgentSearchResult
 from app.services.lexical_search import FacetResult, SearchHit
 from app.services.spectrum import PALETTE_BY_KEY
@@ -536,6 +539,152 @@ async def search_photos(
             except Exception:  # noqa: BLE001
                 pass
     return _build_response(result)
+
+
+@router.post(
+    "/search/agent/stream",
+    summary="SSE 流式 Tool-Use 视觉检索（支持多轮引用 #1..#12 与图+文混合搜）",
+)
+@limiter.limit("30/minute")
+async def search_agent_stream(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """同时支持 application/json 和 multipart/form-data（带可选参考图 image）。
+
+    SSE 事件流：
+    - ``event: step``    —— 工具调用进度（planner / lexical_search / vector_search / visual_similar / visual_hybrid）
+    - ``event: results`` —— 完整检索响应（结构与 GET /api/v1/search 同构）
+    - ``event: done``    —— 流结束标记
+    """
+    content_type = (request.headers.get("content-type") or "").lower()
+    q = ""
+    filters: dict[str, Any] = {}
+    history: list[str] = []
+    previous_results: list[dict[str, Any]] = []
+    limit = 20
+    offset = 0
+    probe_bytes: Optional[bytes] = None
+
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        q = str(form.get("q") or "").strip()[:500]
+        raw_filters = form.get("filters")
+        if isinstance(raw_filters, str) and raw_filters.strip():
+            try:
+                parsed = json.loads(raw_filters)
+                if isinstance(parsed, dict):
+                    filters = parsed
+            except ValueError:
+                pass
+        raw_history = form.get("history")
+        if isinstance(raw_history, str) and raw_history.strip():
+            try:
+                parsed = json.loads(raw_history)
+                if isinstance(parsed, list):
+                    history = [str(x) for x in parsed[:8]]
+            except ValueError:
+                pass
+        raw_prev = form.get("previous_results")
+        if isinstance(raw_prev, str) and raw_prev.strip():
+            try:
+                parsed = json.loads(raw_prev)
+                if isinstance(parsed, list):
+                    previous_results = [x for x in parsed[:12] if isinstance(x, dict)]
+            except ValueError:
+                pass
+        try:
+            limit = max(1, min(int(form.get("limit") or 20), 60))
+            offset = max(0, int(form.get("offset") or 0))
+        except (TypeError, ValueError):
+            pass
+        upload = form.get("image")
+        if upload is not None and hasattr(upload, "read"):
+            data = await upload.read(MAX_PROBE_BYTES + 1)
+            if len(data) > MAX_PROBE_BYTES:
+                raise HTTPException(status_code=413, detail="参考图不能超过 10MB")
+            if data:
+                probe_bytes = data
+    else:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if isinstance(body, dict):
+            q = str(body.get("q") or "").strip()[:500]
+            if isinstance(body.get("filters"), dict):
+                filters = body["filters"]
+            if isinstance(body.get("history"), list):
+                history = [str(x) for x in body["history"][:8]]
+            if isinstance(body.get("previous_results"), list):
+                previous_results = [
+                    x for x in body["previous_results"][:12] if isinstance(x, dict)
+                ]
+            try:
+                limit = max(1, min(int(body.get("limit") or 20), 60))
+                offset = max(0, int(body.get("offset") or 0))
+            except (TypeError, ValueError):
+                pass
+
+    def _sse(event_name: str, payload: dict[str, Any]) -> str:
+        return f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+
+    async def event_generator():
+        try:
+            async for ev in stream_tool_agent_search(
+                db,
+                query=q,
+                filters=filters or None,
+                history=history or None,
+                previous_results=previous_results or None,
+                probe_bytes=probe_bytes,
+                limit=limit,
+                offset=offset,
+            ):
+                if ev["event"] == "results":
+                    d = ev["data"]
+                    hits = d.get("hits") or []
+                    facets_obj = d.get("facets")
+                    intent_obj = d.get("intent")
+                    resp_payload = SearchResponse(
+                        results=[_to_result_item(h) for h in hits],
+                        total=int(d.get("total") or len(hits)),
+                        query_time_ms=float(d.get("query_time_ms") or 0.0),
+                        search_mode=str(d.get("search_mode") or "agent_tools"),
+                        fallback_reason=d.get("fallback_reason"),
+                        explanation=d.get("explanation"),
+                        steps=[
+                            SearchStepModel(**s) if isinstance(s, dict) else SearchStepModel(**s.to_dict())
+                            for s in (d.get("steps") or [])
+                        ],
+                        intent=(
+                            SearchIntentModel(**intent_obj.to_dict())
+                            if intent_obj is not None and hasattr(intent_obj, "to_dict")
+                            else None
+                        ),
+                        facets=_facets_model(facets_obj) if facets_obj is not None else None,
+                    ).model_dump(mode="json")
+                    yield _sse("results", resp_payload)
+                else:
+                    yield _sse(ev["event"], ev["data"])
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("search_agent_stream failed: %s", exc, exc_info=True)
+            yield _sse("error", {"message": "检索服务暂时繁忙，请重试或切换极速模式"})
+            yield _sse("done", {"ok": False})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get(

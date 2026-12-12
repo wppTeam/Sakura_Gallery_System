@@ -148,6 +148,12 @@
           />
         </div>
 
+        <PhotoCoachCard
+          v-if="!detail.isRedacted && (detail.status === 'approved' || isAuthor)"
+          :work-id="detail.id"
+          :is-author="isAuthor"
+        />
+
         <WorkComments v-if="detail.status === 'approved'" :work-id="detail.id" />
 
         <div class="detail-related">
@@ -279,6 +285,7 @@ import DetailSkeleton from '../components/detail/DetailSkeleton.vue'
 import DetailErrorState from '../components/detail/DetailErrorState.vue'
 import RelatedWorks from '../components/detail/RelatedWorks.vue'
 import WorkComments from '../components/detail/WorkComments.vue'
+import PhotoCoachCard from '../components/detail/PhotoCoachCard.vue'
 import FrameStudioModal from '../components/detail/FrameStudioModal.vue'
 import { getPhotoLikeState, likePhoto, unlikePhoto, addPhotoToCollection } from '../api/community'
 import { fetchMyCollections, type MyCollection } from '../api/collections'

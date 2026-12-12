@@ -185,6 +185,10 @@ class StorageBackend:
     def local_copy(self, file_path: str) -> Iterator[str]:
         raise NotImplementedError
 
+    def read_bytes(self, file_path: str) -> bytes:
+        with self.local_copy(file_path) as local_path:
+            return Path(local_path).read_bytes()
+
 
 class LocalStorageBackend(StorageBackend):
     """Local filesystem storage backend."""
