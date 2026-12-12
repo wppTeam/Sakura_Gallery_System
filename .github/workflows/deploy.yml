@@ -116,7 +116,7 @@ jobs:
           tar czf - -C frontend dist | ssh -i ~/.ssh/aliyun_key \
             -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 \
             -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-            root@47.122.108.88 'timeout 180s tar xzf - -C /www/wwwroot/buct-sakura --strip-components=1'
+            root@47.122.108.88 'timeout 600s tar xzf - -C /www/wwwroot/buct-sakura --strip-components=1'
 
   check:
     needs: deploy

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 服务器侧 CD 部署：从 ACR pull 指定 tag → 打本地 latest 标签 → compose up。
-# 由 .github/workflows/deploy.yml 经 SSH 调用：TAG/ACR_USER 走环境变量，密码走 stdin。
+# 由 .github/workflows/deploy.yml 经 SSH 调用：TAG/ACR_USER 走环境变量，密码仅在需要时走 stdin。
 # 回滚 = workflow_dispatch 传旧 sha。compose 镜像名保持本地 latest，与 scp 发版流兼容。
 set -euo pipefail
 
@@ -31,9 +31,11 @@ cd "$DEPLOY_DIR"
 docker compose -f docker-compose.prod.yml -f docker-compose.server.yml \
   --env-file .env.prod up -d --no-build backend nginx
 
-for service in backend frontend; do
+for spec in backend:backend frontend:nginx; do
+  service="${spec%%:*}"
+  container="${spec##*:}"
   expected=$(docker image inspect "$REGISTRY/$NS/sakura-gallery-$service:$TAG" --format '{{.Id}}')
-  actual=$(docker inspect "sakura-prod-$service" --format '{{.Image}}')
+  actual=$(docker inspect "sakura-prod-$container" --format '{{.Image}}')
   if [ "$expected" != "$actual" ]; then
     echo "deployment image mismatch: $service expected=$expected actual=$actual" >&2
     exit 1
