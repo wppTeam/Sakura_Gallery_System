@@ -89,6 +89,7 @@ export function uploadPhoto(
     classifications?: Record<string, number | number[]>
     tags?: string[]
     preflightId?: string
+    license?: string
     aigc?: AigcUploadDeclaration
   } = {},
   onProgress?: (progressEvent: any) => void,
@@ -106,6 +107,7 @@ export function uploadPhoto(
   }
   if (metadata.tags) formData.append('tags', JSON.stringify(metadata.tags))
   if (metadata.preflightId) formData.append('preflight_id', metadata.preflightId)
+  if (metadata.license) formData.append('license', metadata.license)
 
   // —— AIGC 法定标识：显式声明（true/false 字符串，FastAPI Form bool 可解析）——
   if (metadata.aigc?.declared !== undefined) {

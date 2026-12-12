@@ -37,7 +37,11 @@ export interface WorkVariant {
 export interface WorkLicense {
   code: string
   name: string
+  shortName: string
+  summary: string
   url: string
+  allowsDerivative: boolean
+  isOpen: boolean
 }
 
 export interface WorkAigcInfo {
@@ -105,6 +109,10 @@ export interface WorkDetail {
   uploaderId: string | null
   /** 上传者公开用户名：作者名可点进创作者主页 /u/:username；旧数据可能为 null */
   uploaderUsername: string | null
+  /** 作者是否已通过北化校园邮箱认证 */
+  uploaderBuctVerified: boolean
+  /** 5 色配色灵感板 HEX 数组 */
+  paletteColors: string[]
   /** 是否可查看/下载原图：脱敏版本一律不可（服务端同样 403） */
   canViewOriginal: boolean
 
@@ -325,20 +333,38 @@ function heightOfVariant(width: number, _id: string, photo: RawPhoto): number {
 }
 
 function normalizeLicense(photo: RawPhoto): WorkLicense | null {
-  const raw = photo.license ?? photo.license_info ?? photo.license_code
-  if (isRecord(raw)) {
-    const code = firstString(raw.code, raw.id, raw.key)
-    const name = firstString(raw.name, raw.title, raw.label, code)
-    const url = firstString(raw.url, raw.href)
+  const info = isRecord(photo.license_info) ? photo.license_info : isRecord(photo.license) ? photo.license : null
+  if (info) {
+    const code = firstString(info.code, info.id, info.key)
+    const name = firstString(info.name, info.title, info.label, code)
+    const shortName = firstString(info.short_name, info.shortName, code, name)
+    const summary = firstString(info.summary)
+    const url = firstString(info.url, info.href)
     if (!code && !name) return null
-    return { code: code || name, name: name || code, url }
+    return {
+      code: code || name,
+      name: name || code,
+      shortName: shortName || name || code,
+      summary,
+      url,
+      allowsDerivative: Boolean(info.allows_derivative),
+      isOpen: Boolean(info.is_open),
+    }
   }
-  const code = textOf(raw) || firstString(photo.license_name)
+  const code = textOf(photo.license ?? photo.license_code) || firstString(photo.license_name)
   if (!code) return null
   const licenseUrl = code.toUpperCase().startsWith('CC')
     ? `https://creativecommons.org/licenses/${code.toLowerCase().replace(/^cc\s*/, '').replace(/\s+/g, '-')}/4.0/`
     : ''
-  return { code, name: code, url: licenseUrl }
+  return {
+    code,
+    name: code,
+    shortName: code,
+    summary: '',
+    url: licenseUrl,
+    allowsDerivative: code.toUpperCase().startsWith('CC'),
+    isOpen: code.toUpperCase().startsWith('CC'),
+  }
 }
 
 function normalizeAigc(photo: RawPhoto): WorkAigcInfo | null {
@@ -453,10 +479,14 @@ export function normalizeWorkDetail(raw: RawPhoto): WorkDetail {
     isRedacted,
     uploaderId: textOf(raw.uploader_id) || null,
     uploaderUsername: textOf(raw.uploader_username) || null,
+    uploaderBuctVerified: Boolean((raw as UnknownRecord).uploader_buct_verified),
+    paletteColors: Array.isArray((raw as UnknownRecord).palette_colors)
+      ? ((raw as UnknownRecord).palette_colors as unknown[]).filter((c): c is string => typeof c === 'string')
+      : [],
     canViewOriginal,
 
     views: firstNumber(raw.views, raw.view_count),
-    likes: firstNumber(raw.likes, raw.like_count),
+    likes: firstNumber(raw.likes_count, raw.likes, raw.like_count),
     favorites: firstNumber(raw.favorite_count, raw.favorites),
     downloads: firstNumber(raw.downloads, raw.download_count),
   }

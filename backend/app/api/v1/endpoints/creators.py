@@ -21,6 +21,7 @@ from app.core.deps import get_db, get_optional_current_user
 from app.crud import photo as photo_crud
 from app.crud.photo import _photo_with_relations
 from app.models.collection import Collection, CollectionPhoto
+from app.models.community import UserFollow
 from app.models.favorite import Favorite
 from app.models.photo import Photo
 from app.models.user import User
@@ -228,6 +229,16 @@ async def _build_profile(
             .where(*filters)
         )
     ).scalar() or 0
+    followers_count = (
+        await db.execute(
+            select(func.count(UserFollow.id)).where(UserFollow.following_id == user.id)
+        )
+    ).scalar() or 0
+    following_count = (
+        await db.execute(
+            select(func.count(UserFollow.id)).where(UserFollow.follower_id == user.id)
+        )
+    ).scalar() or 0
     return CreatorProfile(
         username=user.username or "",
         display_name=user.display_name or user.username,
@@ -235,11 +246,14 @@ async def _build_profile(
         avatar_url=(
             f"/api/v1/user/avatar/{user.id}" if user.avatar_path else None
         ),
+        buct_verified=bool(user.buct_verified),
         joined_at=user.created_at,
         works_count=int(works_count),
         views_total=int(views_total),
         favorites_total=int(favorites_total),
         collections_count=collections_count,
+        followers_count=int(followers_count),
+        following_count=int(following_count),
     )
 
 

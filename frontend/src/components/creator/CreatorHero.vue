@@ -9,9 +9,25 @@
       </div>
       <div class="cr-meta">
         <p class="cr-eyebrow">CREATOR · 创作者</p>
-        <h1 class="cr-name">{{ profile.displayName }}</h1>
+        <div class="cr-name-row">
+          <h1 class="cr-name">{{ profile.displayName }}</h1>
+          <span v-if="profile.buctVerified" class="cr-buct-badge" title="已通过北化校园邮箱认证">
+            ✓ 北化认证创作者
+          </span>
+        </div>
         <p class="cr-handle">@{{ profile.username }}</p>
         <p v-if="profile.bio" class="cr-bio">{{ profile.bio }}</p>
+        <div v-if="!isSelf" class="cr-follow-row">
+          <button
+            type="button"
+            class="cr-follow-btn"
+            :class="{ 'is-following': following }"
+            :disabled="followPending"
+            @click="$emit('toggle-follow')"
+          >
+            {{ following ? '已关注' : '+ 关注创作者' }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -27,6 +43,10 @@
       <li class="cr-stat">
         <span class="cr-stat-num">{{ formatNumber(profile.favoritesTotal) }}</span>
         <span class="cr-stat-label">次收藏</span>
+      </li>
+      <li class="cr-stat">
+        <span class="cr-stat-num">{{ formatNumber(followersCount ?? profile.followersCount) }}</span>
+        <span class="cr-stat-label">位关注者</span>
       </li>
       <li v-if="profile.collectionsCount > 0" class="cr-stat">
         <span class="cr-stat-num">{{ formatNumber(profile.collectionsCount) }}</span>
@@ -48,6 +68,14 @@ import type { CreatorProfile } from '../../api/public'
 
 const props = defineProps<{
   profile: CreatorProfile
+  following?: boolean
+  followersCount?: number | null
+  followPending?: boolean
+  isSelf?: boolean
+}>()
+
+defineEmits<{
+  'toggle-follow': []
 }>()
 
 /** 头像占位：取展示名第一个字（中文取首字，英文取首字母大写） */
@@ -164,6 +192,53 @@ function formatNumber(value: number): string {
   line-height: 1.08;
   letter-spacing: 0.02em;
   overflow-wrap: anywhere;
+}
+
+.cr-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.cr-buct-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sakura-deep);
+  background: var(--sakura-pale);
+  border: 1px solid rgba(201, 58, 99, 0.24);
+}
+
+.cr-follow-row {
+  margin-top: 12px;
+}
+
+.cr-follow-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--sakura-deep);
+  background: var(--sakura-deep);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.cr-follow-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.cr-follow-btn.is-following {
+  background: var(--surface);
+  color: var(--ink-soft);
+  border-color: var(--line-strong);
 }
 
 .cr-handle {

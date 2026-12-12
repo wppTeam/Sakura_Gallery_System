@@ -28,7 +28,7 @@ from app.services.email import (
 
 logger = logging.getLogger(__name__)
 
-VALID_PURPOSES = ("register", "login", "reset_password", "verify_email")
+VALID_PURPOSES = ("register", "login", "reset_password", "verify_email", "buct_verify")
 
 
 class EmailCodeError(Exception):

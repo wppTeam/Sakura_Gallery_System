@@ -25,6 +25,8 @@ export interface User {
   bio?: string | null
   avatar_path?: string | null
   email_verified?: boolean
+  buct_verified?: boolean
+  buct_verified_at?: string | null
   sensitive_access?: boolean
   last_login_at?: string | null
   login_count?: number

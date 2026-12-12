@@ -181,3 +181,54 @@ def spectrum_meta(photo) -> dict | None:
     if meta.get("palette") not in PALETTE_BY_KEY:
         return None
     return meta
+
+
+def _rgb_distance_sq(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
+
+
+def extract_palette_colors(path: str | Path, *, count: int = 5, edge: int = _SAMPLE_EDGE) -> list[str]:
+    """提取作品 5 色灵感调色板（HEX 列表，毫秒级、零 AI/numpy 依赖）。
+
+    使用 Pillow MEDIANCUT 量化 64×64 缩略图，按面积占比排序并过滤肉眼相近色，
+    供详情页配色灵感板与「按配色探索」使用。失败时安静返回空列表。
+    """
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(path) as im:
+            rgb = ImageOps.exif_transpose(im).convert("RGB")
+            rgb.thumbnail((edge, edge))
+            quantized = rgb.quantize(colors=max(8, count * 2), method=Image.Quantize.MEDIANCUT)
+            raw_palette = quantized.getpalette() or []
+            color_counts = quantized.getcolors() or []
+    except Exception:  # noqa: BLE001 - 调色板提取失败不影响上传
+        return []
+
+    picked: list[tuple[int, int, int]] = []
+    min_dist_sq = 34 * 34
+    for _freq, idx in sorted(color_counts, key=lambda pair: pair[0], reverse=True):
+        base = idx * 3
+        if base + 2 >= len(raw_palette):
+            continue
+        rgb_tuple = (raw_palette[base], raw_palette[base + 1], raw_palette[base + 2])
+        if any(_rgb_distance_sq(rgb_tuple, existing) < min_dist_sq for existing in picked):
+            continue
+        picked.append(rgb_tuple)
+        if len(picked) >= count:
+            break
+
+    # 若颜色非常单一，放宽距离阈值补齐至少 3 个色块
+    if len(picked) < min(3, count):
+        for _freq, idx in sorted(color_counts, key=lambda pair: pair[0], reverse=True):
+            base = idx * 3
+            if base + 2 >= len(raw_palette):
+                continue
+            rgb_tuple = (raw_palette[base], raw_palette[base + 1], raw_palette[base + 2])
+            if rgb_tuple in picked:
+                continue
+            picked.append(rgb_tuple)
+            if len(picked) >= min(3, count):
+                break
+
+    return [f"#{r:02x}{g:02x}{b:02x}" for r, g, b in picked]

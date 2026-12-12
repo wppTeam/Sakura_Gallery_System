@@ -37,6 +37,12 @@ class Photo(Base):
     captured_at = Column(DateTime)  # 拍摄时间
     published_at = Column(DateTime)  # 上线时间
     views = Column(Integer, default=0)  # 浏览量
+    downloads = Column(Integer, nullable=False, default=0, server_default="0")  # 下载次数（原子自增）
+    likes_count = Column(Integer, nullable=False, default=0, server_default="0")  # 点赞数（原子自增）
+    # 开源/授权协议：CC0 / CC-BY-4.0 / CC-BY-SA-4.0 / BUCT-NC / ARR（历史老图为 None）
+    license = Column(String(32), nullable=True, index=True)
+    # 5 色配色灵感板（HEX 列表，如 ["#e8628c", ...]）
+    palette_colors = Column(JSON, nullable=True)
 
     # 人像隐私分级：normal（普通作品）| sensitive（含可识别人像，默认不公开展示）
     # sensitive 作品对外只提供脱敏图（强模糊），原图仅作者/管理员可访问；

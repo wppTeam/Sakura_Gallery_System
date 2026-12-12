@@ -58,6 +58,7 @@ export interface FileItem {
 export const useUploadStore = defineStore('upload', () => {
     const fileList = ref<FileItem[]>([])
     const uploading = ref(false)
+    const license = ref<string>('CC-BY-4.0')
     const metadata = ref<PhotoMetadataForm>(createMetadata())
     const aigc = ref<AigcDeclarationState>(createAigcState())
     const preflightQueue: FileItem[] = []
@@ -350,6 +351,7 @@ export const useUploadStore = defineStore('upload', () => {
             if (item.preflightStatus === 'completed' && item.preflightId) {
                 metadataToSend.preflightId = item.preflightId
             }
+            if (license.value) metadataToSend.license = license.value
             metadataToSend.aigc = toAigcPayload()
 
             await uploadPhoto(item.file, metadataToSend, (progressEvent: any) => {
@@ -401,6 +403,7 @@ export const useUploadStore = defineStore('upload', () => {
         fileList,
         uploading,
         metadata,
+        license,
         aigc,
         aigcDeclared,
         aigcReady,

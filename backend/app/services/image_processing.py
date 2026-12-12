@@ -637,6 +637,7 @@ def process_uploaded_image(
         "variants": {},
         "mime_type": None,
         "spectrum": None,
+        "palette_colors": [],
         "dhash": None,
     }
 
@@ -716,9 +717,9 @@ def process_uploaded_image(
         except Exception:  # noqa: BLE001 - 签名是锦上添花
             pass
 
-        # 樱色光谱：用缩略图采样主色，供「光谱」策展使用（失败不影响上传）
+        # 樱色光谱 + 5 色灵感调色板：用缩略图采样主色（失败不影响上传）
         try:
-            from app.services.spectrum import classify_image
+            from app.services.spectrum import classify_image, extract_palette_colors
 
             spectrum_source = (
                 results["thumb_path"] if results.get("thumb_path") else original_path
@@ -727,6 +728,9 @@ def process_uploaded_image(
             if spectrum:
                 results["spectrum"] = spectrum
                 exif_data["_spectrum"] = spectrum
+            palette_colors = extract_palette_colors(str(spectrum_source), count=5)
+            if palette_colors:
+                results["palette_colors"] = palette_colors
         except Exception:  # noqa: BLE001 - 采样是锦上添花
             pass
 

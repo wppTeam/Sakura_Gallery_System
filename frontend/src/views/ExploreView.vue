@@ -117,6 +117,19 @@
         </div>
 
         <div class="privacy-row">
+          <label class="privacy-switch">
+            <input
+              type="checkbox"
+              role="switch"
+              class="privacy-input"
+              :checked="openOnly"
+              :aria-checked="openOnly"
+              aria-label="仅看开源 CC 许可作品"
+              @change="onToggleOpenOnly"
+            />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
+            <span class="switch-text">仅看开源 CC 作品</span>
+          </label>
           <label class="privacy-switch" :class="{ 'is-locked': !isAuthed }">
             <input
               type="checkbox"
@@ -252,6 +265,7 @@ const category = ref('')
 const landscape = ref('')
 /** 光线时段（晨/昼/暮/夜），空串表示全部 */
 const period = ref<PeriodKey | ''>('')
+const openOnly = ref(false)
 const sort = ref<SortKey>('new')
 /** 是否纳入人像作品（仅登录后生效；状态存 localStorage，刷新后保持） */
 const includeSensitive = ref(false)
@@ -268,7 +282,7 @@ const landscapeName = computed(
 )
 
 const filtersActive = computed(() =>
-  Boolean(season.value || campus.value || category.value || landscape.value || period.value),
+  Boolean(season.value || campus.value || category.value || landscape.value || period.value || openOnly.value),
 )
 
 /** 只选了光线时段或时段组合结果为空时，给更贴切的解释文案 */
@@ -300,6 +314,7 @@ function baseQuery() {
     category: category.value || undefined,
     landscape: landscape.value || undefined,
     period: period.value || undefined,
+    open_only: openOnly.value ? true : undefined,
     sort_by,
     sort_order,
     include_sensitive: includeSensitive.value && isAuthed.value ? true : undefined,
@@ -396,12 +411,18 @@ function setPeriod(next: PeriodKey | '') {
   applyFilters()
 }
 
+function onToggleOpenOnly(event: Event) {
+  openOnly.value = (event.target as HTMLInputElement).checked
+  applyFilters()
+}
+
 function resetFilters() {
   season.value = ''
   campus.value = ''
   category.value = ''
   landscape.value = ''
   period.value = ''
+  openOnly.value = false
   sort.value = 'new'
   applyFilters()
 }

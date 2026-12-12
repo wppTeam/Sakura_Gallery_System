@@ -120,6 +120,13 @@
           {{ detail.author }}
         </router-link>
         <span v-else class="author">{{ detail.author }}</span>
+        <span
+          v-if="detail.uploaderBuctVerified"
+          class="author-verified-badge"
+          title="已通过北化校园邮箱认证"
+        >
+          ✓ 北化认证
+        </span>
         <span v-if="publishedText" class="dot">·</span>
         <span v-if="publishedText" :title="formatDate(detail.publishedAt, 'YYYY-MM-DD HH:mm')">
           {{ publishedText }}
@@ -133,6 +140,7 @@
 
       <div class="info-stats">
         <span class="stat"><n-icon :component="EyeOutline" :size="15" />{{ detail.views ?? '—' }} 次浏览</span>
+        <span class="stat"><n-icon :component="ThumbsUpOutline" :size="15" />{{ likesCount }} 赞</span>
         <span v-if="favoriteCount !== null" class="stat">
           <n-icon :component="HeartOutline" :size="15" />{{ favoriteCount }} 人收藏
         </span>
@@ -143,6 +151,18 @@
     </div>
 
     <div class="info-actions">
+      <button
+        type="button"
+        class="btn-fav"
+        :class="{ 'is-active': liked, 'is-busy': likePending }"
+        :aria-pressed="liked"
+        :disabled="likePending"
+        @click="$emit('toggle-like')"
+      >
+        <n-icon :component="liked ? ThumbsUp : ThumbsUpOutline" :size="17" />
+        <span>{{ liked ? '已赞' : '点赞' }}</span>
+      </button>
+
       <button
         type="button"
         class="btn-fav"
@@ -183,6 +203,24 @@
         </Transition>
       </div>
 
+      <button
+        type="button"
+        class="btn-icon"
+        title="生成摄影边框 / 北化明信片"
+        aria-label="生成摄影边框或明信片"
+        @click="$emit('open-frame-studio')"
+      >
+        <n-icon :component="ImageOutline" :size="18" />
+      </button>
+      <button
+        type="button"
+        class="btn-icon"
+        title="收入我的专辑"
+        aria-label="收入我的专辑"
+        @click="$emit('open-add-collection')"
+      >
+        <n-icon :component="AlbumsOutline" :size="18" />
+      </button>
       <button type="button" class="btn-icon" title="分享作品" aria-label="分享作品" @click="share">
         <n-icon :component="ShareSocialOutline" :size="18" />
       </button>
@@ -190,6 +228,12 @@
         <n-icon :component="CopyOutline" :size="18" />
       </button>
     </div>
+
+    <PaletteKitCard
+      v-if="detail.paletteColors?.length"
+      :colors="detail.paletteColors"
+      :work-title="detail.title"
+    />
     <section v-if="detail.description" class="block">
       <h2 class="block-title">作品简介</h2>
       <p class="description">{{ detail.description }}</p>
@@ -319,6 +363,7 @@ import {
   FlagOutline,
   Heart,
   HeartOutline,
+  ImageOutline,
   LocationOutline,
   LockClosedOutline,
   OpenOutline,
@@ -326,23 +371,41 @@ import {
   ShareSocialOutline,
   ShieldCheckmarkOutline,
   SparklesOutline,
+  ThumbsUp,
+  ThumbsUpOutline,
 } from '@vicons/ionicons5'
 import { formatDate, formatFileSize, getPhotoUrl } from '../../utils/format'
 import ReportDialog from './ReportDialog.vue'
 import PictureNotes from './PictureNotes.vue'
+import PaletteKitCard from './PaletteKitCard.vue'
 import type { WorkDetail } from './workDetail'
 import { fetchPhotoCollections, type PhotoCollectionRef } from '../../api/collections'
 
-const props = defineProps<{
-  detail: WorkDetail
-  favorited: boolean
-  favoriteCount: number | null
-  favoritePending: boolean
-  /** 当前登录用户是否是该作品作者（用于人像原图视角提示） */
-  isAuthor: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    detail: WorkDetail
+    liked?: boolean
+    likesCount?: number
+    likePending?: boolean
+    favorited: boolean
+    favoriteCount: number | null
+    favoritePending: boolean
+    /** 当前登录用户是否是该作品作者（用于人像原图视角提示） */
+    isAuthor: boolean
+  }>(),
+  {
+    liked: false,
+    likesCount: 0,
+    likePending: false,
+  },
+)
 
-defineEmits<{ 'toggle-favorite': [] }>()
+defineEmits<{
+  'toggle-favorite': []
+  'toggle-like': []
+  'open-frame-studio': []
+  'open-add-collection': []
+}>()
 
 const message = useMessage()
 
@@ -527,7 +590,9 @@ async function share() {
 }
 
 async function copyCitation() {
-  const citation = `《${props.detail.title}》 作者：${props.detail.author} · ${pageUrl()}`
+  const lic = props.detail.license
+  const licPart = lic ? ` · 协议：${lic.shortName}${lic.url ? ` (${lic.url})` : ''}` : ''
+  const citation = `《${props.detail.title}》 作者：${props.detail.author}${licPart} · ${pageUrl()}`
   const ok = await writeClipboard(citation)
   if (ok) message.success('作品引用信息已复制')
   else message.warning('复制失败，请手动复制地址栏链接')
@@ -554,6 +619,17 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.author-verified-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sakura-deep, #c93a63);
+  background: var(--sakura-pale, #fde4ed);
 }
 
 .info-tags {

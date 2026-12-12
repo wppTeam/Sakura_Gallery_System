@@ -52,7 +52,10 @@
             <input ref="avatarInput" type="file" accept="image/png,image/jpeg,image/webp" class="sr-only" @change="onAvatarPick" />
           </div>
           <div class="public-meta">
-            <h2 id="public-card-title" class="public-title">公开主页</h2>
+            <h2 id="public-card-title" class="public-title">
+              公开主页
+              <span v-if="authStore.user?.buct_verified" class="buct-verified-pill">✓ 北化认证创作者</span>
+            </h2>
             <p class="public-sub">
               {{ authStore.user?.display_name || authStore.user?.username || '未设置昵称' }}
               <span class="public-handle">@{{ authStore.user?.username || '未设置用户名' }}</span>
@@ -63,6 +66,9 @@
             <n-button size="small" secondary :loading="avatarBusy" @click="avatarInput?.click()">换头像</n-button>
             <n-button v-if="publicAvatarUrl" size="small" text type="error" :loading="avatarBusy" @click="removeAvatar">移除</n-button>
             <n-button size="small" type="primary" @click="openPublicEditor">编辑资料</n-button>
+            <n-button v-if="!authStore.user?.buct_verified" size="small" secondary type="primary" @click="buctVerifyOpen = true">
+              北化校园认证
+            </n-button>
             <RouterLink v-if="publicProfilePath" class="public-view-link" :to="publicProfilePath">查看公开主页 →</RouterLink>
           </div>
         </section>
@@ -315,6 +321,40 @@
         </div>
       </template>
     </n-modal>
+
+    <!-- 北化校园邮箱认证 -->
+    <n-modal
+      v-model:show="buctVerifyOpen"
+      preset="card"
+      title="北化校园邮箱认证"
+      :bordered="false"
+      style="width: min(92vw, 460px)"
+    >
+      <p style="margin: 0 0 12px; font-size: 13px; color: var(--muted); line-height: 1.6">
+        验证你的北化校园邮箱（<code>@buct.edu.cn</code> 或 <code>@mail.buct.edu.cn</code>），通过后将在个人主页与作品详情页点亮「北化认证创作者」徽章。校园邮箱仅用于一次性验证，不会公开展示。
+      </p>
+      <n-form label-placement="top">
+        <n-form-item label="北化校园邮箱">
+          <div style="display: flex; gap: 8px; width: 100%">
+            <n-input v-model:value="buctEmail" placeholder="例如 2024xxxxxx@buct.edu.cn" />
+            <n-button secondary :loading="buctSending" :disabled="!buctEmail.trim()" @click="handleSendBuctCode">
+              发送验证码
+            </n-button>
+          </div>
+        </n-form-item>
+        <n-form-item label="邮件验证码">
+          <n-input v-model:value="buctCode" placeholder="输入 6 位验证码" maxlength="12" />
+        </n-form-item>
+      </n-form>
+      <template #footer>
+        <div class="delete-modal-actions">
+          <n-button @click="buctVerifyOpen = false">取消</n-button>
+          <n-button type="primary" :loading="buctConfirming" :disabled="!buctEmail.trim() || !buctCode.trim()" @click="handleConfirmBuctVerify">
+            确认点亮徽章
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
   </div>
 </template>
 
@@ -334,6 +374,7 @@ import { toPublicPhoto } from '../api/public'
 import * as photoApi from '../api/photo'
 import * as authApi from '../api/auth'
 import { deleteAccount, uploadAvatar, deleteAvatar, avatarUrlOf } from '../api/user'
+import { sendBuctVerifyCode, confirmBuctVerify } from '../api/community'
 import { getAigcQuota, type AigcQuota } from '../api/aigc'
 import { formatDate, getPhotoUrl } from '../utils/format'
 import { displayPhotoTitle } from '../utils/photoDisplay'
@@ -373,6 +414,51 @@ const avatarBusy = ref(false)
 const avatarInput = ref<HTMLInputElement | null>(null)
 const publicForm = reactive({ username: '', display_name: '', bio: '' })
 const aigcQuota = ref<AigcQuota | null>(null)
+const buctVerifyOpen = ref(false)
+const buctEmail = ref('')
+const buctCode = ref('')
+const buctSending = ref(false)
+const buctConfirming = ref(false)
+
+async function handleSendBuctCode() {
+  const email = buctEmail.value.trim()
+  if (!email) return
+  buctSending.value = true
+  try {
+    const res = await sendBuctVerifyCode(email)
+    if (res.already_verified) {
+      message.info('你已完成北化创作者认证')
+      buctVerifyOpen.value = false
+      await authStore.fetchCurrentUser()
+      return
+    }
+    message.success(res.dev_code ? `验证码已生成（开发模式：${res.dev_code}）` : '验证码已发送至校园邮箱，请查收')
+  } catch (err: unknown) {
+    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    message.error(msg || '发送失败，请确认使用 @buct.edu.cn 或 @mail.buct.edu.cn 邮箱')
+  } finally {
+    buctSending.value = false
+  }
+}
+
+async function handleConfirmBuctVerify() {
+  const email = buctEmail.value.trim()
+  const code = buctCode.value.trim()
+  if (!email || !code) return
+  buctConfirming.value = true
+  try {
+    await confirmBuctVerify(email, code)
+    await authStore.fetchCurrentUser()
+    message.success('北化认证创作者徽章已点亮！')
+    buctVerifyOpen.value = false
+    buctCode.value = ''
+  } catch (err: unknown) {
+    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    message.error(msg || '验证码无效或已过期')
+  } finally {
+    buctConfirming.value = false
+  }
+}
 
 const publicAvatarUrl = computed(() => avatarUrlOf(authStore.user))
 const publicProfilePath = computed(() =>
@@ -1290,6 +1376,19 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+
+.buct-verified-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sakura-deep, #c93a63);
+  background: var(--sakura-pale, #fde4ed);
+  vertical-align: middle;
 }
 
 .delete-modal-actions :deep(.n-button) {

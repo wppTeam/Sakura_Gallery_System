@@ -26,6 +26,7 @@ from app.models.aigc_quota import AigcQuotaGrant
 from app.models.photo_embedding import PhotoEmbedding
 from app.models.photo_cluster import PhotoCluster
 from app.models.upload_preflight import UploadPreflight
+from app.models.community import PhotoLike, PhotoComment, UserFollow
 
 __all__ = [
     "User",
@@ -64,5 +65,8 @@ __all__ = [
     "PhotoEmbedding",
     "PhotoCluster",
     "UploadPreflight",
+    "PhotoLike",
+    "PhotoComment",
+    "UserFollow",
 ]
 

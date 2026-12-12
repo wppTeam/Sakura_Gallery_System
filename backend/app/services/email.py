@@ -28,6 +28,7 @@ PURPOSE_LABELS = {
     "login": "邮箱验证码登录",
     "reset_password": "重置密码",
     "verify_email": "验证邮箱",
+    "buct_verify": "北化创作者校园邮箱认证",
 }
 
 

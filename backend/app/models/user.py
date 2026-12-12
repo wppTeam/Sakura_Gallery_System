@@ -52,6 +52,11 @@ class User(Base):
     locked_until = Column(DateTime, nullable=True, comment="账号锁定截止时间")
     token_version = Column(Integer, default=1, nullable=False, comment="Token 版本号，改密码后递增使旧 Token 失效")
     email_verified = Column(Boolean, default=False, nullable=False, comment="邮箱是否已验证")
+    buct_verified = Column(
+        Boolean, default=False, server_default="false", nullable=False,
+        comment="北化校园邮箱认证徽章（@buct.edu.cn / @mail.buct.edu.cn）",
+    )
+    buct_verified_at = Column(DateTime, nullable=True, comment="北化认证通过时间")
 
     # ── SSO/OAuth 预留字段 ──
     auth_provider = Column(

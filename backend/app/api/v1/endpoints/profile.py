@@ -199,3 +199,103 @@ async def get_avatar(
         media_type="image/webp",
         headers={"Cache-Control": "public, max-age=3600"},
     )
+
+
+# ── 北化校园邮箱认证徽章（@buct.edu.cn / @mail.buct.edu.cn）──────────────────
+
+from datetime import datetime as _dt, timezone as _tz
+from pydantic import BaseModel as _BaseModel, EmailStr as _EmailStr, Field as _Field
+
+_BUCT_EMAIL_DOMAINS = ("@buct.edu.cn", "@mail.buct.edu.cn")
+_buct_verify_limiter = Limiter(key_func=get_remote_address)
+
+
+def _is_buct_campus_email(email: str) -> bool:
+    normalized = (email or "").strip().lower()
+    return any(normalized.endswith(suffix) for suffix in _BUCT_EMAIL_DOMAINS)
+
+
+class BuctVerifySendRequest(_BaseModel):
+    campus_email: _EmailStr
+
+
+class BuctVerifyConfirmRequest(_BaseModel):
+    campus_email: _EmailStr
+    code: str = _Field(..., min_length=4, max_length=12)
+
+
+@router.post("/buct-verify/send-code", summary="发送北化校园邮箱认证验证码")
+@_buct_verify_limiter.limit("5/minute")
+async def send_buct_verify_code(
+    payload: BuctVerifySendRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    from app.services.email_codes import EmailCodeError, issue_code
+
+    email = str(payload.campus_email).strip().lower()
+    if not _is_buct_campus_email(email):
+        raise HTTPException(
+            status_code=400,
+            detail="请使用北化校园邮箱（@buct.edu.cn 或 @mail.buct.edu.cn）进行认证",
+        )
+    if current_user.buct_verified:
+        return {"ok": True, "already_verified": True, "message": "你已完成北化创作者认证"}
+
+    try:
+        issued = await issue_code(
+            db,
+            email=email,
+            purpose="buct_verify",
+            request_ip=request.client.host if request.client else None,
+        )
+    except EmailCodeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    resp: dict = {
+        "ok": True,
+        "expires_in": issued.expires_in,
+        "cooldown_seconds": issued.cooldown_seconds,
+        "delivered": issued.delivered,
+    }
+    if settings.DEBUG and not settings.EMAIL_ENABLED:
+        resp["dev_code"] = issued.code
+    return resp
+
+
+@router.post("/buct-verify/confirm", response_model=UserSchema, summary="确认北化校园邮箱并点亮认证徽章")
+@_buct_verify_limiter.limit("10/minute")
+async def confirm_buct_verify(
+    payload: BuctVerifyConfirmRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    from app.services.email_codes import EmailCodeError, verify_code
+    from app.services.notification import notify_user
+
+    email = str(payload.campus_email).strip().lower()
+    if not _is_buct_campus_email(email):
+        raise HTTPException(
+            status_code=400,
+            detail="请使用北化校园邮箱（@buct.edu.cn 或 @mail.buct.edu.cn）",
+        )
+
+    try:
+        await verify_code(db, email=email, purpose="buct_verify", code=payload.code)
+    except EmailCodeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    current_user.buct_verified = True
+    current_user.buct_verified_at = _dt.now(_tz.utc).replace(tzinfo=None)
+    await notify_user(
+        db,
+        user_id=current_user.id,
+        title="已点亮「北化创作者」认证徽章",
+        content="你的北化校园邮箱已通过验证，公开主页与作品详情将展示北化创作者认证徽章。",
+        type="system",
+    )
+    await db.commit()
+    await db.refresh(current_user)
+    return UserSchema.model_validate(current_user)

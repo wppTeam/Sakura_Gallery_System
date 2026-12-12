@@ -137,10 +137,18 @@
             :favorited="favorited"
             :favorite-count="favoriteCount"
             :favorite-pending="favoritePending"
+            :liked="liked"
+            :likes-count="likesCount ?? undefined"
+            :like-pending="likePending"
             :is-author="isAuthor"
             @toggle-favorite="toggleFavorite"
+            @toggle-like="toggleLike"
+            @open-frame-studio="frameStudioOpen = true"
+            @open-add-to-collection="openCollectModal"
           />
         </div>
+
+        <WorkComments v-if="detail.status === 'approved'" :work-id="detail.id" />
 
         <div class="detail-related">
           <RelatedWorks
@@ -150,6 +158,39 @@
             :category="detail.category"
           />
         </div>
+
+        <FrameStudioModal v-model:show="frameStudioOpen" :detail="detail" />
+
+        <n-modal
+          v-model:show="collectOpen"
+          preset="card"
+          title="加入我的作品集"
+          :bordered="false"
+          style="width: min(92vw, 440px)"
+        >
+          <div v-if="collectLoading" style="padding: 16px 0; text-align: center; color: var(--muted)">
+            正在读取你的作品集…
+          </div>
+          <div v-else-if="!myCollections.length" style="padding: 12px 0; color: var(--muted); font-size: 13px">
+            <p style="margin: 0 0 12px">你还没有自建作品集，先去创建一个吧（仅支持收录你自己的已发布作品）。</p>
+            <RouterLink to="/my-collections">
+              <n-button type="primary" size="small">前往我的策展</n-button>
+            </RouterLink>
+          </div>
+          <div v-else class="collect-list">
+            <button
+              v-for="col in myCollections"
+              :key="col.id"
+              type="button"
+              class="collect-item"
+              :disabled="collectBusyId === col.id"
+              @click="addToCollection(col.id, col.title)"
+            >
+              <span class="collect-item-title">{{ col.title }}</span>
+              <span class="collect-item-meta">{{ col.photoCount }} 件 · {{ collectBusyId === col.id ? '添加中…' : '加入' }}</span>
+            </button>
+          </div>
+        </n-modal>
 
         <DetailLightbox
           :show="lightboxOpen"
@@ -237,6 +278,10 @@ import DetailLightbox from '../components/detail/DetailLightbox.vue'
 import DetailSkeleton from '../components/detail/DetailSkeleton.vue'
 import DetailErrorState from '../components/detail/DetailErrorState.vue'
 import RelatedWorks from '../components/detail/RelatedWorks.vue'
+import WorkComments from '../components/detail/WorkComments.vue'
+import FrameStudioModal from '../components/detail/FrameStudioModal.vue'
+import { getPhotoLikeState, likePhoto, unlikePhoto, addPhotoToCollection } from '../api/community'
+import { fetchMyCollections, type MyCollection } from '../api/collections'
 import {
   fetchRelatedWorks,
   fetchWorkDetail,
@@ -277,6 +322,16 @@ const relatedLoading = ref(false)
 const favorited = ref(false)
 const favoriteCount = ref<number | null>(null)
 const favoritePending = ref(false)
+
+const liked = ref(false)
+const likesCount = ref<number | null>(null)
+const likePending = ref(false)
+const frameStudioOpen = ref(false)
+
+const collectOpen = ref(false)
+const collectLoading = ref(false)
+const collectBusyId = ref<string | null>(null)
+const myCollections = ref<MyCollection[]>([])
 
 const lightboxOpen = ref(false)
 
@@ -380,6 +435,69 @@ async function loadFavorite() {
   }
 }
 
+async function loadLike(id: string) {
+  try {
+    const res = await getPhotoLikeState(id)
+    if (workId.value !== id) return
+    liked.value = res.liked
+    likesCount.value = res.likes_count
+  } catch {
+    // 静默降级
+  }
+}
+
+async function toggleLike() {
+  if (!auth.isAuthenticated) {
+    message.info('登录后即可点赞作品')
+    void router.push({ path: '/login', query: { redirect: route.fullPath } })
+    return
+  }
+  if (likePending.value) return
+  likePending.value = true
+  try {
+    const res = liked.value ? await unlikePhoto(workId.value) : await likePhoto(workId.value)
+    liked.value = res.liked
+    likesCount.value = res.likes_count
+  } catch {
+    message.error('点赞失败，请稍后重试')
+  } finally {
+    likePending.value = false
+  }
+}
+
+async function openCollectModal() {
+  if (!auth.isAuthenticated) {
+    message.info('登录后可将作品加入你的作品集')
+    void router.push({ path: '/login', query: { redirect: route.fullPath } })
+    return
+  }
+  collectOpen.value = true
+  collectLoading.value = true
+  try {
+    const res = await fetchMyCollections()
+    myCollections.value = res.items
+  } catch {
+    myCollections.value = []
+  } finally {
+    collectLoading.value = false
+  }
+}
+
+async function addToCollection(collectionId: string, title: string) {
+  if (!detail.value) return
+  collectBusyId.value = collectionId
+  try {
+    const res = await addPhotoToCollection(collectionId, detail.value.id)
+    message.success(res.added ? `已收录进「${title}」` : `该作品已在「${title}」中`)
+    collectOpen.value = false
+  } catch (err: unknown) {
+    const detailMsg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    message.error(detailMsg || '加入作品集失败（仅支持收录本人已发布作品）')
+  } finally {
+    collectBusyId.value = null
+  }
+}
+
 async function load(preserveViewer = false) {
   const id = workId.value
   if (!id) {
@@ -404,6 +522,7 @@ async function load(preserveViewer = false) {
     // 只需 id 的增强请求（收藏/邻居）与详情并行，省一个串行 RTT；
     // 申诉状态依赖 detail.status，相关推荐依赖季节/分类，等详情到达后再发。
     void loadFavorite()
+    void loadLike(id)
     void loadNeighbors(id)
     const data = await fetchWorkDetail(id)
     if (workId.value !== id) return
@@ -931,6 +1050,42 @@ onBeforeUnmount(() => {
   .appeal-actions :deep(.n-button) {
     width: 100%;
   }
+}
+
+.collect-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.collect-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line, #f3dde5);
+  background: var(--surface, #fff);
+  color: var(--ink, #4a2b35);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.collect-item:hover:not(:disabled) {
+  border-color: var(--sakura, #f2799b);
+  background: var(--sakura-mist, #fff6f9);
+}
+
+.collect-item-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.collect-item-meta {
+  font-size: 12px;
+  color: var(--muted, #8e6c77);
 }
 
 </style>

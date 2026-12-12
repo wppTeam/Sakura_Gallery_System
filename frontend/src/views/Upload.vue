@@ -400,24 +400,24 @@
                 </n-collapse-item>
               </n-collapse>
 
-              <n-collapse ghost class="legacy-collapse">
-                <n-collapse-item title="旧字段兼容（一般无需填写）" name="legacy">
-                  <div class="field-grid">
-                    <label class="field">
-                      <span class="field-label">旧季节</span>
-                      <n-select v-model:value="formMetadata.season" :options="seasonOptions" clearable placeholder="兼容旧 season 字段" />
-                    </label>
-                    <label class="field">
-                      <span class="field-label">旧类别</span>
-                      <n-select v-model:value="formMetadata.category" :options="categoryOptions" clearable placeholder="兼容旧 category 字段" />
-                    </label>
-                    <label class="field">
-                      <span class="field-label">旧校区</span>
-                      <n-select v-model:value="formMetadata.campus" :options="campusOptions" clearable placeholder="兼容旧 campus 字段" />
-                    </label>
-                  </div>
-                </n-collapse-item>
-              </n-collapse>
+              <div class="license-picker-block">
+                <span class="field-label">开源授权协议</span>
+                <p class="field-hint">推荐使用 CC-BY 4.0（署名即可免费分享、二次创作）；涉商业保留可选择 CC-BY-NC 或保留所有权利。</p>
+                <div class="license-choices" role="radiogroup" aria-label="开源授权协议">
+                  <button
+                    v-for="opt in LICENSE_OPTIONS"
+                    :key="opt.code"
+                    type="button"
+                    class="license-choice-btn"
+                    :class="{ 'is-active': uploadStore.license === opt.code }"
+                    :aria-pressed="uploadStore.license === opt.code"
+                    @click="uploadStore.license = opt.code"
+                  >
+                    <strong>{{ opt.label }}</strong>
+                    <small>{{ opt.summary }}</small>
+                  </button>
+                </div>
+              </div>
             </section>
 
             <section class="form-card aigc-card">
@@ -656,7 +656,6 @@ import { fetchPublicPhotos, type PublicPhoto } from '../api/public'
 import { getPublicTaxonomy, type TaxonomyFacet } from '../api/taxonomy'
 import { FACET_LABELS, flattenTaxonomyOptions, sanitizeTaxonomySelection } from '../utils/taxonomy'
 import type { PhotoMetadataForm } from '../utils/uploadMetadata'
-import { SEASON_OPTIONS, CATEGORY_OPTIONS, CAMPUS_OPTIONS } from '../constants/options'
 
 const router = useRouter()
 const message = useMessage()
@@ -695,6 +694,14 @@ async function loadRecentWorks() {
   }
 }
 
+const LICENSE_OPTIONS = [
+  { code: 'CC-BY-4.0', label: 'CC BY 4.0（推荐）', summary: '署名即可共享与二创' },
+  { code: 'CC0', label: 'CC0 公共领域', summary: '完全开放，无需署名' },
+  { code: 'CC-BY-SA-4.0', label: 'CC BY-SA 4.0', summary: '署名且二创须沿用同协议' },
+  { code: 'BUCT-NC', label: 'CC BY-NC 4.0', summary: '署名且限非商业用途' },
+  { code: 'ARR', label: '保留所有权利', summary: '仅限站内展示，禁止未经许可转载' },
+] as const
+
 const taxonomyMetadataKeys = [
   'gallery_series',
   'source_type',
@@ -713,10 +720,6 @@ const taxonomyMetadataFields = computed(() =>
     .filter((key) => classificationOptions(key).length)
     .map((key) => ({ key, label: FACET_LABELS[key] || key })),
 )
-
-const seasonOptions = SEASON_OPTIONS
-const categoryOptions = CATEGORY_OPTIONS
-const campusOptions = CAMPUS_OPTIONS
 
 interface UploadDraft {
   version: 1
@@ -2700,6 +2703,52 @@ onBeforeUnmount(() => {
   .switch-row {
     gap: 10px;
   }
+}
+
+.license-picker-block {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--line, #f3dde5);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.license-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.license-choice-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line, #f3dde5);
+  background: var(--surface, #fff);
+  color: var(--ink, #4a2b35);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.license-choice-btn strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.license-choice-btn small {
+  font-size: 11px;
+  color: var(--muted, #8e6c77);
+  line-height: 1.4;
+}
+
+.license-choice-btn.is-active {
+  border-color: var(--sakura-deep, #c93a63);
+  background: var(--sakura-mist, #fff6f9);
 }
 
 @media (prefers-reduced-motion: reduce) {

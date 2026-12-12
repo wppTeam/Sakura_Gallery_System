@@ -701,6 +701,68 @@ async def delete_user_collection(
 
 
 
+@router.post("/{collection_id}/photos/{photo_id}", summary="快捷将单张公开作品收入我的专辑")
+async def add_single_photo_to_collection(
+    collection_id: str,
+    photo_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """详情页「收入我的专辑」快捷入口（幂等：已在专辑内直接返回 added=False）。"""
+    from app.services import privacy as privacy_service
+
+    collection = await _get_owned_collection(db, collection_id, current_user)
+    photo = (
+        await db.execute(select(Photo).where(Photo.id == photo_id))
+    ).scalars().first()
+    if photo is None or photo.status != "approved":
+        raise HTTPException(status_code=404, detail="作品不存在或尚未公开")
+    if (
+        privacy_service.is_sensitive(photo)
+        and photo.uploader_id != current_user.id
+        and not _is_admin(current_user)
+    ):
+        raise HTTPException(status_code=403, detail="无法收录该隐私受限作品")
+
+    existing = (
+        await db.execute(
+            select(CollectionPhoto).where(
+                CollectionPhoto.collection_id == collection.id,
+                CollectionPhoto.photo_id == photo.id,
+            )
+        )
+    ).scalars().first()
+    if existing is not None:
+        return {"ok": True, "added": False, "collection_id": collection.id, "photo_id": photo.id}
+
+    count = (
+        await db.execute(
+            select(func.count(CollectionPhoto.id)).where(
+                CollectionPhoto.collection_id == collection.id
+            )
+        )
+    ).scalar() or 0
+    if count >= 100:
+        raise HTTPException(status_code=400, detail="单个专辑最多收录 100 张作品")
+
+    max_pos = (
+        await db.execute(
+            select(func.coalesce(func.max(CollectionPhoto.position), -1)).where(
+                CollectionPhoto.collection_id == collection.id
+            )
+        )
+    ).scalar()
+    db.add(
+        CollectionPhoto(
+            collection_id=collection.id,
+            photo_id=photo.id,
+            position=int(max_pos if max_pos is not None else -1) + 1,
+        )
+    )
+    await db.commit()
+    return {"ok": True, "added": True, "collection_id": collection.id, "photo_id": photo.id}
+
+
 @router.get("/{slug}", response_model=CollectionDetail)
 async def get_public_collection(
     slug: str,

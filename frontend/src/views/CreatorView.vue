@@ -51,7 +51,14 @@
       </template>
 
       <template v-else-if="profile">
-        <CreatorHero :profile="profile" />
+        <CreatorHero
+          :profile="profile"
+          :following="following"
+          :followers-count="followersCount"
+          :follow-pending="followPending"
+          :is-self="isSelf"
+          @toggle-follow="toggleFollow"
+        />
 
         <div class="cr-toolbar">
           <p class="cr-toolbar-note">共 {{ worksTotal.toLocaleString('zh-CN') }} 件公开作品</p>
@@ -172,6 +179,8 @@ import {
 } from '../api/public'
 import CreatorHero from '../components/creator/CreatorHero.vue'
 import CreatorCollectionRail from '../components/creator/CreatorCollectionRail.vue'
+import { getCreatorFollowState, followCreator, unfollowCreator } from '../api/community'
+import { useAuthStore } from '../stores/auth'
 import MasonryGrid from '../components/public/MasonryGrid.vue'
 import SectionHeader from '../components/public/SectionHeader.vue'
 import EmptyState from '../components/public/EmptyState.vue'
@@ -201,6 +210,14 @@ const SORT_OPTIONS = [
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
+const auth = useAuthStore()
+
+const following = ref(false)
+const followersCount = ref<number | null>(null)
+const followPending = ref(false)
+const isSelf = computed(
+  () => Boolean(auth.user?.username && profile.value?.username && auth.user.username === profile.value.username),
+)
 
 const loading = ref(true)
 const notFound = ref(false)
@@ -288,6 +305,9 @@ async function load() {
     })
     if (token !== loadToken) return
     profile.value = data.profile
+    followersCount.value = data.profile.followersCount
+    following.value = false
+    void loadFollowState(data.profile.username)
     works.value = data.works.items
     worksTotal.value = data.works.total || data.profile.worksCount
     collections.value = data.collections
@@ -303,6 +323,38 @@ async function load() {
     }
   } finally {
     if (token === loadToken) loading.value = false
+  }
+}
+
+async function loadFollowState(username: string) {
+  try {
+    const res = await getCreatorFollowState(username)
+    following.value = res.following
+    followersCount.value = res.followers_count
+  } catch {
+    // 静默降级
+  }
+}
+
+async function toggleFollow() {
+  const handle = profile.value?.username
+  if (!handle) return
+  if (!auth.isAuthenticated) {
+    message.info('登录后即可关注创作者')
+    void router.push({ path: '/login', query: { redirect: route.fullPath } })
+    return
+  }
+  if (followPending.value) return
+  followPending.value = true
+  try {
+    const res = following.value ? await unfollowCreator(handle) : await followCreator(handle)
+    following.value = res.following
+    followersCount.value = res.followers_count
+    message.success(res.following ? '已关注该创作者' : '已取消关注')
+  } catch {
+    message.error('操作失败，请稍后重试')
+  } finally {
+    followPending.value = false
   }
 }
 

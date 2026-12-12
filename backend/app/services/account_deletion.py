@@ -22,6 +22,7 @@ from app.models.ai_analysis import AIAnalysisTask
 from app.models.aigc_generation import AIGCGeneration
 from app.models.appeal import PhotoAppeal
 from app.models.collection import Collection, CollectionPhoto
+from app.models.community import PhotoComment, PhotoLike, UserFollow
 from app.models.email_code import EmailVerificationCode
 from app.models.favorite import Favorite
 from app.models.notification import Notification
@@ -206,7 +207,17 @@ async def delete_account(
         await db.execute(delete(Collection).where(Collection.id.in_(owned)))
     stats["collections"] = len(owned)
 
-    # 4) 收藏、通知、邮箱验证码
+    # 4) 收藏、点赞、评论、关注、通知、邮箱验证码
+    if photo_ids:
+        await db.execute(delete(PhotoLike).where(PhotoLike.photo_id.in_(photo_ids)))
+        await db.execute(delete(PhotoComment).where(PhotoComment.photo_id.in_(photo_ids)))
+    await db.execute(delete(PhotoLike).where(PhotoLike.user_id == user.id))
+    await db.execute(delete(PhotoComment).where(PhotoComment.user_id == user.id))
+    await db.execute(
+        delete(UserFollow).where(
+            (UserFollow.follower_id == user.id) | (UserFollow.following_id == user.id)
+        )
+    )
     favorite_count = await db.execute(delete(Favorite).where(Favorite.user_id == user.id))
     stats["favorites"] = int(favorite_count.rowcount or 0)
     notif_count = await db.execute(delete(Notification).where(Notification.user_id == user.id))

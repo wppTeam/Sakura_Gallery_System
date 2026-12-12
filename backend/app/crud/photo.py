@@ -99,6 +99,8 @@ async def get_photos(
     photo_type: Optional[str] = None,
     documentary_topic: Optional[str] = None,
     period: Optional[str] = None,
+    license: Optional[str] = None,
+    open_only: bool = False,
     interpretation: Optional["SearchInterpretation"] = None,
     kind: Optional[str] = None,
 ) -> tuple[List[Photo], int]:
@@ -120,6 +122,14 @@ async def get_photos(
         condition = or_(Photo.is_aigc.is_(None), Photo.is_aigc.is_(False))
         query = query.where(condition)
         count_query = count_query.where(condition)
+
+    if open_only:
+        from app.services.licenses import OPEN_LICENSE_CODES
+        query = query.where(Photo.license.in_(list(OPEN_LICENSE_CODES)))
+        count_query = count_query.where(Photo.license.in_(list(OPEN_LICENSE_CODES)))
+    elif license:
+        query = query.where(Photo.license == license)
+        count_query = count_query.where(Photo.license == license)
 
     if period:
         # 拍摄时段（晨/昼/暮/夜）：与「光的一日」策展同一份小时区间。

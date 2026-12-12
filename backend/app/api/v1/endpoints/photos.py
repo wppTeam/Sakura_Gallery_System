@@ -361,6 +361,13 @@ def _photo_common_dict(photo: Photo, *, redact: bool = False) -> dict:
         "processing_status": photo.processing_status,
         "created_at": photo.created_at,
         "updated_at": photo.updated_at,
+        # 开源协议、互动计数与 5 色灵感板
+        "license": photo.license,
+        "license_info": _license_info(photo.license),
+        "views": int(photo.views or 0),
+        "downloads": int(photo.downloads or 0),
+        "likes_count": int(photo.likes_count or 0),
+        "palette_colors": list(photo.palette_colors) if isinstance(photo.palette_colors, list) else [],
         # 首屏占位（内部存于 exif_data["_lqip"]，不随公开 EXIF 白名单泄漏）
         "lqip": _internal_exif(photo, "_lqip"),
         "lqip_color": _internal_exif(photo, "_lqip_color"),
@@ -394,19 +401,33 @@ def _photo_common_dict(photo: Photo, *, redact: bool = False) -> dict:
     }
 
 
-async def _uploader_usernames(
+def _license_info(code: Optional[str]) -> Optional[dict[str, Any]]:
+    from app.services.licenses import license_detail
+    return license_detail(code)
+
+
+async def _uploader_public_info(
     db: AsyncSession, uploader_ids: Iterable[str | None]
-) -> dict[str, str]:
-    """批量取公开用户名：列表/相似接口一次查询，避免每张图一次 lookups。"""
+) -> dict[str, tuple[Optional[str], bool]]:
+    """批量取公开用户名与北化认证状态：列表/相似接口一次查询，避免每张图 lookups。"""
     ids = {uid for uid in uploader_ids if uid}
     if not ids:
         return {}
     rows = (
         await db.execute(
-            select(User.id, User.username).where(User.id.in_(ids), User.is_active.is_(True))
+            select(User.id, User.username, User.buct_verified).where(
+                User.id.in_(ids), User.is_active.is_(True)
+            )
         )
     ).all()
-    return {user_id: username for user_id, username in rows if username}
+    return {user_id: (username, bool(verified)) for user_id, username, verified in rows}
+
+
+async def _uploader_usernames(
+    db: AsyncSession, uploader_ids: Iterable[str | None]
+) -> dict[str, str]:
+    info = await _uploader_public_info(db, uploader_ids)
+    return {uid: uname for uid, (uname, _) in info.items() if uname}
 
 
 async def serialize_photo(
@@ -415,6 +436,7 @@ async def serialize_photo(
     *,
     redact: bool = False,
     uploader_username: str | None = None,
+    uploader_buct_verified: bool | None = None,
     free_tags: list[str] | None = None,
 ) -> PhotoResponse:
     """公开安全序列化：白名单字段 + EXIF 子集；不返回学号/真实姓名/GPS。
@@ -433,6 +455,11 @@ async def serialize_photo(
     photo_dict["uploader_name"] = None
     photo_dict["uploader_student_id"] = None
     photo_dict["uploader_username"] = uploader_username
+    if uploader_buct_verified is None and photo.uploader_id:
+        info = await _uploader_public_info(db, [photo.uploader_id])
+        photo_dict["uploader_buct_verified"] = info.get(photo.uploader_id, (None, False))[1]
+    else:
+        photo_dict["uploader_buct_verified"] = bool(uploader_buct_verified)
     # AI 画面描述：脱敏视角（匿名看 sensitive 作品）不返回，避免描述泄漏人物特征
     caption = None if redact else _internal_exif(photo, "_ai_caption")
     photo_dict["ai_caption"] = caption[:300] if isinstance(caption, str) else None
@@ -446,17 +473,19 @@ async def serialize_photos(
     current_user: Optional[User] = None,
 ) -> List[PhotoResponse]:
     """公开列表序列化：sensitive 作品对非作者/非审核员自动脱敏。"""
-    username_map = await _uploader_usernames(db, (photo.uploader_id for photo in photos))
+    info_map = await _uploader_public_info(db, (photo.uploader_id for photo in photos))
     tags_map = await photo_crud.get_tags_for_photos(db, [photo.id for photo in photos])
     out: List[PhotoResponse] = []
     for photo in photos:
         redact = privacy.should_redact_for_viewer(photo, current_user)
+        uname, verified = info_map.get(photo.uploader_id, (None, False))
         out.append(
             await serialize_photo(
                 db,
                 photo,
                 redact=redact,
-                uploader_username=username_map.get(photo.uploader_id),
+                uploader_username=uname,
+                uploader_buct_verified=verified,
                 free_tags=tags_map.get(str(photo.id), []),
             )
         )
@@ -513,6 +542,12 @@ async def _assert_photo_access(
         raise HTTPException(status_code=404, detail="Photo not found")
 
 
+@router.get("/licenses", summary="获取平台支持的开源与作品授权协议清单")
+async def get_supported_licenses():
+    from app.services.licenses import list_licenses
+    return {"items": list_licenses()}
+
+
 @router.get("/public", response_model=PhotoListResponse)
 async def list_public_photos(
     skip: int = 0,
@@ -521,6 +556,8 @@ async def list_public_photos(
     category: Optional[str] = None,
     campus: Optional[str] = None,
     period: Optional[str] = None,
+    license: Optional[str] = Query(None, description="授权协议筛选，如 CC0 / CC-BY-4.0 / CC-BY-SA-4.0"),
+    open_only: bool = Query(False, description="仅展示开源 CC 协议作品"),
     kind: Optional[Literal["photo", "aigc"]] = Query(
         None, description="作品类型筛选；aigc 频道仅返回非敏感的 AI 生成作品"
     ),
@@ -605,6 +642,8 @@ async def list_public_photos(
         category=category,
         campus=campus,
         period=period,
+        license=license,
+        open_only=open_only,
         building=building,
         landmark=landmark,
         source_type=source_type,
@@ -904,6 +943,18 @@ async def download_photo(
             status_code=403,
             detail="该作品含可识别人像，原图下载仅作者本人与管理员可用",
         )
+    # 原子自增下载计数（AGENTS.md §3），记账异常不阻塞下载
+    try:
+        from sqlalchemy import update as sa_update
+        await db.execute(
+            sa_update(Photo)
+            .where(Photo.id == photo.id)
+            .values(downloads=func.coalesce(Photo.downloads, 0) + 1)
+        )
+        await db.commit()
+    except Exception:  # noqa: BLE001
+        await db.rollback()
+        logger.warning("downloads increment failed for photo=%s", photo.id)
     if photo.is_aigc:
         return await _aigc_download_response(db, photo)
     return get_storage().build_media_response(photo.original_path, download_name=photo.filename)
@@ -956,6 +1007,7 @@ async def upload_photo(
     enable_ai: bool = Form(True),
     preflight_id: Optional[str] = Form(None),
     tags: Optional[str] = Form(None),
+    license: Optional[str] = Form(None, max_length=32, description="开源/授权协议代码"),
     # —— AIGC 法定标识：必须显式声明（不传即拒绝）——
     aigc_declared: Optional[bool] = Form(
         None, description="是否包含 AI 生成合成内容（必填：true/false）"
@@ -980,6 +1032,13 @@ async def upload_photo(
         "纪实", "纪实类", "活动", "人文纪实", "自然生态", "人像",
     ]:
         raise HTTPException(status_code=400, detail="Category must be a known legacy category")
+
+    # 授权协议规范化（可选；非法值 400）
+    from app.services.licenses import normalize_license
+    try:
+        normalized_license = normalize_license(license)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # AIGC 声明强制校验（法规四件套之一：上传时强制声明）
     if aigc_declared is None:
@@ -1128,6 +1187,8 @@ async def upload_photo(
                 "aigc_label": AIGC_LABEL_TEXT if aigc_declared else None,
                 "aigc_meta": aigc_meta,
                 "label_written": False,
+                "license": normalized_license,
+                "palette_colors": processing_result.get("palette_colors") or None,
             },
             str(current_user.id),
         )

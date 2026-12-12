@@ -101,6 +101,10 @@ export interface PublicPhotoQuery {
   include_sensitive?: boolean
   /** 光线时段筛选：与首页「光的一日」同一套时段定义（后端 normalize_period 也接受中文） */
   period?: LightPeriodKey
+  /** 仅看开源 CC 许可作品 */
+  open_only?: boolean
+  /** 精确授权协议代码 */
+  license?: string
 }
 
 /** 光线时段：晨 / 昼 / 暮 / 夜（本地小时 5–9 / 9–15 / 15–19 / 其余） */
@@ -585,10 +589,13 @@ export interface CreatorProfile {
   bio: string | null
   avatarUrl: string | null
   joinedAt: string | null
+  buctVerified: boolean
   worksCount: number
   viewsTotal: number
   favoritesTotal: number
   collectionsCount: number
+  followersCount: number
+  followingCount: number
 }
 
 /** 作者作品集（公开卡片：封面 + 标题 + 作品数） */
@@ -633,10 +640,13 @@ function normalizeCreatorProfile(raw: Record<string, unknown>): CreatorProfile |
     bio: textOrNull(raw.bio),
     avatarUrl: textOrNull(raw.avatar_url),
     joinedAt: textOrNull(raw.joined_at),
+    buctVerified: raw.buct_verified === true,
     worksCount: countOf(raw.works_count),
     viewsTotal: countOf(raw.views_total),
     favoritesTotal: countOf(raw.favorites_total),
     collectionsCount: countOf(raw.collections_count),
+    followersCount: countOf(raw.followers_count),
+    followingCount: countOf(raw.following_count),
   }
 }
 

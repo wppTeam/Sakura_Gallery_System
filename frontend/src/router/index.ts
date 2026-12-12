@@ -94,6 +94,12 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: false },
       },
       {
+        path: 'open-api',
+        name: 'OpenApi',
+        component: () => import('../views/OpenApiView.vue'),
+        meta: { requiresAuth: false },
+      },
+      {
         path: 'terms',
         name: 'Terms',
         component: () => import('../views/LegalView.vue'),

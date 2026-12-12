@@ -154,6 +154,8 @@ class UserInDB(UserBase):
     locked_until: Optional[datetime] = None
     token_version: int = 1
     email_verified: bool = False
+    buct_verified: bool = False
+    buct_verified_at: Optional[datetime] = None
     bio: Optional[str] = None
     avatar_path: Optional[str] = None
     sensitive_access: bool = False

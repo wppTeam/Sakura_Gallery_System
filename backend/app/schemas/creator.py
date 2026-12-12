@@ -16,11 +16,14 @@ class CreatorProfile(BaseModel):
     display_name: Optional[str] = None
     bio: Optional[str] = None
     avatar_url: Optional[str] = None
+    buct_verified: bool = False
     joined_at: Optional[datetime] = None
     works_count: int = 0
     views_total: int = 0
     favorites_total: int = 0
     collections_count: int = 0
+    followers_count: int = 0
+    following_count: int = 0
 
 
 class CreatorWorkList(BaseModel):
@@ -49,6 +52,7 @@ class CreatorCard(BaseModel):
 
     username: str
     display_name: Optional[str] = None
+    buct_verified: bool = False
     joined_at: Optional[datetime] = None
     works_count: int = 0
     views_total: int = 0

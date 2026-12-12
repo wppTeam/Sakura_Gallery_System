@@ -15,8 +15,8 @@ class Settings(BaseSettings):
     """应用配置类"""
     
     # 应用基础配置
-    APP_NAME: str = "视觉北化"
-    APP_NAME_EN: str = "Visual BUCT"
+    APP_NAME: str = "视觉百花"
+    APP_NAME_EN: str = "Sakura Gallery"
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = True
     

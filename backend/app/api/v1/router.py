@@ -19,9 +19,11 @@ from app.api.v1.endpoints import (
     admin_users,
     auth,
     collections,
+    community,
     favorites,
     import_photos,
     notifications,
+    open_api,
     reports,
     photos,
     creators,
@@ -73,3 +75,10 @@ api_router.include_router(search.router, prefix="", tags=["Search"])
 
 # 站内 AI 生图（AI 创作台）
 api_router.include_router(aigc.router, prefix="/aigc", tags=["AI 创作台"])
+
+# 社区轻量互动（点赞 / 评论 / 关注）
+api_router.include_router(community.photo_community_router, prefix="/photos", tags=["Community"])
+api_router.include_router(community.creator_community_router, prefix="/creators", tags=["Community"])
+
+# 开源随机一图 API & 公开统计
+api_router.include_router(open_api.router, prefix="/open", tags=["Open API"])
