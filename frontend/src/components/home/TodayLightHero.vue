@@ -16,24 +16,31 @@
 
     <template v-else-if="slides.length">
       <div class="today-stage">
-        <img
+        <picture
           v-for="slot in layers"
           :key="`${slot}-${slides[slot].id}`"
-          class="today-img"
-          :class="{
-            'is-front': slot === index,
-            'is-back': slot !== index,
-            'is-kenburns': !reducedMotion && slot === index,
-          }"
-          :src="slideImageUrl(slides[slot])"
-          :srcset="slot === 0 ? slideSrcset(slides[slot]) : undefined"
-          sizes="(max-width: 1100px) 100vw, 56vw"
-          :alt="slideAlt(slides[slot])"
-          :width="slides[slot].width || undefined"
-          :height="slides[slot].height || undefined"
-          :fetchpriority="slot === 0 ? 'high' : 'low'"
-          decoding="async"
-        />
+        >
+          <source
+            v-if="slot === 0 && slideSrcset(slides[slot])"
+            type="image/webp"
+            :srcset="slideSrcset(slides[slot])"
+            sizes="(max-width: 1100px) 100vw, 56vw"
+          />
+          <img
+            class="today-img"
+            :class="{
+              'is-front': slot === index,
+              'is-back': slot !== index,
+              'is-kenburns': !reducedMotion && slot === index,
+            }"
+            :src="slot === 0 ? slideFallbackUrl(slides[slot]) : slideImageUrl(slides[slot])"
+            :alt="slideAlt(slides[slot])"
+            :width="slides[slot].width || undefined"
+            :height="slides[slot].height || undefined"
+            :fetchpriority="slot === 0 ? 'high' : 'low'"
+            decoding="async"
+          />
+        </picture>
         <span class="today-tag">LIGHT OF DAY · {{ activeMeta.label }}</span>
         <span class="today-author">{{ activeAuthor }}</span>
       </div>
@@ -147,6 +154,10 @@ function variantUrl(photo: PublicPhoto, sizes: number[]): string {
 
 function slideImageUrl(photo: PublicPhoto): string {
   return variantUrl(photo, [1080, 640, 320])
+}
+
+function slideFallbackUrl(photo: PublicPhoto): string {
+  return photo.imageUrl || photo.thumbUrl
 }
 
 function slideSrcset(photo: PublicPhoto): string {
