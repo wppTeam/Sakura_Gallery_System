@@ -60,6 +60,52 @@
       </div>
     </section>
 
+    <!-- ============ 进行中主题征集（非空时展示） ============ -->
+    <section
+      v-if="activeChallenges.length > 0"
+      class="home-challenges"
+      aria-label="正在进行的校园主题征集"
+    >
+      <div class="wrap">
+        <div class="hc-strip">
+          <div class="hc-head">
+            <span class="hc-badge">正在征集 · CHALLENGE</span>
+            <RouterLink class="hc-all" to="/challenges">全部活动 →</RouterLink>
+          </div>
+          <div class="hc-cards">
+            <article
+              v-for="ch in activeChallenges.slice(0, 2)"
+              :key="ch.slug"
+              class="hc-card"
+            >
+              <div class="hc-card-copy">
+                <h3>
+                  <RouterLink :to="`/challenges/${encodeURIComponent(ch.slug)}`">
+                    {{ ch.title }}
+                  </RouterLink>
+                </h3>
+                <p v-if="ch.subtitle">{{ ch.subtitle }}</p>
+              </div>
+              <div class="hc-card-actions">
+                <RouterLink
+                  class="hc-btn hc-btn--primary"
+                  :to="`/create?challenge=${encodeURIComponent(ch.slug)}`"
+                >
+                  AI 工坊创作投稿
+                </RouterLink>
+                <RouterLink
+                  class="hc-btn"
+                  :to="`/challenges/${encodeURIComponent(ch.slug)}`"
+                >
+                  查看榜单 ({{ ch.entry_count }})
+                </RouterLink>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============ 最新作品 ============ -->
     <section id="feed" class="section feed-section" aria-labelledby="feed-title">
       <div class="wrap">
@@ -345,6 +391,7 @@ import {
   type LightPeriod,
   type SpectrumPalette,
 } from '../api/collections'
+import { fetchChallenges, type ChallengeSummary } from '../api/challenges'
 import { LIGHT_PERIOD_META, currentLightKey } from '../components/home/period'
 
 const router = useRouter()
@@ -531,12 +578,25 @@ async function loadSpectrum() {
   }
 }
 
+/* ---------- 进行中主题征集 ---------- */
+const activeChallenges = ref<ChallengeSummary[]>([])
+
+async function loadActiveChallenges() {
+  try {
+    const res = await fetchChallenges()
+    activeChallenges.value = res.items.filter((c) => c.phase === 'active')
+  } catch {
+    activeChallenges.value = []
+  }
+}
+
 onMounted(() => {
   loadFeed()
   loadSeasons()
   loadCollections()
   loadLightPeriods()
   loadSpectrum()
+  loadActiveChallenges()
 })
 </script>
 
@@ -548,6 +608,110 @@ onMounted(() => {
   position: relative;
   overflow: hidden;
   padding-block: clamp(36px, 5.4vw, 74px) clamp(44px, 6vw, 84px);
+}
+
+.home-challenges {
+  margin-top: -12px;
+  padding-bottom: clamp(18px, 2.4vw, 28px);
+}
+
+.hc-strip {
+  padding: clamp(14px, 1.8vw, 20px) clamp(16px, 2vw, 24px);
+  border-radius: 22px;
+  background: linear-gradient(125deg, rgba(255, 215, 228, 0.45), rgba(255, 255, 255, 0.95) 60%, rgba(214, 232, 247, 0.38));
+  border: 1px solid rgba(201, 58, 99, 0.16);
+}
+
+.hc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.hc-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--sakura-deep);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.hc-all {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sakura-deep);
+}
+
+.hc-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.hc-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid var(--line);
+}
+
+.hc-card-copy h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.hc-card-copy h3 a:hover {
+  color: var(--sakura-deep);
+}
+
+.hc-card-copy p {
+  margin: 5px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.hc-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hc-btn {
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: all 0.2s;
+}
+
+.hc-btn:hover {
+  border-color: var(--sakura-deep);
+  color: var(--sakura-deep);
+}
+
+.hc-btn--primary {
+  background: var(--sakura-deep);
+  border-color: var(--sakura-deep);
+  color: #fff;
+}
+
+.hc-btn--primary:hover {
+  opacity: 0.92;
+  color: #fff;
 }
 
 .hero-noise {

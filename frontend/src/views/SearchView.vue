@@ -25,7 +25,7 @@ import {
 import SkeletonCard from '../components/public/SkeletonCard.vue'
 import ClarifyCard from '../components/search/ClarifyCard.vue'
 import FacetChips from '../components/search/FacetChips.vue'
-import ImageSearchPanel from '../components/search/ImageSearchPanel.vue'
+import ImageSearchPanel, { type HybridImageSearchPayload } from '../components/search/ImageSearchPanel.vue'
 import ResultMasonry from '../components/search/ResultMasonry.vue'
 import SearchEmptyState from '../components/search/SearchEmptyState.vue'
 import SearchStepsTimeline from '../components/search/SearchStepsTimeline.vue'
@@ -107,6 +107,7 @@ let streamAbortController: AbortController | null = null
 // 以图搜图（独立于文本检索的模式，不写入 URL）
 const imagePanelOpen = ref(false)
 const visualResult = ref<VisualSearchResponse | null>(null)
+const hybridImageSummary = ref<{ previewName: string; query: string } | null>(null)
 const imageTrigger = ref<HTMLElement | null>(null)
 
 let searchSeq = 0
@@ -309,6 +310,7 @@ async function performSearch() {
     return
   }
   visualResult.value = null
+  hybridImageSummary.value = null
   const seq = ++searchSeq
   streamAbortController?.abort()
   streamAbortController = null
@@ -406,6 +408,7 @@ function resetToIdle() {
   contextHistory.value = []
   ignoreInferredFilters.value = false
   visualResult.value = null
+  hybridImageSummary.value = null
   activeResultIndex.value = -1
   emptySuggestions.value = []
   loading.value = false
@@ -755,11 +758,78 @@ function openImageSearch() {
 }
 
 function onImageResult(response: VisualSearchResponse) {
+  hybridImageSummary.value = null
   visualResult.value = response
   imagePanelOpen.value = false
   void nextTick(() => {
     document.querySelector('.visual-summary')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   })
+}
+
+async function onHybridImageSearch(payload: HybridImageSearchPayload) {
+  visualResult.value = null
+  imagePanelOpen.value = false
+  mode.value = 'agent'
+  q.value = payload.query
+  programmaticQuery = true
+  queryInput.value = payload.query
+  void nextTick(() => {
+    programmaticQuery = false
+  })
+  hybridImageSummary.value = { previewName: payload.previewName, query: payload.query }
+
+  const seq = ++searchSeq
+  streamAbortController?.abort()
+  const controller = new AbortController()
+  streamAbortController = controller
+  loading.value = true
+  loadingMore.value = false
+  error.value = ''
+  fallbackDismissed.value = false
+  liveSteps.value = []
+  works.value = []
+  total.value = 0
+  result.value = null
+  emptySuggestions.value = []
+  searched.value = true
+
+  try {
+    const response = await streamAgentSearch({
+      q: payload.query,
+      image: payload.file,
+      limit: PAGE_SIZE,
+      offset: 0,
+      signal: controller.signal,
+      onStep: (step) => {
+        if (seq !== searchSeq) return
+        const next = [...liveSteps.value]
+        const idx = next.findIndex((s) => s.tool === step.tool && s.status === 'running')
+        if (idx >= 0) next[idx] = step
+        else next.push(step)
+        liveSteps.value = next.slice(-6)
+      },
+    })
+    if (seq !== searchSeq) return
+    result.value = response
+    works.value = response.works
+    total.value = response.total
+    if (hasFacetItems(response.facets)) facets.value = response.facets
+  } catch (raw) {
+    if (controller.signal.aborted || seq !== searchSeq) return
+    const described = describeError(raw)
+    error.value = described.message
+    errorKind.value = described.kind
+  } finally {
+    if (seq === searchSeq) {
+      loading.value = false
+      retrying.value = false
+    }
+  }
+}
+
+function clearHybridImageSearch() {
+  hybridImageSummary.value = null
+  resetToIdle()
 }
 
 function clearVisualSearch() {
@@ -938,6 +1008,21 @@ onBeforeUnmount(() => {
       </div>
 
       <section class="search-results" :aria-label="visualResult ? '以图搜图结果' : '检索结果'">
+        <div v-if="hybridImageSummary && !visualResult" class="visual-summary" role="status">
+          <span class="visual-summary__dot" style="background: var(--sakura-deep)" aria-hidden="true" />
+          <div class="visual-summary__text">
+            <p class="visual-summary__title">
+              图 + 文多模态检索 · 参考图《{{ hybridImageSummary.previewName }}》
+            </p>
+            <p class="visual-summary__meta">
+              叠加条件：「{{ hybridImageSummary.query }}」
+            </p>
+          </div>
+          <button type="button" class="visual-summary__clear" @click="clearHybridImageSearch">
+            退出混合检索
+          </button>
+        </div>
+
         <div v-if="visualResult" class="visual-summary" role="status">
           <span
             class="visual-summary__dot"
@@ -1075,7 +1160,11 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <ImageSearchPanel v-model:show="imagePanelOpen" @result="onImageResult" />
+    <ImageSearchPanel
+      v-model:show="imagePanelOpen"
+      @result="onImageResult"
+      @hybrid="onHybridImageSearch"
+    />
   </div>
 </template>
 

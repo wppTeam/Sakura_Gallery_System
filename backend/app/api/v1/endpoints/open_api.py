@@ -217,6 +217,35 @@ async def get_random_open_work(
     }
 
 
+@router.get("/campus-config", summary="获取高校/站点公开配置（支持外校自部署自定义）")
+async def get_public_campus_config():
+    from app.services.campus_config import get_campus_config
+
+    cfg = get_campus_config()
+    return {
+        "site_name": cfg.get("site_name", "视觉百花"),
+        "site_name_en": cfg.get("site_name_en", "Sakura Gallery"),
+        "university_name": cfg.get("university_name", "北京化工大学"),
+        "university_short": cfg.get("university_short", "北化"),
+        "tagline": cfg.get("tagline", ""),
+        "campus_email_domains": cfg.get("campus_email_domains", ["@buct.edu.cn", "@mail.buct.edu.cn"]),
+        "campuses": cfg.get("campuses", []),
+        "blooms": cfg.get("blooms", []),
+        "landmarks": [
+            {
+                "key": item.get("key"),
+                "name": item.get("name"),
+                "campus": item.get("campus"),
+                "tag": item.get("tag"),
+                "accent": item.get("accent"),
+                "tint": item.get("tint"),
+                "desc": item.get("desc"),
+            }
+            for item in (cfg.get("landmarks") or [])
+        ],
+    }
+
+
 @router.get("/stats", summary="开源创作资源公开统计概览")
 async def get_open_stats(db: AsyncSession = Depends(get_db)):
     public_where = (

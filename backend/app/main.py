@@ -124,10 +124,13 @@ async def lifespan(app: FastAPI):
         aigc_worker_task = start_aigc_worker()
         if aigc_worker_task is not None:
             logger.info("AI 生图恢复与草稿清理 worker 已启动")
+
+    from app.services.launch_activation import start_launch_activation_task
+    launch_task = start_launch_activation_task()
     try:
         yield
     finally:
-        for task in (worker_task, aigc_worker_task):
+        for task in (worker_task, aigc_worker_task, launch_task):
             if task is not None:
                 task.cancel()
                 try:

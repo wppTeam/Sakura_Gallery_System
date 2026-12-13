@@ -58,10 +58,14 @@ class AigcPromptPolishResponse(BaseModel):
 
 
 class AigcGenerationCreate(BaseModel):
-    """发起一次生成。"""
+    """发起一次生成（支持原始提示词或创作工坊 2.0 校园配方自动组合）。"""
 
-    prompt: str = Field(..., min_length=2, max_length=300)
+    prompt: str = Field("", max_length=300)
     size: str = Field("square", description="尺寸档位：square / landscape / portrait")
+    landmark_key: Optional[str] = Field(None, max_length=60)
+    style_key: Optional[str] = Field(None, max_length=60)
+    season_key: Optional[str] = Field(None, max_length=20)
+    light_key: Optional[str] = Field(None, max_length=20)
 
 
 class AigcGenerationResponse(BaseModel):
@@ -110,6 +114,9 @@ class AigcDirectPublishRequest(BaseModel):
     description: Optional[str] = Field(None, max_length=500)
     prompt_public: bool = True
     license: Optional[str] = Field("CC-BY-4.0", max_length=32)
+    season: Optional[str] = Field(None, max_length=20)
+    campus: Optional[str] = Field(None, max_length=40)
+    tags: Optional[list[str]] = Field(None, max_length=8)
     consent_confirmed: bool = True
     challenge_slug: Optional[str] = Field(None, max_length=80)
 

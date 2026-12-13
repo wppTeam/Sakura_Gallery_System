@@ -252,11 +252,17 @@ async def create_generation(
             detail="AI 创作台暂未开启（未配置生图渠道）",
         )
 
-    prompt = (payload.prompt or "").strip()
+    prompt = aigc_prompt.compose_studio_prompt(
+        payload.prompt or "",
+        landmark_key=payload.landmark_key,
+        style_key=payload.style_key,
+        season_key=payload.season_key,
+        light_key=payload.light_key,
+    )
     if len(prompt) < 2:
-        raise HTTPException(status_code=400, detail="提示词太短，至少写 2 个字")
+        raise HTTPException(status_code=400, detail="请填写提示词或画面描述，或从左侧点选校园地标/画风配方")
     if len(prompt) > _PROMPT_MAX:
-        raise HTTPException(status_code=400, detail=f"提示词不能超过 {_PROMPT_MAX} 字")
+        prompt = prompt[:_PROMPT_MAX]
     if payload.size not in settings.AIGC_IMAGE_SIZES:
         raise HTTPException(status_code=400, detail="不支持的尺寸档位")
 
@@ -404,6 +410,89 @@ async def delete_generation(
 # ---------------------------------------------------------------------------
 
 
+@router.get("/studio-presets", summary="获取 AI 创作工坊 2.0 完整校园配方（地标/画风/季节/光线/许可/进行中征集）")
+async def get_studio_presets(db: AsyncSession = Depends(get_db)):
+    from app.services.campus_config import get_campus_config
+    from app.services.licenses import list_licenses
+
+    cfg = get_campus_config()
+    now = datetime.utcnow()
+    cols = (
+        await db.execute(
+            select(Collection)
+            .where(
+                Collection.kind == "challenge",
+                Collection.status == "published",
+                Collection.visibility == "public",
+            )
+            .order_by(Collection.sort_order.asc(), Collection.created_at.desc())
+        )
+    ).scalars().all()
+    active_challenges = [
+        {
+            "slug": c.slug,
+            "title": c.title,
+            "subtitle": c.subtitle,
+            "ends_at": c.challenge_ends_at.isoformat() if c.challenge_ends_at else None,
+        }
+        for c in cols
+        if (c.challenge_starts_at is None or c.challenge_starts_at <= now)
+        and (c.challenge_ends_at is None or c.challenge_ends_at >= now)
+    ]
+    return {
+        "site_name": cfg.get("site_name", "视觉百花"),
+        "university_name": cfg.get("university_name", "北京化工大学"),
+        "campuses": cfg.get("campuses", []),
+        "landmarks": [
+            {
+                "key": i.get("key"),
+                "name": i.get("name"),
+                "campus": i.get("campus", ""),
+                "tag": i.get("tag", ""),
+                "accent": i.get("accent", "#c93a63"),
+                "tint": i.get("tint", "#ffe9f0"),
+                "desc": i.get("desc", ""),
+            }
+            for i in (cfg.get("landmarks") or [])
+        ],
+        "art_styles": [
+            {
+                "key": i.get("key"),
+                "label": i.get("label"),
+                "short": i.get("short", i.get("label")),
+                "accent": i.get("accent", "#e8628c"),
+                "tint": i.get("tint", "#ffe9f0"),
+                "desc": i.get("desc", ""),
+            }
+            for i in (cfg.get("art_styles") or [])
+        ],
+        "light_moods": [
+            {
+                "key": i.get("key"),
+                "label": i.get("label"),
+                "range": i.get("range", ""),
+                "accent": i.get("accent", "#c93a63"),
+            }
+            for i in (cfg.get("light_moods") or [])
+        ],
+        "seasons": [
+            {
+                "key": i.get("key"),
+                "label": i.get("label"),
+                "accent": i.get("accent", "#e36089"),
+                "tint": i.get("tint", "#ffd7e4"),
+            }
+            for i in (cfg.get("seasons") or [])
+        ],
+        "remix_presets": [
+            {"key": v["key"], "label": v["label"], "desc": v["desc"]}
+            for v in REMIX_PRESETS.values()
+        ],
+        "licenses": list_licenses(),
+        "active_challenges": active_challenges,
+    }
+
+
 @router.get("/remix-presets", summary="获取校园二创风格预设列表")
 async def list_remix_presets():
     return {
@@ -474,15 +563,18 @@ async def create_remix_generation(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
         ) from exc
 
-    exif = source.exif_data if isinstance(source.exif_data, dict) else {}
-    scene_hint = (
-        str(exif.get("_ai_caption") or "").strip()
-        or str(source.description or "").strip()
+    # VLM 空间构图锚定：拆解源图机位、建筑几何轮廓与层次，保留真实北化地标形态
+    blueprint = await aigc_prompt.extract_remix_blueprint(db, source)
+    scene_hint = blueprint.get("summary") or (
+        str(source.description or "").strip()
         or str(source.title or "北京化工大学校园风景").strip()
     )
     campus_hint = f"{source.campus}，" if source.campus else "北京化工大学校园，"
     style_bits = [bit for bit in (preset["prompt_suffix"], custom) if bit]
-    combined_prompt = f"以{campus_hint}{scene_hint[:110]}为灵感进行二次创作；风格要求：{'，'.join(style_bits)}"
+    combined_prompt = (
+        f"保留原图空间构图与建筑轮廓（{campus_hint}{scene_hint[:135]}），"
+        f"重绘风格：{'，'.join(style_bits)}"
+    )
     combined_prompt = combined_prompt[:_PROMPT_MAX]
 
     size_key = _pick_remix_size(source, payload.size)
@@ -619,8 +711,8 @@ async def publish_generation_direct(
             "mime_type": aigc_service.image_media_type(generation.image_format),
             "exif_data": stored_exif,
             "description": (payload.description or "").strip() or None,
-            "season": source_photo.season if source_photo else None,
-            "campus": source_photo.campus if source_photo else None,
+            "season": (payload.season or "").strip() or (source_photo.season if source_photo else None),
+            "campus": (payload.campus or "").strip() or (source_photo.campus if source_photo else None),
             "status": "pending",
             "processing_status": "pending" if settings.MODERATION_ENABLED else "manual",
             "is_aigc": True,

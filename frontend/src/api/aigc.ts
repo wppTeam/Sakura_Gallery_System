@@ -67,6 +67,8 @@ export interface AigcGeneration {
   status: AigcGenerationStatus
   model: string | null
   quotaSource: AigcQuotaSource
+  sourcePhotoId: string | null
+  stylePreset: string | null
   imageUrl: string | null
   error: string | null
   latencyMs: number | null
@@ -198,6 +200,8 @@ export function normalizeAigcGeneration(raw: unknown): AigcGeneration | null {
     status: normalizeStatus(data.status),
     model: textOf(data.model),
     quotaSource: normalizeQuotaSource(data.quota_source),
+    sourcePhotoId: textOf(data.source_photo_id),
+    stylePreset: textOf(data.style_preset),
     imageUrl: textOf(data.image_url),
     error: textOf(data.error),
     latencyMs: data.latency_ms == null ? null : numOf(data.latency_ms),
@@ -250,11 +254,93 @@ export async function polishAigcPrompt(prompt: string): Promise<AigcPromptPolish
   return { originalPrompt, polishedPrompt, preservedElements }
 }
 
-export async function createAigcGeneration(prompt: string, size: AigcSizeKey | string): Promise<AigcGeneration> {
+export interface StudioLandmark {
+  key: string
+  name: string
+  campus: string
+  tag: string
+  accent: string
+  tint: string
+  desc: string
+}
+
+export interface StudioArtStyle {
+  key: string
+  label: string
+  short: string
+  accent: string
+  tint: string
+  desc: string
+}
+
+export interface StudioLightMood {
+  key: string
+  label: string
+  range: string
+  accent: string
+}
+
+export interface StudioSeason {
+  key: string
+  label: string
+  accent: string
+  tint: string
+}
+
+export interface StudioLicense {
+  code: string
+  short: string
+  label: string
+  summary: string
+  allows_remix: boolean
+  share_alike: boolean
+}
+
+export interface StudioActiveChallenge {
+  slug: string
+  title: string
+  subtitle: string | null
+  ends_at: string | null
+}
+
+export interface StudioPresets {
+  site_name: string
+  university_name: string
+  campuses: string[]
+  landmarks: StudioLandmark[]
+  art_styles: StudioArtStyle[]
+  light_moods: StudioLightMood[]
+  seasons: StudioSeason[]
+  remix_presets: RemixPreset[]
+  licenses: StudioLicense[]
+  active_challenges: StudioActiveChallenge[]
+}
+
+export async function fetchStudioPresets(): Promise<StudioPresets> {
+  return await request({ url: '/api/v1/aigc/studio-presets', method: 'get', timeout: 20000 })
+}
+
+export interface CreateGenerationRecipe {
+  landmarkKey?: string | null
+  styleKey?: string | null
+  seasonKey?: string | null
+  lightKey?: string | null
+}
+
+export async function createAigcGeneration(
+  prompt: string,
+  size: AigcSizeKey | string,
+  recipe?: CreateGenerationRecipe,
+): Promise<AigcGeneration> {
+  const body: Record<string, unknown> = { prompt, size }
+  if (recipe?.landmarkKey) body.landmark_key = recipe.landmarkKey
+  if (recipe?.styleKey) body.style_key = recipe.styleKey
+  if (recipe?.seasonKey) body.season_key = recipe.seasonKey
+  if (recipe?.lightKey) body.light_key = recipe.lightKey
   const data = await request({
     url: '/api/v1/aigc/generations',
     method: 'post',
-    data: { prompt, size },
+    data: body,
     timeout: 30000,
   })
   const generation = normalizeAigcGeneration(data)
@@ -388,8 +474,11 @@ export async function publishGenerationDirect(
     license?: string
     consentConfirmed?: boolean
     challengeSlug?: string
+    season?: string
+    campus?: string
+    tags?: string[]
   },
-): Promise<{ photo_id: string; status: string; license: string | null; message: string }> {
+): Promise<{ photo_id: string; status: string; license: string | null; source_work_id?: string | null; message: string }> {
   return await request.post(
     `/api/v1/aigc/generations/${encodeURIComponent(generationId)}/publish`,
     {
@@ -399,6 +488,9 @@ export async function publishGenerationDirect(
       license: payload.license || 'CC-BY-4.0',
       consent_confirmed: payload.consentConfirmed ?? true,
       challenge_slug: payload.challengeSlug || undefined,
+      season: payload.season || undefined,
+      campus: payload.campus || undefined,
+      tags: payload.tags && payload.tags.length > 0 ? payload.tags : undefined,
     },
     { timeout: 60000 },
   )

@@ -792,6 +792,9 @@ async def _apply_decision(
             content=(reason or "")[:500] or None,
             related_id=photo.id,
         )
+        if decision == "approve":
+            from app.services.notification import notify_followers_on_photo_approved
+            await notify_followers_on_photo_approved(db, photo)
 
 
 @router.post("/{photo_id}/decision", response_model=ModerationReviewOut, summary="人工终判")

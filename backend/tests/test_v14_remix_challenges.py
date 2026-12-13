@@ -142,6 +142,8 @@ def env(tmp_path, monkeypatch):
             }
 
     seeded = asyncio.run(_seed())
+    from app.api.v1.endpoints import aigc as aigc_ep
+    aigc_ep.limiter.reset()
     client = TestClient(app)
     yield {"client": client, "SessionLocal": SessionLocal, "upload_dir": upload_dir, **seeded}
     app.dependency_overrides.clear()

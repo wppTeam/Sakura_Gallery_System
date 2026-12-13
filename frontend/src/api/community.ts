@@ -184,3 +184,13 @@ export async function fetchOpenRandomWork(params?: {
 export async function fetchOpenStats(): Promise<OpenStats> {
   return (await request.get('/api/v1/open/stats')) as unknown as OpenStats
 }
+
+export async function batchUpdateMyLicense(
+  license: string,
+  onlyUnset = true,
+): Promise<{ updated: number; license: string }> {
+  return (await request.post('/api/v1/photos/batch-license', {
+    license,
+    only_unset: onlyUnset,
+  })) as unknown as { updated: number; license: string }
+}

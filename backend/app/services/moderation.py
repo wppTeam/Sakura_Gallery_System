@@ -566,6 +566,8 @@ async def moderate_photo(
             review.reviewed_at = datetime.utcnow()
             # 免审即发的作品同样要进策展（否则首页「光的一日」只能靠手动跑 seed）
             await sync_photo_curation(db, photo)
+            from app.services.notification import notify_followers_on_photo_approved
+            await notify_followers_on_photo_approved(db, photo)
 
         await db.flush()
         return review

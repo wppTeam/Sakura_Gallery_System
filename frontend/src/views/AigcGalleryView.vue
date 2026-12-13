@@ -9,9 +9,14 @@
             看见 AI 生成作品，也看见它背后的模型与创作线索。作者选择公开的提示词，可以直接复制、再次出发。
           </p>
         </div>
-        <RouterLink class="btn btn--primary aigc-create-cta" to="/create">
-          进入 AI 创作台 <span aria-hidden="true">→</span>
-        </RouterLink>
+        <div class="aigc-cta-group">
+          <RouterLink class="btn btn--primary aigc-create-cta" to="/create">
+            进入樱花创作工坊 <span aria-hidden="true">→</span>
+          </RouterLink>
+          <RouterLink class="btn btn--ghost aigc-remix-cta" to="/challenges">
+            浏览主题征集
+          </RouterLink>
+        </div>
       </div>
       <div class="aigc-hero-meta">
         <span class="aigc-compliance">AI 生成 · 显式标识</span>
@@ -23,6 +28,16 @@
       <p class="aigc-policy">
         本页仅展示审核通过且非人像敏感的 AIGC 作品；提示词仅在作者公开后展示，下载副本包含隐式标识。
       </p>
+      <div v-if="featuredChallenge" class="aigc-challenge-bar">
+        <span class="aigc-ch-pill">进行中征集</span>
+        <span class="aigc-ch-title">{{ featuredChallenge.title }}</span>
+        <RouterLink class="aigc-ch-go" :to="`/create?challenge=${encodeURIComponent(featuredChallenge.slug)}`">
+          直接去创作投稿 →
+        </RouterLink>
+        <RouterLink class="aigc-ch-detail" :to="`/challenges/${encodeURIComponent(featuredChallenge.slug)}`">
+          查看榜单
+        </RouterLink>
+      </div>
     </section>
 
     <section class="aigc-results wrap" aria-label="AI 生成作品列表">
@@ -72,6 +87,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchPublicPhotos, type PublicPhoto } from '../api/public'
+import { fetchChallenges, type ChallengeSummary } from '../api/challenges'
 import EmptyState from '../components/public/EmptyState.vue'
 import MasonryGrid from '../components/public/MasonryGrid.vue'
 
@@ -82,6 +98,7 @@ const total = ref(0)
 const loading = ref(false)
 const initialLoading = ref(true)
 const error = ref('')
+const featuredChallenge = ref<ChallengeSummary | null>(null)
 const done = computed(() => !initialLoading.value && items.value.length >= total.value)
 
 async function loadPage(reset = false) {
@@ -112,7 +129,14 @@ async function loadPage(reset = false) {
   }
 }
 
-onMounted(() => loadPage())
+onMounted(() => {
+  void loadPage()
+  fetchChallenges()
+    .then((res) => {
+      featuredChallenge.value = res.items.find((c) => c.phase === 'active') || null
+    })
+    .catch(() => {})
+})
 </script>
 
 <style scoped>
@@ -155,10 +179,56 @@ onMounted(() => loadPage())
   line-height: 1.9;
 }
 
-.aigc-create-cta {
+.aigc-cta-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.aigc-create-cta,
+.aigc-remix-cta {
   flex: none;
   min-height: 46px;
   padding-inline: 22px;
+}
+
+.aigc-challenge-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 18px;
+  padding: 10px 16px;
+  border-radius: 16px;
+  background: linear-gradient(90deg, rgba(255, 215, 228, 0.5), rgba(255, 255, 255, 0.92));
+  border: 1px solid rgba(201, 58, 99, 0.18);
+  font-size: var(--fs-sm);
+}
+
+.aigc-ch-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--sakura-deep);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.aigc-ch-title {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.aigc-ch-go {
+  color: var(--sakura-deep);
+  font-weight: 600;
+}
+
+.aigc-ch-detail {
+  color: var(--muted);
+  font-size: var(--fs-xs);
 }
 
 .aigc-hero-meta {

@@ -52,6 +52,45 @@
           <button type="button" class="wb-inline-link" @click="loadStats">重试</button>
         </p>
 
+        <!-- 存量作品一键开源协议引导条 -->
+        <div
+          v-if="unsetLicenseCount > 0 && !licenseBarDismissed"
+          class="wb-license-bar"
+          role="region"
+          aria-label="为旧作品批量设置开源协议"
+        >
+          <div class="wb-license-copy">
+            <strong>你有 {{ unsetLicenseCount }} 件作品尚未设置开源协议</strong>
+            <p>设为 CC-BY 4.0 后，校友与外部项目在保留你署名的前提下即可分享、引用并参与校园 AI 二创联动。</p>
+          </div>
+          <div class="wb-license-actions">
+            <button
+              type="button"
+              class="wb-lic-btn wb-lic-btn--primary"
+              :disabled="batchLicensing"
+              @click="applyBatchLicense('CC-BY-4.0')"
+            >
+              {{ batchLicensing ? '正在更新…' : '一键设为 CC-BY 4.0' }}
+            </button>
+            <button
+              type="button"
+              class="wb-lic-btn"
+              :disabled="batchLicensing"
+              @click="applyBatchLicense('BUCT-NC')"
+            >
+              设为北化校园非商用
+            </button>
+            <button
+              type="button"
+              class="wb-lic-close"
+              aria-label="稍后再说"
+              @click="licenseBarDismissed = true"
+            >
+              稍后再说
+            </button>
+          </div>
+        </div>
+
         <div class="wb-toolbar">
           <div class="wb-tabs" role="tablist" aria-label="按投稿状态筛选">
             <button
@@ -359,6 +398,7 @@ import SiteHeader from '../components/layout/SiteHeader.vue'
 import EmptyState from '../components/public/EmptyState.vue'
 import { formatDate } from '../utils/format'
 import { fetchPhotoAppeal, submitPhotoAppeal, type PhotoAppeal } from '../api/appeals'
+import { batchUpdateMyLicense } from '../api/community'
 import {
   deleteMySubmission,
   fetchMySubmissionStats,
@@ -443,6 +483,33 @@ const deleteOpen = ref(false)
 const deleteTarget = ref<MySubmissionItem | null>(null)
 const deleting = ref(false)
 const deleteError = ref('')
+
+const licenseBarDismissed = ref(false)
+const batchLicensing = ref(false)
+const unsetLicenseCount = computed(
+  () => items.value.filter((item) => !item.license).length,
+)
+
+async function applyBatchLicense(licenseCode: string) {
+  if (batchLicensing.value) return
+  batchLicensing.value = true
+  try {
+    const res = await batchUpdateMyLicense(licenseCode, true)
+    if (res.updated > 0) {
+      message.success(`已为 ${res.updated} 件未设协议的作品设置 ${licenseCode}`)
+      items.value = items.value.map((item) =>
+        item.license ? item : { ...item, license: res.license },
+      )
+    } else {
+      message.info('当前所有作品均已设置授权协议')
+    }
+    licenseBarDismissed.value = true
+  } catch {
+    message.error('批量更新协议失败，请稍后重试')
+  } finally {
+    batchLicensing.value = false
+  }
+}
 
 let searchTimer: number | undefined
 
@@ -1107,6 +1174,68 @@ onBeforeUnmount(() => {
   margin: calc(-1 * var(--sp-3)) 0 var(--sp-4);
   font-size: var(--fs-12);
   color: var(--autumn);
+}
+
+.wb-license-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: var(--sp-5);
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: linear-gradient(95deg, rgba(255, 215, 228, 0.45), rgba(255, 255, 255, 0.96));
+  border: 1px solid rgba(201, 58, 99, 0.2);
+}
+
+.wb-license-copy strong {
+  display: block;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.wb-license-copy p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.wb-license-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wb-lic-btn {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wb-lic-btn--primary {
+  background: var(--sakura-deep);
+  border-color: var(--sakura-deep);
+  color: #fff;
+}
+
+.wb-lic-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.wb-lic-close {
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  color: var(--faint);
+  cursor: pointer;
 }
 
 .wb-inline-link {

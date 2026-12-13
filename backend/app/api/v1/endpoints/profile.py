@@ -211,8 +211,10 @@ _buct_verify_limiter = Limiter(key_func=get_remote_address)
 
 
 def _is_buct_campus_email(email: str) -> bool:
+    from app.services.campus_config import get_campus_email_domains
+
     normalized = (email or "").strip().lower()
-    return any(normalized.endswith(suffix) for suffix in _BUCT_EMAIL_DOMAINS)
+    return any(normalized.endswith(suffix) for suffix in get_campus_email_domains())
 
 
 class BuctVerifySendRequest(_BaseModel):

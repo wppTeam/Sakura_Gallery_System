@@ -50,6 +50,7 @@
 
         <div v-if="photo.aigc || photo.privacyLevel === 'sensitive'" class="badge-stack">
           <span v-if="photo.aigc" class="aigc-badge">{{ photo.aigcLabel || 'AI 生成' }}</span>
+          <span v-if="photo.aigcSourceWorkId" class="remix-badge">实景二创</span>
           <span
             v-if="photo.privacyLevel === 'sensitive'"
             class="privacy-badge"
@@ -70,8 +71,21 @@
           <span class="author-name">{{ photo.author }}</span>
         </span>
 
-        <div v-if="photo.canViewOriginal" class="card-actions">
+        <div class="card-actions">
+          <button
+            type="button"
+            class="card-act card-act--like"
+            :class="{ 'is-liked': liked }"
+            :disabled="likePending"
+            :aria-label="liked ? `取消点赞：${photo.title}` : `点赞作品：${photo.title}`"
+            @click.stop.prevent="toggleQuickLike"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" :fill="liked ? 'currentColor' : 'none'" aria-hidden="true">
+              <path d="M12 20.4s-7.4-4.7-9.5-9C.9 8.2 2.8 4.6 6.4 4.6c2 0 3.6 1 4.6 2.4 1-1.4 2.6-2.4 4.6-2.4 3.6 0 5.5 3.6 3.9 6.8-2.1 4.3-9.5 9-9.5 9Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+            </svg>
+          </button>
           <a
+            v-if="photo.canViewOriginal"
             class="card-act"
             :href="photo.downloadUrl"
             download
@@ -96,6 +110,9 @@
         </span>
         <span v-if="seasonMeta && placeText" class="sep" aria-hidden="true">·</span>
         <span v-if="placeText" class="place">{{ placeText }}</span>
+        <span v-if="displayLikesCount > 0" class="card-likes" :class="{ 'is-liked': liked }" aria-label="点赞数">
+          ♥ {{ displayLikesCount }}
+        </span>
       </p>
     </div>
 
@@ -124,7 +141,12 @@
         >
           {{ copyButtonText }}
         </button>
-        <RouterLink class="aigc-create" to="/create">去创作台 <span aria-hidden="true">→</span></RouterLink>
+        <RouterLink
+          class="aigc-create"
+          :to="photo.aigcPrompt ? `/create?from=${encodeURIComponent(photo.id)}` : '/create'"
+        >
+          {{ photo.aigcPrompt ? '做同款' : '去创作工坊' }} <span aria-hidden="true">→</span>
+        </RouterLink>
       </div>
       <span class="sr-only" role="status" aria-live="polite">{{ copyAnnouncement }}</span>
     </section>
@@ -132,9 +154,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { buildSrcset, type PublicPhoto } from '../../api/public'
+import { likePhoto, unlikePhoto } from '../../api/community'
 import { seasonKicker } from '../../constants/public'
+import { useAuthStore } from '../../stores/auth'
 
 const props = withDefaults(
   defineProps<{
@@ -156,6 +181,38 @@ const props = withDefaults(
 
 const loaded = ref(false)
 const broken = ref(false)
+const router = useRouter()
+const auth = useAuthStore()
+const liked = ref(false)
+const likePending = ref(false)
+const localLikesCount = ref<number | null>(null)
+const displayLikesCount = computed(() => localLikesCount.value ?? props.photo.likesCount ?? 0)
+
+watch(
+  () => props.photo.id,
+  () => {
+    liked.value = false
+    localLikesCount.value = null
+  },
+)
+
+async function toggleQuickLike() {
+  if (likePending.value) return
+  if (!auth.isAuthenticated) {
+    void router.push({ path: '/login', query: { redirect: `/photo/${props.photo.id}` } })
+    return
+  }
+  likePending.value = true
+  try {
+    const res = liked.value ? await unlikePhoto(props.photo.id) : await likePhoto(props.photo.id)
+    liked.value = res.liked
+    localLikesCount.value = res.likes_count
+  } catch {
+    // 静默回退
+  } finally {
+    likePending.value = false
+  }
+}
 
 /**
  * 瀑布流列宽近似值：Explore 最多 5 列 / 首页 3 列。
@@ -583,6 +640,36 @@ const imgAlt = computed(() =>
 .place {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.card-likes {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-likes.is-liked {
+  color: var(--sakura-deep);
+  font-weight: 600;
+}
+
+.remix-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: rgba(33, 107, 81, 0.86);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+}
+
+.card-act--like.is-liked {
+  color: var(--sakura-deep);
+  background: rgba(255, 240, 245, 0.96);
 }
 
 /* ---------- AIGC 频道附加信息（普通卡片默认不渲染） ---------- */

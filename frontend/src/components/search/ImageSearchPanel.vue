@@ -6,8 +6,8 @@
  * 探针图只在后端内存计算，不落盘；前端也不保存任何文件。
  */
 import { computed, nextTick, ref, watch } from 'vue'
-import { NAlert, NIcon, NModal } from 'naive-ui'
-import { CloseOutline, ImageOutline, RefreshOutline, SearchOutline } from '@vicons/ionicons5'
+import { NAlert, NIcon, NInput, NModal } from 'naive-ui'
+import { CloseOutline, ImageOutline, SearchOutline, SparklesOutline } from '@vicons/ionicons5'
 import {
   searchByImage,
   visualSearchErrorMessage,
@@ -15,10 +15,19 @@ import {
 } from '../../api/search'
 import { createPreflightPreview } from '../../utils/uploadPreflight'
 
+export interface HybridImageSearchPayload {
+  file: File
+  query: string
+  previewName: string
+}
+
+const HYBRID_HINTS = ['只要冬日雪景', '暖色夕阳暮光', '竖构图做壁纸', '只要开源 CC 作品']
+
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
   (event: 'result', value: VisualSearchResponse): void
+  (event: 'hybrid', value: HybridImageSearchPayload): void
 }>()
 
 const MAX_BYTES = 8 * 1024 * 1024
@@ -38,6 +47,7 @@ const fileSize = ref(0)
 const imageWidth = ref(0)
 const imageHeight = ref(0)
 const pendingFile = ref<File | null>(null)
+const refinementText = ref('')
 
 const sizeText = computed(() => {
   if (!fileSize.value) return ''
@@ -65,6 +75,7 @@ function resetState() {
   localError.value = ''
   dropActive.value = false
   pendingFile.value = null
+  refinementText.value = ''
   if (previewUrl.value.startsWith('blob:')) URL.revokeObjectURL(previewUrl.value)
   previewUrl.value = ''
   fileName.value = ''
@@ -157,8 +168,12 @@ async function selectFile(file: File) {
     localError.value = '图片无法解析，请换一张试试'
     return
   }
+}
 
-  void runSearch()
+function appendHint(hint: string) {
+  const cur = refinementText.value.trim()
+  if (cur.includes(hint)) return
+  refinementText.value = cur ? `${cur}，${hint}` : hint
 }
 
 async function runSearch() {
@@ -176,6 +191,19 @@ async function runSearch() {
     } catch {
       probeFile = file
     }
+
+    const constraint = refinementText.value.trim()
+    if (constraint) {
+      // 图 + 文混合多模态检索：交由 SearchView 走 SSE Tool-Use Agent 流式执行
+      emit('hybrid', {
+        file: probeFile,
+        query: constraint,
+        previewName: fileName.value || file.name || '参考图',
+      })
+      emit('update:show', false)
+      return
+    }
+
     const response = await searchByImage(probeFile, 12, (percent) => {
       progress.value = percent
     })
@@ -214,8 +242,8 @@ defineExpose({ focus: () => fileInput.value?.focus() })
           <n-icon :component="ImageOutline" :size="18" />
         </span>
         <div>
-          <p class="isp-title">以图搜图</p>
-          <p class="isp-sub">上传一张图，找出站内视觉相似的作品</p>
+          <p class="isp-title">以图搜图 · 图+文混合检索</p>
+          <p class="isp-sub">上传一张参考图，也可叠加一句文字条件，让 Agent 精准找图</p>
         </div>
       </div>
     </template>
@@ -271,20 +299,46 @@ defineExpose({ focus: () => fileInput.value?.focus() })
         <p class="isp-progress__text">正在比对视觉特征…{{ progress > 0 ? ` ${progress}%` : '' }}</p>
       </div>
 
+      <div class="isp-hybrid-box">
+        <label class="isp-hybrid-label" for="isp-refine-input">
+          <n-icon :component="SparklesOutline" :size="14" />
+          可选文字条件（留空则直接以图搜图）
+        </label>
+        <n-input
+          id="isp-refine-input"
+          v-model:value="refinementText"
+          clearable
+          :disabled="uploading"
+          placeholder="例如：只要冬天的雪景、夜景暖色调、或换个季节的同构图…"
+          @keydown.enter.prevent="runSearch"
+        />
+        <div class="isp-hybrid-hints">
+          <button
+            v-for="hint in HYBRID_HINTS"
+            :key="hint"
+            type="button"
+            class="isp-hint-chip"
+            :disabled="uploading"
+            @click="appendHint(hint)"
+          >
+            + {{ hint }}
+          </button>
+        </div>
+      </div>
+
       <div class="isp-actions">
         <button type="button" class="isp-btn" :disabled="uploading" @click="replaceFile">
           <n-icon :component="ImageOutline" :size="15" />
           换一张
         </button>
         <button
-          v-if="error"
           type="button"
           class="isp-btn is-primary"
-          :disabled="uploading"
+          :disabled="uploading || Boolean(localError)"
           @click="runSearch"
         >
-          <n-icon :component="RefreshOutline" :size="15" />
-          重试
+          <n-icon :component="refinementText.trim() ? SparklesOutline : SearchOutline" :size="15" />
+          {{ error ? '重试检索' : refinementText.trim() ? '开始图+文混合检索' : '开始以图搜图' }}
         </button>
       </div>
     </div>
@@ -547,6 +601,48 @@ defineExpose({ focus: () => fileInput.value?.focus() })
 
 .isp-alert {
   margin-top: 12px;
+}
+
+.isp-hybrid-box {
+  width: 100%;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--sakura-mist, #fff6f9);
+  border: 1px solid var(--line, #f3dde5);
+  text-align: left;
+}
+
+.isp-hybrid-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sakura-deep, #c93a63);
+}
+
+.isp-hybrid-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.isp-hint-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line, #f3dde5);
+  background: var(--surface, #fff);
+  color: var(--muted, #63474f);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.isp-hint-chip:hover:not(:disabled) {
+  border-color: var(--sakura-deep, #c93a63);
+  color: var(--sakura-deep, #c93a63);
 }
 
 .isp-foot {

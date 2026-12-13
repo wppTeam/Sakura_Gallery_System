@@ -32,3 +32,48 @@ async def notify_user(
         content=content,
         related_id=related_id,
     )
+
+
+async def notify_followers_on_photo_approved(db: AsyncSession, photo) -> int:
+    """创作者的新作品过审发布后，向其关注者发送一条轻量上新通知（最多 50 人，失败静默）。"""
+    if not getattr(photo, "uploader_id", None):
+        return 0
+    if (getattr(photo, "privacy_level", None) or "normal") == "sensitive":
+        return 0
+    try:
+        from sqlalchemy import select
+        from app.models.community import UserFollow
+        from app.models.user import User
+
+        follower_ids = list(
+            (
+                await db.execute(
+                    select(UserFollow.follower_id)
+                    .where(UserFollow.following_id == photo.uploader_id)
+                    .limit(50)
+                )
+            ).scalars().all()
+        )
+        if not follower_ids:
+            return 0
+        uploader = await db.get(User, photo.uploader_id)
+        author_label = (
+            (uploader.display_name or uploader.username)
+            if uploader is not None
+            else (photo.author or "你关注的创作者")
+        )
+        title_label = photo.title or "新作品"
+        for fid in follower_ids:
+            if fid == photo.uploader_id:
+                continue
+            await create_notification(
+                db,
+                user_id=fid,
+                type="system",
+                title=f"{author_label} 发布了新作品",
+                content=f"《{title_label}》已上线，快去看看吧。",
+                related_id=photo.id,
+            )
+        return len(follower_ids)
+    except Exception:  # noqa: BLE001 - 上新通知属增强能力，绝不阻断过审主流程
+        return 0

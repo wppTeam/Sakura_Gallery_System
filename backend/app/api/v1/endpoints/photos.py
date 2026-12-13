@@ -552,6 +552,47 @@ async def get_supported_licenses():
     return {"items": list_licenses()}
 
 
+class BatchLicenseRequest(BaseModel):
+    license: str = Field(..., max_length=32, description="目标开源/授权协议代码，如 CC-BY-4.0")
+    photo_ids: Optional[List[str]] = Field(None, max_length=200, description="指定作品 ID；留空则匹配本人全部未设协议的作品")
+    only_unset: bool = Field(True, description="仅更新当前尚未设置协议的作品（防止误覆盖已手动设置的协议）")
+
+
+@router.post("/batch-license", summary="作者一键批量为存量作品设置开源协议")
+async def batch_set_my_photos_license(
+    payload: BatchLicenseRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from sqlalchemy import update as sa_update
+    from app.services.licenses import normalize_license
+
+    try:
+        target_license = normalize_license(payload.license)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not target_license:
+        raise HTTPException(status_code=400, detail="请指定有效的授权协议代码")
+
+    conditions = [Photo.uploader_id == current_user.id]
+    if payload.photo_ids:
+        conditions.append(Photo.id.in_(payload.photo_ids))
+    if payload.only_unset:
+        conditions.append(Photo.license.is_(None))
+
+    res = await db.execute(
+        sa_update(Photo).where(*conditions).values(license=target_license)
+    )
+    await db.commit()
+    updated = int(res.rowcount or 0)
+    return {
+        "ok": True,
+        "updated": updated,
+        "license": target_license,
+        "message": f"已为 {updated} 件作品设置 {target_license} 协议",
+    }
+
+
 @router.get("/public", response_model=PhotoListResponse)
 async def list_public_photos(
     skip: int = 0,

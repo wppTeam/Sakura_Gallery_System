@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import colorsys
+import io
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,16 +188,22 @@ def _rgb_distance_sq(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
     return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
 
 
-def extract_palette_colors(path: str | Path, *, count: int = 5, edge: int = _SAMPLE_EDGE) -> list[str]:
+def extract_palette_colors(
+    path: str | Path | bytes | bytearray, *, count: int = 5, edge: int = _SAMPLE_EDGE
+) -> list[str]:
     """提取作品 5 色灵感调色板（HEX 列表，毫秒级、零 AI/numpy 依赖）。
 
     使用 Pillow MEDIANCUT 量化 64×64 缩略图，按面积占比排序并过滤肉眼相近色，
     供详情页配色灵感板与「按配色探索」使用。失败时安静返回空列表。
+    支持文件路径或原始图像字节流。
     """
     from PIL import Image, ImageOps
 
+    source: str | Path | io.BytesIO = (
+        io.BytesIO(path) if isinstance(path, (bytes, bytearray)) else path
+    )
     try:
-        with Image.open(path) as im:
+        with Image.open(source) as im:
             rgb = ImageOps.exif_transpose(im).convert("RGB")
             rgb.thumbnail((edge, edge))
             quantized = rgb.quantize(colors=max(8, count * 2), method=Image.Quantize.MEDIANCUT)

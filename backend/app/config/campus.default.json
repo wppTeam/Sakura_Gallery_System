@@ -1,0 +1,187 @@
+{
+  "site_name": "视觉百花",
+  "site_name_en": "Sakura Gallery",
+  "university_name": "北京化工大学",
+  "university_short": "北化",
+  "tagline": "北化学生自己的开源创作资源共享平台",
+  "campus_email_domains": ["@buct.edu.cn", "@mail.buct.edu.cn"],
+  "campuses": ["昌平校区", "朝阳校区", "海淀校区"],
+  "blooms": [
+    "迎春", "玉兰", "杏", "连翘", "桃", "樱花",
+    "二月兰", "郁金香", "海棠", "紫花地丁", "牡丹", "芍药"
+  ],
+  "landmarks": [
+    {
+      "key": "changping_library",
+      "name": "昌平曲面图书馆",
+      "campus": "昌平校区",
+      "tag": "地标建筑",
+      "accent": "#c93a63",
+      "tint": "#ffe9f0",
+      "desc": "标志性 S 形曲面红白玻璃幕墙与前坪草地",
+      "visual_anchor": "北京化工大学昌平校区标志性S形曲面图书馆，约七层高，深红砖色横向线条与青绿色通透玻璃幕墙错层交替，建筑前方是开阔草坪与浅色石砌矮墙"
+    },
+    {
+      "key": "sakura_avenue",
+      "name": "樱花大道",
+      "campus": "昌平校区",
+      "tag": "春日花信",
+      "accent": "#e8628c",
+      "tint": "#ffd7e4",
+      "desc": "双排繁花拱廊、红砖教学楼与停靠的单车",
+      "visual_anchor": "校园樱花大道两侧盛开的粉白樱花树形成柔和花瓣拱廊，远处是温暖红砖学院教学楼，路面散落飘落花瓣与几辆校园单车"
+    },
+    {
+      "key": "mirror_lake",
+      "name": "镜湖书柳",
+      "campus": "昌平校区",
+      "tag": "北化八景",
+      "accent": "#3b9c80",
+      "tint": "#d4f0e4",
+      "desc": "湖面倒映天光云影、垂柳轻拂与临水石阶",
+      "visual_anchor": "宁静清澈的校园镜湖，水面如镜倒映天空与周边教学建筑轮廓，岸边垂柳低拂、临水亲水石阶与碎花小径"
+    },
+    {
+      "key": "yuping_mountain",
+      "name": "烟雨玉屏",
+      "campus": "昌平校区",
+      "tag": "北化八景",
+      "accent": "#5692c8",
+      "tint": "#d6e8f7",
+      "desc": "校园北倚燕山余脉、层峦薄雾与高阔晴空",
+      "visual_anchor": "校园北侧远望苍翠连绵的燕山余脉山峦，薄雾轻笼山脊，前景是整洁现代的校园建筑屋檐与林荫步道"
+    },
+    {
+      "key": "chaoyang_main",
+      "name": "朝阳红砖主楼",
+      "campus": "朝阳校区",
+      "tag": "经典印记",
+      "accent": "#b5703c",
+      "tint": "#ffdfd6",
+      "desc": "厚重典雅红砖立面、梧桐树影与复古窗格",
+      "visual_anchor": "北京化工大学朝阳校区历史感红砖主教学楼，对称典雅的复古建筑立面与深色窗格，高大法桐树影斑驳洒在红砖墙面"
+    },
+    {
+      "key": "dorm_blossom",
+      "name": "百花苑宿舍林荫",
+      "campus": "昌平校区",
+      "tag": "日常烟火",
+      "accent": "#d96b8c",
+      "tint": "#fff0f5",
+      "desc": "樱花苑玉兰苑阳台暖灯与晚归林荫小路",
+      "visual_anchor": "以花命名的学生宿舍区樱花苑与玉兰苑，傍晚阳台透出柔和暖黄灯光，楼下玉兰与海棠花枝摇曳，林荫步道宁静治愈"
+    },
+    {
+      "key": "playground_sunset",
+      "name": "操场晚霞跑道",
+      "campus": "昌平校区",
+      "tag": "青春光影",
+      "accent": "#c86d44",
+      "tint": "#ffece3",
+      "desc": "塑胶跑道剪影、看台余晖与漫天粉橘云霞",
+      "visual_anchor": "开阔校园田径操场，暗红塑胶跑道延伸向远方看台与灯光球柱，天际铺满粉紫与琥珀金交织的晚霞云层"
+    },
+    {
+      "key": "free_campus",
+      "name": "自由发挥（不限地标）",
+      "campus": "",
+      "tag": "自由构想",
+      "accent": "#8e6c77",
+      "tint": "#f7eef2",
+      "desc": "完全依照你的文字描述自由创作",
+      "visual_anchor": ""
+    }
+  ],
+  "art_styles": [
+    {
+      "key": "anime_shinkai",
+      "label": "新海诚二次元晴空",
+      "short": "二次元动画",
+      "accent": "#e8628c",
+      "tint": "#ffe9f0",
+      "desc": "通透积雨云、丁达尔光线与细腻动漫建筑质感",
+      "prompt_suffix": "新海诚剧场版二次元动画电影风格，清透通透的天空与精致层次云朵，柔和丁达尔逆光，高细节手绘建筑与光斑"
+    },
+    {
+      "key": "sakura_cel",
+      "label": "樱花赛璐璐插画",
+      "short": "赛璐璐厚涂",
+      "accent": "#c93a63",
+      "tint": "#ffd7e4",
+      "desc": "粉嫩轻盈、日系校园轻小说封面质感",
+      "prompt_suffix": "精致日系二次元轻小说封面插画风格，细腻线条与柔和赛璐璐光影，樱花粉与奶油白柔美配色，飘落花瓣点缀"
+    },
+    {
+      "key": "watercolor_jp",
+      "label": "透明水彩明信片",
+      "short": "手绘水彩",
+      "accent": "#3b9c80",
+      "tint": "#d4f0e4",
+      "desc": "水彩纸纹、自然颜料晕染与清新留白",
+      "prompt_suffix": "清新透明水彩手绘明信片插画，保留细腻水彩纸肌理与颜料自然晕染边缘，通透明亮，温柔治愈氛围"
+    },
+    {
+      "key": "film_fuji",
+      "label": "日系胶片空气感",
+      "short": "胶片写真",
+      "accent": "#b5703c",
+      "tint": "#ffdfd6",
+      "desc": "富士胶片柔和青绿阴影与通透高光",
+      "prompt_suffix": "日系校园胶片摄影质感，富士胶片柔和青绿暗部与奶油般通透高光，自然空气感，细腻胶片颗粒，真实光影"
+    },
+    {
+      "key": "first_snow",
+      "label": "北化初雪静谧绘",
+      "short": "冬日初雪",
+      "accent": "#5692c8",
+      "tint": "#d6e8f7",
+      "desc": "轻雪覆檐、冷蓝雪影与暖黄窗灯对比",
+      "prompt_suffix": "冬日初雪静谧二次元绘本画风，轻柔雪花飘落覆盖屋檐树梢，清冷蓝调雪影与建筑暖黄灯光形成治愈冷暖对比"
+    },
+    {
+      "key": "cyber_sakura",
+      "label": "星夜雨后樱霓虹",
+      "short": "夜色光影",
+      "accent": "#7b5ca8",
+      "tint": "#efe8fb",
+      "desc": "微湿地砖倒影、温柔樱粉靛青夜色",
+      "prompt_suffix": "雨后初霁的青春校园夜色插画，湿润路面清晰倒映樱粉与靛青路灯光晕，星空微露，电影感浅景深"
+    }
+  ],
+  "light_moods": [
+    {
+      "key": "dawn",
+      "label": "晨",
+      "range": "05:00–09:00",
+      "accent": "#e38aa4",
+      "prompt": "清晨薄雾与淡金色柔和朝阳斜射，空气清冽"
+    },
+    {
+      "key": "noon",
+      "label": "昼",
+      "range": "09:00–15:00",
+      "accent": "#3b9c80",
+      "prompt": "晴朗通透的日间自然光，蓝天白云，树影明晰"
+    },
+    {
+      "key": "dusk",
+      "label": "暮",
+      "range": "15:00–19:00",
+      "accent": "#b5703c",
+      "prompt": "黄金时刻暖橘与粉紫色暮霞逆光，拉长温柔建筑阴影"
+    },
+    {
+      "key": "night",
+      "label": "夜",
+      "range": "19:00–05:00",
+      "accent": "#5692c8",
+      "prompt": "静谧深蓝夜幕与建筑窗口温暖灯光、温柔路灯光晕"
+    }
+  ],
+  "seasons": [
+    { "key": "Spring", "label": "春", "accent": "#e36089", "tint": "#ffd7e4", "prompt": "春日樱花玉兰绽放，嫩绿新芽" },
+    { "key": "Summer", "label": "夏", "accent": "#3b9c80", "tint": "#d4f0e4", "prompt": "盛夏浓荫翠绿，高耸积雨云与清亮日光" },
+    { "key": "Autumn", "label": "秋", "accent": "#b5703c", "tint": "#ffdfd6", "prompt": "秋日金黄银杏与火红枫叶铺满林荫" },
+    { "key": "Winter", "label": "冬", "accent": "#5692c8", "tint": "#d6e8f7", "prompt": "冬日晴空澄澈，枝头霜雪与暖阳" }
+  ]
+}

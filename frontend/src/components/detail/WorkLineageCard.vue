@@ -5,14 +5,21 @@
         <span class="ln-badge">创意衍生 · Remix</span>
         <h2 id="lineage-heading" class="ln-title">原作与 AI 二创谱系</h2>
       </div>
-      <button
-        v-if="lineage?.allows_remix"
-        type="button"
-        class="ln-remix-btn"
-        @click="onRemixClick"
-      >
-        ✨ 用 AI 二创这张作品
-      </button>
+      <div v-if="lineage?.allows_remix" class="ln-head-actions">
+        <button
+          type="button"
+          class="ln-remix-btn"
+          @click="onRemixClick"
+        >
+          ✨ 快速 AI 二创
+        </button>
+        <RouterLink
+          class="ln-studio-link"
+          :to="`/create?remix=${encodeURIComponent(workId)}`"
+        >
+          在工坊中深度二创 →
+        </RouterLink>
+      </div>
     </div>
 
     <div v-if="lineage?.source_work" class="ln-source">
@@ -149,6 +156,13 @@ watch(
   color: var(--ink, #4a2b35);
 }
 
+.ln-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
 .ln-remix-btn {
   padding: 7px 14px;
   border-radius: 999px;
@@ -158,6 +172,18 @@ watch(
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.ln-studio-link {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sakura-deep, #c93a63);
+  text-decoration: none;
+}
+
+.ln-studio-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .ln-remix-btn:hover {

@@ -44,6 +44,7 @@ export interface MySubmissionItem {
   createdAt: string | null
   description: string | null
   privacyLevel: string | null
+  license: string | null
 }
 
 export interface MySubmissionQuery {
@@ -109,6 +110,7 @@ export function normalizeMySubmission(raw: unknown): MySubmissionItem | null {
     createdAt: nullableText(raw.created_at),
     description: nullableText(raw.description),
     privacyLevel: nullableText(raw.privacy_level),
+    license: nullableText(raw.license),
   }
 }
 

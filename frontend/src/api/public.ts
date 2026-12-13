@@ -56,6 +56,10 @@ export interface PublicPhoto {
   aigcModel: string | null
   aigcProvider: string | null
   aigcPrompt: string | null
+  /** 若为 AI 二创作品，指向源摄影作品 id */
+  aigcSourceWorkId: string | null
+  /** 公开点赞数 */
+  likesCount: number
   /** 人像隐私分级：sensitive 作品默认不在公共列表展示 */
   privacyLevel: 'normal' | 'sensitive'
   /** 当前图片是否为脱敏版本（非作者查看 sensitive 作品时 true） */
@@ -192,6 +196,7 @@ interface RawPhotoExtra {
   /** 公开作者用户名（学号与真实姓名恒为 null） */
   uploader_username?: string | null
   license?: string
+  likes_count?: number | null
   blurhash?: string | null
   lqip?: string | null
   lqip_color?: string | null
@@ -284,6 +289,8 @@ export function toPublicPhoto(photo: Photo): PublicPhoto {
     aigcModel: textOrNull(aigcMeta?.model),
     aigcProvider: textOrNull(aigcMeta?.provider),
     aigcPrompt: textOrNull(aigcMeta?.prompt),
+    aigcSourceWorkId: textOrNull(aigcMeta?.source_work_id),
+    likesCount: typeof extra.likes_count === 'number' && extra.likes_count > 0 ? Math.trunc(extra.likes_count) : 0,
     privacyLevel,
     isRedacted,
     aiCaption: typeof extra.ai_caption === 'string' && extra.ai_caption.trim() ? extra.ai_caption.trim() : null,
@@ -321,6 +328,12 @@ export async function fetchPublicPhotos(query: PublicPhotoQuery = {}): Promise<P
     page: data.page || 1,
     pageSize: data.page_size || query.limit || 20,
   }
+}
+
+/** 读取单张公开作品（创作工坊 Remix / 同款配方深链用） */
+export async function fetchPublicPhotoById(photoId: string): Promise<PublicPhoto> {
+  const data = await request.get<Photo>(`/api/v1/photos/${encodeURIComponent(photoId)}`)
+  return toPublicPhoto(data)
 }
 
 /** 视觉相似推荐：一条 = 作品 + 相似度 + 中文理由（后端 reasons 最多 3 条） */
