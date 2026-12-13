@@ -3,8 +3,9 @@ title = "Sakura Gallery Gitleaks Config"
 [extend]
 useDefault = true
 
-[[allowlists]]
-description = "Allow example templates, test fixtures, and CI config"
+[allowlist]
+description = "Allow example templates, test fixtures, and documented placeholder tokens"
+regexTarget = "line"
 paths = [
   '''^\.github/workflows/ci\.yml$''',
   '''\.env(\.[a-z0-9_-]+)?\.example$''',
@@ -12,10 +13,6 @@ paths = [
   '''^frontend/src/.*\.test\.ts$''',
   '''^design/assets/''',
 ]
-
-[[allowlists]]
-description = "Allow documented placeholder tokens in markdown guides"
-regexTarget = "line"
 regexes = [
   '''Bearer YOUR_TOKEN''',
   '''<minio[- ]secret[- ]key>''',
