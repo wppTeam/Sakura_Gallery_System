@@ -17,4 +17,6 @@ regexes = [
   '''ci-only-not-a-secret''',
   '''your-strong-password''',
   '''change-me''',
+  '''Bearer YOUR_TOKEN''',
+  '''<minio secret key>''',
 ]
