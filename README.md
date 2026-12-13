@@ -12,13 +12,22 @@
 <br>
 
 ![Vue 3](https://img.shields.io/badge/Vue-3.5-42b883?style=flat-square&logo=vuedotjs&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-Python_3.10+-009688?style=flat-square&logo=fastapi&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-Python_3.12-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-production-336791?style=flat-square&logo=postgresql&logoColor=white)
-![Status](https://img.shields.io/badge/status-v1.0_in_development-c93a63?style=flat-square)
+![License](https://img.shields.io/badge/license-MIT-c93a63?style=flat-square)
+![Live](https://img.shields.io/badge/live-buct--sakura.cn-e8628c?style=flat-square)
 
 <br>
 
-[产品一览](#产品一览) · [核心机制](#核心机制) · [技术架构](#技术架构) · [快速开始](#快速开始) · [路线图](#路线图) · [开发指南](AGENTS.md)
+[线上站点](https://buct-sakura.cn) · [核心亮点](#v15-核心亮点) · [开放 API](#开放-api与多高校适配) · [技术架构](#技术架构) · [快速开始](#快速开始) · [贡献指南](CONTRIBUTING.md) · [开发指南](AGENTS.md)
+
+<br>
+
+<a href="https://buct-sakura.cn/open-api" title="点击探索视觉百花随机校园一图开放 API">
+  <img src="https://buct-sakura.cn/api/v1/open/random?format=svg&allow_fallback=true" alt="视觉百花实时随机一图动态卡片" width="620">
+</a>
+<br>
+<sub>↑ 实时取自 <code>GET https://buct-sakura.cn/api/v1/open/random?format=svg</code>，任何 GitHub README / 博客均可一键嵌入北化开源校园一图</sub>
 
 </div>
 
@@ -30,6 +39,22 @@
 > 作品为宣传任务服务，投稿要排队等管理员，原图被裁成统一比例，公开页面上作者露出的是学号。
 > 这一版把「先审后发」改成「作者自助发布」，把「统一裁切」改成「保留原始构图」，
 > 把「资产入库」改成「署名与授权随作品走」。
+
+## v1.5 核心亮点
+
+除了原生不裁切的四季瀑布流、光的一日与樱色光谱，平台现已完整交付「开源社区 + 视觉原生 AI Agent + 二次元共创」闭环：
+
+- **樱花 AI 创作工坊 2.0（`/create`）**：融合北化真实校园地标配方（如昌平 S 形深红横带曲面图书馆、樱花大道、镜湖、玉屏山）、6 种樱花二次元画风、四季/光影胶囊与 AI 提示词润色；生成草稿服务端直发（零二次上传流量），支持选择 CC 开源协议并一键投稿参与主题征集。
+- **校园实景 AI 二创 Remix & 血缘谱系**：对任何采用开源 CC 许可的校园实拍作品，VLM 自动拆解空间构图与建筑几何轮廓后发起二次元重绘；自动继承 `CC-BY-SA-4.0` 相同方式共享协议，并在详情页展示「原作 ↔ 二创」血缘联动卡片。
+- **Tool-Use 流式多模态检索 Agent（`/search`）**：基于 SSE 实时推送检索工具调用步骤，支持「文本追问 + `#1..#12` 视觉结果指代 + 5 色调色板 + 构图纵横比筛选」以及 **图 + 文混合多模态搜图**（上传参考图并叠加自然语言条件）。
+- **AI 摄影私教 & 配色灵感板**：作品详情页按需调用 VLM 结合真实 EXIF 参数给出构图/光影/色调建议与进阶提示，并提供 Pillow 毫秒级提取的 5 色 HEX 配色条（点击复制或一键寻找同色系作品）。
+- **校园主题征集（`/challenges`）**：开放限时主题摄影/AIGC 征集，实时按点赞数生成社区热度榜，支持管理员一键将优胜作品加推为 L1 社区精选。
+- **轻量社区 & 北化校园认证**：点赞、两级楼中楼评论、创作者关注与上新通知、一键收入我的专辑、`.buct.edu.cn` 邮箱校友认证徽章与作者旧作批量开源协议设置。
+
+## 开放 API 与多高校适配
+
+- **零鉴权随机一图 API（`/open-api`）**：`GET /api/v1/open/random` 支持 `format=svg|json|redirect`，按季节、光线时段、画幅与色板过滤开源 CC 作品，可直接嵌入个人博客、GitHub README 或校园应用。
+- **高校一键可配置化（`CAMPUS_CONFIG_PATH`）**：校区名录、真实地标视觉锚点、画风配方、十二番花信与校园邮箱白名单已抽离至 [`backend/app/config/campus.default.json`](backend/app/config/campus.default.json)。其他高校只需提供自定义 JSON 并设置 `CAMPUS_CONFIG_PATH`，即可零改代码拥有本校专属的「视觉百花」，详情见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 ## 为什么是「视觉百花」
 
@@ -286,8 +311,10 @@ cd backend && python -m pytest -q
 | 生产可靠性 | ✅ 就绪检查 `/health/ready`（DB 不可达 503）；每日 PG dump 在 s3/hybrid 下自动上传 COS；每 5 分钟可用性巡检（异常/恢复邮件告警）；HSTS 等安全响应头。2026-12-10 修复 hybrid 备份判定并清除两份误生成的本地热媒体包，源站磁盘余量由 2.5G 恢复至约 10G |
 | 本地验证 | ✅ 2026-12-10 Windows + uv/Python 3.12：最终后端 **459 passed**，前端 vue-tsc、生产构建及搜索可执行测试通过；真实 PostgreSQL 空库迁移、注册/登录/上传/审核/公开检索、真实百炼向量 Agent 检索及 Docker 全栈 readiness 均通过 |
 | 旧版单类型系统 | ✅ 摄影类型下可用，admin 后台保留 |
-| 模板专区 | ◻️ M6：S3 直传 + LibreOffice 预览 + 字体清单 |
-| 开源 v1.0 | ◻️ M7：凭据轮换、git 历史清洗、CI、LICENSE |
+| 社区与开源生态（v1.2–v1.5） | ✅ CC0/CC-BY/CC-BY-SA/BUCT-NC 开放许可、5 色灵感调色板、随机一图公开 API（SVG/JSON/302）、点赞/评论/关注/上新通知、北化邮箱认证徽章、作者一键批量开源旧作、存量数据自动激活 |
+| 视觉原生 AI Agent（v1.3–v1.5） | ✅ Tool-Use SSE 多模态流式检索 + 图+文混合搜图、VLM+EXIF 摄影私教、AI 创作工坊 2.0（校园地标/画风/季节光影配方 + VLM 空间构图锚定实景二创 Remix + 血缘谱系）、校园主题征集与热度榜 |
+| 开源 v1.0 门面与多高校适配 | ✅ MIT 协议 [`LICENSE`](LICENSE)、[`CONTRIBUTING.md`](CONTRIBUTING.md)、[`SECURITY.md`](SECURITY.md)、Gitleaks 密钥扫描 CI、`CAMPUS_CONFIG_PATH` 外置高校配置 |
+| 模板专区 | ◻️ M6：S3 直传 + 预览 + 字体清单 |
 
 已具备的后端能力：上传与批量导入、Agent 审核（`/api/v1/admin/moderation/*`）、
 Agent 检索（`/api/v1/search?mode=agent|fast` + facets/suggest/traces）、taxonomy 多维分类、
@@ -370,8 +397,8 @@ M0 的 `works` 基表重构与 M6（模板）仍待做；M7 的"一键起"已由
 
 ## 许可证
 
-代码许可证待定（AGPL-3.0 或 MIT，见路线图 M7）。
-摄影与插画素材依各自作者所选协议，见 [`design/assets/credits.json`](design/assets/credits.json) 与页面署名。
+本项目源代码基于 **[MIT License](LICENSE)** 开源发布。
+平台托管与展示的摄影、插画与 AI 生成作品版权归各自创作者所有，遵循作品页面标注的 Creative Commons（`CC0` / `CC-BY-4.0` / `CC-BY-SA-4.0`）或校园非商用授权协议；原型占位素材署名见 [`design/assets/credits.json`](design/assets/credits.json)。
 
 ## 第三方素材
 
