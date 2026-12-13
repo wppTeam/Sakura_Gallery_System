@@ -4,7 +4,7 @@ title = "Sakura Gallery Gitleaks Config"
 useDefault = true
 
 [[allowlists]]
-description = "Allow example templates, test fixtures, and CI dummy values"
+description = "Allow example templates, test fixtures, and CI config"
 paths = [
   '''^\.github/workflows/ci\.yml$''',
   '''\.env(\.[a-z0-9_-]+)?\.example$''',
@@ -12,16 +12,14 @@ paths = [
   '''^frontend/src/.*\.test\.ts$''',
   '''^design/assets/''',
 ]
-stopwords = [
-  "YOUR_TOKEN",
-  "minio secret key",
-  "ci_test_password",
-  "ci-only-not-a-secret",
-  "your-strong-password",
-  "change-me",
-]
+
+[[allowlists]]
+description = "Allow documented placeholder tokens in markdown guides"
 regexTarget = "line"
 regexes = [
   '''Bearer YOUR_TOKEN''',
-  '''<minio secret key>''',
+  '''<minio[- ]secret[- ]key>''',
+  '''ci_test_password''',
+  '''ci-only-not-a-secret''',
+  '''your-strong-password''',
 ]
