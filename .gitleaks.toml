@@ -3,7 +3,7 @@ title = "Sakura Gallery Gitleaks Config"
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Allow example templates, test fixtures, and CI dummy values"
 paths = [
   '''^\.github/workflows/ci\.yml$''',
@@ -12,11 +12,16 @@ paths = [
   '''^frontend/src/.*\.test\.ts$''',
   '''^design/assets/''',
 ]
+stopwords = [
+  "YOUR_TOKEN",
+  "minio secret key",
+  "ci_test_password",
+  "ci-only-not-a-secret",
+  "your-strong-password",
+  "change-me",
+]
+regexTarget = "line"
 regexes = [
-  '''ci_test_password''',
-  '''ci-only-not-a-secret''',
-  '''your-strong-password''',
-  '''change-me''',
   '''Bearer YOUR_TOKEN''',
   '''<minio secret key>''',
 ]
