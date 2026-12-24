@@ -581,12 +581,12 @@ async function loadSpectrum() {
 /* ---------- 进行中主题征集 ---------- */
 const activeChallenges = ref<ChallengeSummary[]>([])
 
-/** 按标题/文案判断是否为 AI / Remix 类征集，决定首页 CTA 入口与文案 */
+/** 按标题/副标题/slug 判断是否为 AI / Remix 类征集，避免通用描述词误判纯摄影征集 */
 function isAiChallenge(ch: ChallengeSummary): boolean {
-  const text = [ch.title, ch.subtitle, ch.description, ch.rules, ch.slug]
+  const text = [ch.title, ch.subtitle, ch.slug]
     .filter(Boolean)
     .join(' ')
-  return /AI|AIGC|Remix|二创|重绘|工坊|二次元/i.test(text)
+  return /\b(?:ai|aigc|remix)\b|二创|重绘|AI\s*工坊|生图/i.test(text)
 }
 
 function challengePrimaryTo(ch: ChallengeSummary): string {

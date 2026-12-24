@@ -43,6 +43,22 @@ TOOL_AGENT_OPERATION = "agent_search.tool_loop"
 TOOL_AGENT_TIMEOUT_SECONDS = 12.0
 
 _REF_PATTERN = re.compile(r"#(\d{1,2})")
+_RAW_TOOL_MARKUP_PATTERNS = (
+    re.compile(r"<[｜|]DSML[｜|].*</[｜|]DSML[｜|][^>]*>", re.DOTALL | re.IGNORECASE),
+    re.compile(r"</?[｜|]DSML[｜|][^>]*>", re.IGNORECASE),
+    re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL | re.IGNORECASE),
+    re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE),
+)
+
+
+def _sanitize_model_explanation(text: str | None) -> str:
+    """剥离模型偶发泄露的原始工具调用/思维链标签，避免展示给终端用户。"""
+    if not text:
+        return ""
+    cleaned = text
+    for pattern in _RAW_TOOL_MARKUP_PATTERNS:
+        cleaned = pattern.sub("", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 SEARCH_TOOLS: list[dict[str, Any]] = [
     {
@@ -538,7 +554,7 @@ async def stream_tool_agent_search(
             )
             messages.append(turn.assistant_message)
             if not turn.tool_calls:
-                final_explanation = (turn.content or "").strip()
+                final_explanation = _sanitize_model_explanation(turn.content)
                 break
 
             for call in turn.tool_calls[:3]:
