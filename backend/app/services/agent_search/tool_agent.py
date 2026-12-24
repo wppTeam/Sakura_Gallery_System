@@ -343,7 +343,8 @@ async def _exec_hybrid_probe_search(
                 lh.match_reason = build_match_reason(lh, terms)
         _merge_hits(bucket, lex_hits, weight=0.85)
 
-    ranked = _rank_bucket(bucket, limit)
+    # 保留完整候选页供调用方切片；total 必须是切片前的候选数。
+    ranked = _rank_bucket(bucket, len(bucket))
     probe_palette = getattr(probe, "palette_key", None) or getattr(probe, "palette", None)
     step = SearchStep(
         tool="visual_hybrid",
@@ -425,9 +426,8 @@ async def stream_tool_agent_search(
                 usage_store=_ModelUsageStore(session_factory),
                 query=clean_query,
                 filters=explicit_filters,
-                limit=limit,
+                limit=offset + limit,
             )
-            _merge_hits(bucket, hybrid_hits, weight=1.2)
             step_dict = step.to_dict()
             steps_log.append(step_dict)
             yield {
@@ -438,17 +438,18 @@ async def stream_tool_agent_search(
                     "probe": probe_meta,
                 },
             }
-            ranked = _rank_bucket(bucket, limit)
+            total = len(hybrid_hits)
+            ranked = hybrid_hits[offset : offset + limit]
             explanation = (
                 f"已根据你上传的参考图"
                 + (f"并结合「{clean_query}」" if clean_query else "")
-                + f"，为你找到 {len(ranked)} 件构图与氛围相近的作品。"
+                + f"，为你找到 {total} 件构图与氛围相近的作品。"
             )
             yield {
                 "event": "results",
                 "data": {
                     "hits": ranked,
-                    "total": len(ranked),
+                    "total": total,
                     "explanation": explanation,
                     "steps": steps_log,
                     "search_mode": "agent_hybrid",

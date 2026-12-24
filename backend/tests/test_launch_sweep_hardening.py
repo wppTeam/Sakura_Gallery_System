@@ -477,6 +477,75 @@ def test_account_deletion_commits_before_threaded_file_cleanup(hardening_env, mo
     assert stats["generation_files"] == 1
 
 
+@pytest.mark.asyncio
+async def test_startup_activation_lock_uses_dedicated_connection(monkeypatch):
+    events = []
+
+    class LockConnection:
+        async def scalar(self, _statement, params):
+            events.append(("lock", params["key"]))
+            return True
+
+        async def execute(self, _statement, params):
+            events.append(("unlock", params["key"]))
+
+        async def commit(self):
+            events.append("unlock_commit")
+
+    class LockContext:
+        async def __aenter__(self):
+            events.append("lock_connect")
+            return LockConnection()
+
+        async def __aexit__(self, *_args):
+            events.append("lock_close")
+
+    class BusinessSession:
+        async def __aenter__(self):
+            events.append("business_enter")
+            return self
+
+        async def __aexit__(self, *_args):
+            events.append("business_exit")
+
+    async def fake_licenses(_db):
+        events.append("licenses")
+        return 0
+
+    async def fake_challenges(_db):
+        events.append("challenges")
+        return 0
+
+    async def fake_backfill(_db, *, limit):
+        assert limit == 30
+        return 0, 0
+
+    monkeypatch.setattr(launch_activation.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(
+        launch_activation,
+        "engine",
+        SimpleNamespace(
+            dialect=SimpleNamespace(name="postgresql"),
+            connect=LockContext,
+        ),
+    )
+    monkeypatch.setattr(launch_activation, "AsyncSessionLocal", BusinessSession)
+    monkeypatch.setattr(launch_activation, "activate_admin_seed_licenses", fake_licenses)
+    monkeypatch.setattr(launch_activation, "ensure_inaugural_challenges", fake_challenges)
+    monkeypatch.setattr(launch_activation, "backfill_palettes_batch", fake_backfill)
+
+    await launch_activation.run_startup_activation_background()
+
+    assert events[:2] == ["lock_connect", ("lock", launch_activation._ACTIVATION_LOCK_KEY)]
+    assert events[-3:] == [
+        ("unlock", launch_activation._ACTIVATION_LOCK_KEY),
+        "unlock_commit",
+        "lock_close",
+    ]
+    assert events.index("licenses") < events.index(("unlock", launch_activation._ACTIVATION_LOCK_KEY))
+    assert "business_enter" in events and "business_exit" in events
+
+
 def test_palette_read_failure_remains_retryable(hardening_env, monkeypatch):
     class _UnavailableStorage:
         def read_bytes(self, _key):

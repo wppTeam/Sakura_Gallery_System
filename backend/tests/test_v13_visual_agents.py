@@ -25,6 +25,9 @@ from app.models.moderation import ModerationReview
 from app.models.photo import Photo
 from app.models.user import User
 from app.services.ai_client import AIJSONResult, AIToolCall, AIToolTurnResult
+from app.services.agent_search import tool_agent
+from app.services.agent_search.types import SearchStep
+from app.services.lexical_search import SearchHit
 from app.services.storage import LocalStorageBackend
 
 
@@ -219,6 +222,45 @@ def test_c9a_tool_use_sse_search_and_hybrid_probe(env):
     hybrid_res = next(d for name, d in hybrid_events if name == "results")
     assert hybrid_res["search_mode"] == "agent_hybrid"
     assert len(hybrid_res["results"]) >= 1
+
+
+def test_hybrid_probe_stream_applies_offset_and_preserves_total(monkeypatch):
+    hits = [SearchHit(photo_id=f"photo-{index}", score=1.0 - index * 0.1) for index in range(5)]
+    captured = {}
+
+    async def fake_hybrid(_db, *, limit, **_kwargs):
+        captured["limit"] = limit
+        return hits, {}, SearchStep(tool="visual_hybrid", result_count=len(hits))
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def commit(self):
+            return None
+
+    monkeypatch.setattr(tool_agent, "_exec_hybrid_probe_search", fake_hybrid)
+
+    async def collect_events():
+        return [
+            event
+            async for event in tool_agent.stream_tool_agent_search(
+                Session,
+                query="樱花",
+                probe_bytes=b"probe",
+                limit=2,
+                offset=2,
+            )
+        ]
+
+    events = asyncio.run(collect_events())
+    result = next(event["data"] for event in events if event["event"] == "results")
+    assert captured["limit"] == 4
+    assert result["total"] == 5
+    assert [hit.photo_id for hit in result["hits"]] == ["photo-2", "photo-3"]
 
 
 def test_c9b_contact_sheet_curation_and_visual_escalation_and_agreement(env):

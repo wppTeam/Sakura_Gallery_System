@@ -2,7 +2,7 @@
 """视觉百花 · 线上可用性与备份巡检（宿主仅标准库）
 
 检查项：
-  1) GET /healthz           → 200 且 {"status":"healthy"}
+  1) GET /health/ready      → 200，status=ready 且 checks.database=true
   2) GET /api/v1/photos/public?limit=1 → 200 且 JSON 可解析
   3) GET /sitemap.xml       → 200 且包含 <urlset
   4) 可选：本地磁盘水位、本地最新 PG dump 年龄
@@ -207,12 +207,19 @@ def check_once() -> list[str]:
     errors: list[str] = []
 
     try:
-        status, body = http_get("/healthz")
-        # nginx 的 /healthz 是静态 200，不需要匹配正文；后端存活由下面的 API 检查覆盖
-        if status != 200:
-            errors.append(f"/healthz 异常: HTTP {status} body={body[:120]}")
+        status, body = http_get("/health/ready")
+        payload = json.loads(body)
+        checks = payload.get("checks") if isinstance(payload, dict) else None
+        if (
+            status != 200
+            or not isinstance(payload, dict)
+            or payload.get("status") != "ready"
+            or not isinstance(checks, dict)
+            or checks.get("database") is not True
+        ):
+            errors.append(f"/health/ready 异常: HTTP {status} body={body[:120]}")
     except Exception as exc:
-        errors.append(f"/healthz 请求失败: {exc}")
+        errors.append(f"/health/ready 请求失败: {exc}")
 
     try:
         status, body = http_get("/api/v1/photos/public?limit=1")

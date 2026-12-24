@@ -17,6 +17,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.rate_limit import limiter
 from app.core.deps import (
     get_current_admin_user,
     get_current_auditor_user,
@@ -68,8 +69,6 @@ from app.services import privacy
 from app.services import upload_preflight as preflight_service
 from app.services.visual_similarity import find_similar_photos
 from app.services.photo_navigation import get_neighbors
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from starlette.concurrency import run_in_threadpool
 
 from app.services.moderation_worker import enqueue_moderation
@@ -87,9 +86,7 @@ from app.services.notification import notify_user as send_notification
 
 settings = get_settings()
 
-# 申诉提交限流：防止刷接口（同一作者同一作品另有 pending 唯一约束兜底）。
-_appeal_limiter = Limiter(key_func=get_remote_address)
-_preflight_limiter = Limiter(key_func=get_remote_address)
+# 申诉与预审限流共用应用级 Limiter；申诉另有 pending 唯一约束兜底。
 
 
 # 进程内上传处理信号量：每 worker 同时只处理 N 张原图（见 settings.UPLOAD_PROCESS_CONCURRENCY）。
@@ -739,7 +736,7 @@ async def list_public_photos(
 
 
 @router.post("/interpret-search", response_model=SearchInterpretResponse)
-@_preflight_limiter.limit("30/minute")
+@limiter.limit("30/minute")
 async def interpret_search(
     request: Request,
     payload: SearchInterpretRequest,
@@ -1018,7 +1015,7 @@ async def download_photo(
 
 
 @router.post("/preflight", response_model=UploadPreflightResponse)
-@_preflight_limiter.limit("60/10minute")
+@limiter.limit("60/10minute")
 async def preflight_photo(
     request: Request,
     file: UploadFile = File(..., description="浏览器生成的小尺寸预览图"),
@@ -1491,7 +1488,7 @@ def _neighbor_item(photo: Photo) -> PhotoNeighborItem:
     status_code=status.HTTP_201_CREATED,
     summary="对被驳回的作品申请复核",
 )
-@_appeal_limiter.limit("5/hour")
+@limiter.limit("5/hour")
 async def create_photo_appeal(
     photo_id: str,
     payload: AppealCreate,
@@ -2029,7 +2026,7 @@ async def remove_photo_classification_post(
 
 
 @router.post("/{photo_id}/ai-analysis", response_model=AIAnalysisTaskResponse, status_code=status.HTTP_202_ACCEPTED)
-@_preflight_limiter.limit("10/minute")
+@limiter.limit("10/minute")
 async def create_photo_ai_analysis(
     request: Request,
     photo_id: str,

@@ -22,14 +22,13 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.core.deps import get_current_admin_user, get_db
+from app.core.rate_limit import limiter
 from app.crud import photo as photo_crud
 from app.models.photo import Photo
 from app.models.search_trace import AgentSearchTrace
@@ -56,8 +55,7 @@ settings = get_settings()
 
 router = APIRouter()
 
-# 以图搜图是公开端点，按 IP 限流，避免被当成免费的图片识别/抓取接口。
-limiter = Limiter(key_func=get_remote_address)
+# 以图搜图等公开端点共用应用级限流器。
 
 # 旧端点保留的结构化筛选参数（→ filters）
 _TAXONOMY_QUERY_KEYS = (

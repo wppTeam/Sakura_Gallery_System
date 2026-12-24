@@ -10,6 +10,7 @@
     "test:search": "node --experimental-strip-types --test tests/searchExperience.test.mjs",
     "test:admin-media": "node --experimental-strip-types --test tests/adminMedia.test.mjs",
     "test:upload": "node --experimental-strip-types --test tests/uploadMetadata.test.mjs tests/uploadLifecycle.test.mjs",
+    "test:core": "node --experimental-strip-types --test tests/launchCoreLogic.test.mjs",
     "preview": "vite preview"
   },
   "devDependencies": {

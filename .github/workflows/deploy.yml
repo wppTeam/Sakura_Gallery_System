@@ -88,9 +88,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: inputs.image_tag == ''
         with:
           name: frontend-dist
           path: frontend/dist
+      - name: extract frontend dist from rollback image
+        if: inputs.image_tag != ''
+        env:
+          TAG: ${{ inputs.image_tag }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid TAG: only letters, digits, dot, underscore and hyphen are allowed" >&2
+            exit 1
+          fi
+          printf '%s' "$ACR_PASSWORD" | docker login "$REGISTRY" --username "$ACR_USERNAME" --password-stdin
+          IMG="$REGISTRY/$NS/sakura-gallery-frontend:$TAG"
+          docker pull "$IMG"
+          mkdir -p frontend/dist
+          trap 'docker rm -f tmp_fe >/dev/null 2>&1 || true' EXIT
+          docker create --name tmp_fe "$IMG"
+          docker cp tmp_fe:/usr/share/nginx/html/. frontend/dist
+          docker rm tmp_fe
+          trap - EXIT
       - name: pull + compose up on server
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
@@ -139,9 +161,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: inputs.image_tag == ''
         with:
           name: frontend-dist
           path: frontend/dist
+      - name: extract frontend dist from rollback image
+        if: inputs.image_tag != ''
+        env:
+          TAG: ${{ inputs.image_tag }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid TAG: only letters, digits, dot, underscore and hyphen are allowed" >&2
+            exit 1
+          fi
+          printf '%s' "$ACR_PASSWORD" | docker login "$REGISTRY" --username "$ACR_USERNAME" --password-stdin
+          IMG="$REGISTRY/$NS/sakura-gallery-frontend:$TAG"
+          docker pull "$IMG"
+          mkdir -p frontend/dist
+          trap 'docker rm -f tmp_fe >/dev/null 2>&1 || true' EXIT
+          docker create --name tmp_fe "$IMG"
+          docker cp tmp_fe:/usr/share/nginx/html/. frontend/dist
+          docker rm tmp_fe
+          trap - EXIT
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

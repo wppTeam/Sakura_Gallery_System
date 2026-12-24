@@ -32,14 +32,13 @@ from fastapi import (
     status,
 )
 from fastapi.responses import FileResponse
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.core.deps import get_current_active_user, get_db, get_optional_current_user
+from app.core.rate_limit import limiter
 from app.services.privacy import is_sensitive
 from app.services.photo_assets import delete_photo_assets
 from app.models.aigc_generation import AIGCGeneration
@@ -79,7 +78,6 @@ settings = get_settings()
 
 router = APIRouter()
 lineage_router = APIRouter()
-limiter = Limiter(key_func=get_remote_address)
 
 REMIX_PRESETS: dict[str, dict[str, str]] = {
     "anime": {
