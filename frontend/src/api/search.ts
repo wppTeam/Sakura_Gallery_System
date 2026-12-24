@@ -1,3 +1,5 @@
+import { getAccessToken } from '../utils/authToken'
+import { resolveAuthorName } from '../utils/author'
 /**
  * 检索 API
  *
@@ -297,11 +299,12 @@ function normalizeWork(raw: unknown): SearchWork | null {
   )
 
   const uploader = firstRecord(provider.uploader, provider.user, provider.author_obj)
-  const author = firstString(
-    provider.author, provider.username, provider.uploader_name, provider.uploader_username,
-    uploader?.username, uploader?.display_name, uploader?.name,
-    outer.author, outer.username,
-  )
+  const author = resolveAuthorName({
+    author: firstString(provider.author, outer.author),
+    uploader_display_name: firstString(provider.uploader_display_name, outer.uploader_display_name, uploader?.display_name),
+    uploader_name: firstString(provider.uploader_name, outer.uploader_name),
+    uploader_username: firstString(provider.uploader_username, outer.uploader_username, uploader?.username, provider.username, outer.username),
+  })
 
   const tagsSource = provider.tags ?? outer.tags
   const classifications = firstRecord(provider.classifications) ?? {}
@@ -693,7 +696,7 @@ export async function streamAgentSearch(
 ): Promise<AgentSearchResult> {
   const baseUrl = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
   const url = `${baseUrl}/api/v1/search/agent/stream`
-  const token = localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token')
+  const token = getAccessToken()
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = `Bearer ${token}`
 
@@ -757,6 +760,9 @@ export async function streamAgentSearch(
       if (isRecord(raw)) parsed = raw
     } catch {
       return
+    }
+    if (eventName === 'error') {
+      throw new Error(firstString(parsed?.message) || '流式检索失败，请稍后重试')
     }
     if (!parsed) return
     if (eventName === 'step' && options.onStep) {

@@ -32,6 +32,9 @@ const emit = defineEmits<{
 const expanded = ref(false)
 
 const TOOL_LABELS: Record<string, string> = {
+  visual_similar: '相似图片检索',
+  visual_hybrid: '图文混合检索',
+  facet_filter: '分面筛选',
   planner: '意图解析',
   lexical_search: '关键词检索',
   lexical_search_relaxed: '放宽关键词检索',
@@ -47,6 +50,8 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 const MODE_LABELS: Record<string, string> = {
+  agent_tools: '智能工具检索',
+  agent_hybrid: '智能混合检索',
   agent: 'Agent 智能检索',
   fast: '快速检索',
   keyword: '关键词检索',
