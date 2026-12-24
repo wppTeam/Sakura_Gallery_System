@@ -39,7 +39,7 @@ class Collection(Base):
     description = Column(Text)
     # 封面作品（可空；为空时取专题内第一张公开作品）
     cover_photo_id = Column(String(36), ForeignKey("photos.id", ondelete="SET NULL"), nullable=True)
-    kind = Column(String(20), nullable=False, default="editorial", server_default="editorial")
+    kind = Column(String(20), nullable=False, default="editorial", server_default="editorial", index=True)
     owner_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     visibility = Column(String(20), nullable=False, default="public", server_default="public")
     status = Column(String(20), nullable=False, default="published", server_default="published")

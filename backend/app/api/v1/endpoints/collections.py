@@ -13,14 +13,13 @@ import uuid
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status as http_status
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.endpoints.photos import serialize_photo
 from app.crud import photo as photo_crud
-from app.core.deps import get_current_user, get_db
+from app.core.deps import get_current_active_user, get_db
+from app.core.rate_limit import limiter
 from app.crud.photo import _photo_with_relations
 from app.models import Collection, CollectionPhoto, Photo, User
 from app.schemas.collection import (
@@ -48,7 +47,6 @@ from app.services.light_of_day import LIGHT_PERIODS
 from app.services.spectrum import PALETTES, SPECTRUM_SLUGS
 
 logger = logging.getLogger(__name__)
-limiter = Limiter(key_func=get_remote_address)
 router = APIRouter()
 
 _MAX_LIMIT = 50
@@ -447,7 +445,7 @@ async def list_light_periods(
 async def assist_collection(
     request: Request,
     payload: CuratorAssistRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> CuratorAssistResponse:
     """把作者的一句话主题 + 自己已通过作品的紧凑目录交给文本模型，返回可编辑的专辑提案。
@@ -500,7 +498,7 @@ async def assist_collection(
 
 @router.get("/mine", response_model=CollectionMineResponse)
 async def list_my_collections(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionMineResponse:
     """我的专辑（含草稿），按最近更新排序。"""
@@ -548,7 +546,7 @@ async def list_my_collections(
 @router.post("", response_model=CollectionDetail, status_code=http_status.HTTP_201_CREATED)
 async def create_user_collection(
     payload: CollectionCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionDetail:
     """新建「作者手账」专辑；用户自建无需管理员批准（AGENTS.md §4）。"""
@@ -592,7 +590,7 @@ async def create_user_collection(
 @router.get("/{collection_id}/manage", response_model=CollectionDetail)
 async def get_managed_collection(
     collection_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionDetail:
     """编辑页读取：含未审核作品，仅作者或管理员可用。"""
@@ -604,7 +602,7 @@ async def get_managed_collection(
 async def update_user_collection(
     collection_id: str,
     payload: CollectionUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionDetail:
     collection = await _get_owned_collection(db, collection_id, current_user)
@@ -644,7 +642,7 @@ async def update_user_collection(
 async def replace_collection_photos(
     collection_id: str,
     payload: CollectionPhotosUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionDetail:
     """整体替换专辑作品并保序；只能放本人已审核作品。"""
@@ -689,7 +687,7 @@ async def replace_collection_photos(
 @router.delete("/{collection_id}")
 async def delete_user_collection(
     collection_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     collection = await _get_owned_collection(db, collection_id, current_user)
@@ -712,7 +710,7 @@ async def delete_user_collection(
 async def add_single_photo_to_collection(
     collection_id: str,
     photo_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """详情页「收入我的专辑」快捷入口（幂等：已在专辑内直接返回 added=False）。"""
@@ -808,7 +806,9 @@ async def list_collections_for_photo(
             .where(
                 CollectionPhoto.photo_id == photo_id,
                 Photo.status == "approved",
+                or_(Photo.privacy_level.is_(None), Photo.privacy_level != "sensitive"),
                 Collection.status == "published",
+
                 Collection.visibility == "public",
             )
             .order_by(Collection.sort_order.asc())

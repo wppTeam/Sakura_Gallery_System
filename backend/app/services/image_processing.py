@@ -31,7 +31,11 @@ from PIL.ExifTags import TAGS
 
 from app.core.config import get_settings
 
+# 放行高像素相机原图，同时在解码前拦截异常解压炸弹。
+Image.MAX_IMAGE_PIXELS = 80_000_000
+
 settings = get_settings()
+
 
 # 缩略图：前端瀑布流卡片使用，长边 640 足够 2x 屏
 THUMBNAIL_LONG_EDGE = 640

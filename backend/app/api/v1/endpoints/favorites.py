@@ -4,6 +4,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.endpoints.community import _get_accessible_photo
 from app.core.deps import get_current_active_user, get_db
 from app.crud import favorite as fav_crud
 from app.crud import photo as photo_crud
@@ -24,9 +25,7 @@ async def toggle_favorite(
     - 如果未收藏，则收藏
     - 如果已收藏，则取消收藏
     """
-    photo = await photo_crud.get_photo(db, photo_id)
-    if not photo:
-        raise HTTPException(status_code=404, detail="照片不存在")
+    await _get_accessible_photo(db, photo_id, current_user)
 
     is_now_favorited = await fav_crud.toggle_favorite(db, current_user.id, photo_id)
     await db.commit()
@@ -45,7 +44,9 @@ async def get_favorite_status(
     current_user: User = Depends(get_current_active_user),
 ):
     """获取照片收藏状态"""
+    await _get_accessible_photo(db, photo_id, current_user)
     is_fav = await fav_crud.is_favorited(db, current_user.id, photo_id)
+
     count = await fav_crud.get_photo_favorite_count(db, photo_id)
     return {"favorited": is_fav, "favorite_count": count}
 

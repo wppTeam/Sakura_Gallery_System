@@ -2,6 +2,7 @@
 Storage backends for local filesystem and S3-compatible object storage.
 """
 import logging
+import shlex
 import threading
 import time
 from collections import OrderedDict
@@ -15,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional, Iterable
 
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
@@ -41,6 +42,10 @@ class PersistedMedia:
     #                      "jpeg": "variants/{id}_320.jpg",
     #                      "width": 320, "height": 213}, ... }
     variants: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+
+_ALLOWED_UPLOAD_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif"}
+_UPLOAD_CHUNK_SIZE = 1024 * 1024
 
 
 _MEDIA_TYPE_BY_SUFFIX = {
@@ -82,8 +87,10 @@ def _s3_extra_args(object_key: str) -> Dict[str, Any]:
 
 
 def generate_unique_filename(original_filename: str) -> tuple[str, str]:
-    """Generate a stable UUID identifier and preserve extension."""
-    file_extension = Path(original_filename).suffix.lower()
+    """Generate a stable UUID identifier and retain only an allowed suffix."""
+    file_extension = Path(original_filename or "").suffix.lower()
+    if file_extension not in _ALLOWED_UPLOAD_SUFFIXES:
+        file_extension = ".bin"
     uuid_str = str(uuid.uuid4())
     return uuid_str, file_extension
 
@@ -101,15 +108,23 @@ def ensure_upload_dirs() -> tuple[str, str]:
 
 
 async def save_upload_file(upload_file: UploadFile, destination: str) -> str:
-    """Save uploaded file to a temporary or final destination."""
+    """Save at most MAX_UPLOAD_SIZE bytes and remove partial files on failure."""
     def _write() -> None:
+        written = 0
         with open(destination, "wb") as buffer:
-            shutil.copyfileobj(upload_file.file, buffer)
+            while chunk := upload_file.file.read(_UPLOAD_CHUNK_SIZE):
+                written += len(chunk)
+                if written > settings.MAX_UPLOAD_SIZE:
+                    raise HTTPException(status_code=413, detail="上传文件超过大小限制")
+                buffer.write(chunk)
 
     try:
-        # 20MB 同步写盘放线程池，避免阻塞事件循环（2c4g 单 worker）。
+        # 分块同步写盘放线程池，避免阻塞事件循环（2c4g 单 worker）。
         await run_in_threadpool(_write)
         return destination
+    except Exception:
+        Path(destination).unlink(missing_ok=True)
+        raise
     finally:
         upload_file.file.close()
 
@@ -120,7 +135,11 @@ async def stage_photo_upload(upload_file: UploadFile) -> tuple[str, str, str, st
     temp_dir = tempfile.mkdtemp(prefix="buct-media-upload-")
     original_filename = f"{photo_uuid}{file_extension}"
     staged_original_path = os.path.join(temp_dir, original_filename)
-    await save_upload_file(upload_file, staged_original_path)
+    try:
+        await save_upload_file(upload_file, staged_original_path)
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
     return photo_uuid, staged_original_path, upload_file.filename, file_extension
 
 
@@ -417,7 +436,7 @@ class S3StorageBackend(StorageBackend):
         """Upload a local file to MinIO via SSH + mc pipe."""
         self._require_ssh_fallback()
         import subprocess
-        cmd = f"mc pipe local/{self.bucket}/{key}"
+        cmd = f"mc pipe {shlex.quote(f'local/{self.bucket}/{key}')}"
         with open(local_path, "rb") as fh:
             proc = subprocess.run(
                 ["ssh", f"{self._ssh_user}@{self._ssh_host}", cmd],
@@ -433,7 +452,8 @@ class S3StorageBackend(StorageBackend):
         """Delete an object from MinIO via SSH + mc rm."""
         self._require_ssh_fallback()
         import subprocess
-        cmd = f"mc rm local/{self.bucket}/{key}"
+        cmd = f"mc rm {shlex.quote(f'local/{self.bucket}/{key}')}"
+
         proc = subprocess.run(
             ["ssh", f"{self._ssh_user}@{self._ssh_host}", cmd],
             capture_output=True,
