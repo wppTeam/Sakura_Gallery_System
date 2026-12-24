@@ -174,6 +174,35 @@ def test_remote_check_requires_running_backend(monkeypatch):
     assert uptime.check_remote_pg_dump() == ["远端 PG 备份检查失败: backend 容器未运行"]
 
 
+@pytest.mark.parametrize(
+    ("response", "should_fail"),
+    [
+        ((200, '{"status":"ready","checks":{"database":true}}'), False),
+        ((200, '<!doctype html><title>SPA</title>'), True),
+        ((200, '{"status":"ready","checks":{"database":false}}'), True),
+        ((200, '{"status":"not_ready","checks":{"database":true}}'), True),
+        ((503, '{"status":"ready","checks":{"database":true}}'), True),
+    ],
+)
+def test_readiness_requires_ready_json_and_database(monkeypatch, response, should_fail):
+    monkeypatch.setattr(uptime, "DISK_MAX_PERCENT", "")
+    monkeypatch.setattr(uptime, "PG_DUMP_MAX_AGE_HOURS", "")
+    monkeypatch.setattr(uptime, "REMOTE_BACKUP_MAX_AGE_HOURS", "")
+
+    def fake_http_get(path):
+        if path == "/health/ready":
+            return response
+        if path.startswith("/api/v1/photos/public"):
+            return 200, "[]"
+        if path == "/sitemap.xml":
+            return 200, "<urlset></urlset>"
+        raise AssertionError(f"unexpected path: {path}")
+
+    monkeypatch.setattr(uptime, "http_get", fake_http_get)
+    errors = uptime.check_once()
+    assert any(error.startswith("/health/ready") for error in errors) is should_fail
+
+
 def test_operational_errors_reuse_alert_cooldown_and_recovery(monkeypatch, tmp_path):
     monkeypatch.setattr(uptime, "STATE_FILE", tmp_path / "state.json")
     monkeypatch.setattr(uptime.time, "sleep", lambda seconds: None)

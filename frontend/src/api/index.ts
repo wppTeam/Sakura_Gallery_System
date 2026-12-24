@@ -108,6 +108,7 @@ const request = _axiosInstance as unknown as RequestFn
 // Token 刷新状态管理
 // ────────────────────────────────────────────────────────────
 const refreshes = new Map<string, Promise<string>>()
+let refreshGeneration = 0
 
 function refreshSession(refresh: string): Promise<string> {
   const pending = refreshes.get(refresh)
@@ -118,6 +119,7 @@ function refreshSession(refresh: string): Promise<string> {
       if (!data.access_token || !data.refresh_token) throw new Error('登录已过期')
       if (getRefreshToken() !== refresh) throw new Error('会话已切换')
       setTokens(data.access_token, data.refresh_token)
+      refreshGeneration += 1
       return data.access_token
     })
     .finally(() => refreshes.delete(refresh))
@@ -163,7 +165,8 @@ async function expireSession() {
 
 // 请求拦截器
 _axiosInstance.interceptors.request.use(
-  (config: InternalAxiosRequestConfig) => {
+  (config: InternalAxiosRequestConfig & { _refreshGeneration?: number }) => {
+    config._refreshGeneration ??= refreshGeneration
     const token = getAccessToken()
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`
@@ -196,7 +199,11 @@ _axiosInstance.interceptors.response.use(
   },
   async (error: AxiosError<ApiError>) => {
     if (isCanceledRequest(error)) return Promise.reject(error)
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean; silentNotFound?: boolean }
+    const originalRequest = error.config as InternalAxiosRequestConfig & {
+      _retry?: boolean
+      _refreshGeneration?: number
+      silentNotFound?: boolean
+    }
     const { response } = error
     if (response?.status === 404 && originalRequest?.silentNotFound) return Promise.reject(error)
 
@@ -204,6 +211,19 @@ _axiosInstance.interceptors.response.use(
       const access = getAccessToken()
       const refresh = getRefreshToken()
       const sent = originalRequest?.headers?.Authorization
+      if (
+        originalRequest &&
+        !originalRequest._retry &&
+        sent &&
+        access &&
+        sent !== `Bearer ${access}` &&
+        originalRequest._refreshGeneration !== undefined &&
+        originalRequest._refreshGeneration < refreshGeneration
+      ) {
+        // 并发请求在刷新后才带着旧令牌返回 401：直接换代重试一次，不再重复刷新。
+        originalRequest._retry = true
+        return _axiosInstance(originalRequest)
+      }
       if (sent && sent !== `Bearer ${access}`) return Promise.reject(error)
       if (refresh && originalRequest && !originalRequest._retry && !originalRequest.url?.includes('/auth/refresh')) {
         originalRequest._retry = true

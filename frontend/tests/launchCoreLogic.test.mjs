@@ -135,6 +135,39 @@ test('并发 401 只刷新一次，重试使用新令牌并保留会话存储', 
   assert.equal(localStorage.getItem('auth_token'), null)
 })
 
+test('刷新成功后，旧令牌请求的迟到 401 用新令牌只重试一次', async t => {
+  tokens.setTokens('old', 'refresh', sessionStorage)
+  const post = t.mock.method(axios, 'post', async () => ({
+    data: { access_token: 'new', refresh_token: 'next' },
+  }))
+  let markLateStarted
+  const lateStarted = new Promise(resolve => { markLateStarted = resolve })
+  let releaseLate
+  const lateRelease = new Promise(resolve => { releaseLate = resolve })
+  let lateCalls = 0
+  const adapter = async config => {
+    if (config.url === '/late') {
+      lateCalls++
+      if (!config._retry) {
+        markLateStarted()
+        await lateRelease
+        throw { response: { status: 401 }, config }
+      }
+    } else if (!config._retry) {
+      throw { response: { status: 401 }, config }
+    }
+    return { status: 200, config, data: config.headers.Authorization }
+  }
+
+  const late = api.default.get('/late', { adapter })
+  await lateStarted
+  assert.equal(await api.default.get('/trigger', { adapter }), 'Bearer new')
+  releaseLate()
+  assert.equal(await late, 'Bearer new')
+  assert.equal(lateCalls, 2)
+  assert.equal(post.mock.callCount(), 1)
+})
+
 test('公开页过期清理会话，受保护页刷新失败携带完整返回地址', async t => {
   const redirects = []
   globalThis.testRouter = {

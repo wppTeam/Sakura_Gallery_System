@@ -85,4 +85,5 @@ jobs:
           npm run test:search
           npm run test:admin-media
           npm run test:upload
+          npm run test:core
           npm run build

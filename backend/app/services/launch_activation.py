@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import String, cast, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, engine
 from app.models.collection import Collection
 from app.models.photo import Photo
 from app.models.user import User
@@ -26,6 +26,8 @@ from app.services.spectrum import extract_palette_colors
 from app.services.storage import get_storage
 
 logger = logging.getLogger(__name__)
+
+_ACTIVATION_LOCK_KEY = 1400202613
 
 
 async def activate_admin_seed_licenses(
@@ -212,41 +214,52 @@ async def backfill_palettes_batch(
     return updated, skipped
 
 
+async def _run_startup_activation() -> None:
+    async with AsyncSessionLocal() as db:
+        lic_count = await activate_admin_seed_licenses(db)
+        ch_count = await ensure_inaugural_challenges(db)
+    if lic_count or ch_count:
+        logger.info(
+            "launch_activation: activated %d seed licenses, seeded %d inaugural challenges",
+            lic_count,
+            ch_count,
+        )
+
+    total_updated = 0
+    for _ in range(30):
+        async with AsyncSessionLocal() as db:
+            updated, skipped = await backfill_palettes_batch(db, limit=30)
+        total_updated += updated
+        if updated == 0 and skipped == 0:
+            break
+        await asyncio.sleep(1.5)
+    if total_updated:
+        logger.info("launch_activation: backfilled palette_colors for %d photos", total_updated)
+
+
 async def run_startup_activation_background() -> None:
     """应用启动后的低优先级一次性激活任务（绝不阻塞请求，2c4g 内存安全）。"""
     await asyncio.sleep(5.0)
     try:
-        # PG session advisory lock 跨 commit 保持，关闭会话自动释放；SQLite 单进程测试跳过。
-        async with AsyncSessionLocal() as lock_db:
-            bind = lock_db.bind
-            if bind is not None and bind.dialect.name == "postgresql":
-                acquired = await lock_db.scalar(
-                    text("SELECT pg_try_advisory_lock(:key)"), {"key": 1400202613}
+        if engine.dialect.name == "postgresql":
+            # session 级锁必须由独立物理连接持有；业务会话 commit 不会把它提前归池。
+            async with engine.connect() as lock_conn:
+                acquired = await lock_conn.scalar(
+                    text("SELECT pg_try_advisory_lock(:key)"), {"key": _ACTIVATION_LOCK_KEY}
                 )
                 if not acquired:
                     logger.info("launch_activation: another worker holds the startup lock")
                     return
-
-            lic_count = await activate_admin_seed_licenses(lock_db)
-            ch_count = await ensure_inaugural_challenges(lock_db)
-            if lic_count or ch_count:
-                logger.info(
-                    "launch_activation: activated %d seed licenses, seeded %d inaugural challenges",
-                    lic_count,
-                    ch_count,
-                )
-
-            # 分批温柔回填存量色板；锁会话保持打开，直至整轮激活结束。
-            total_updated = 0
-            for _ in range(30):
-                async with AsyncSessionLocal() as db:
-                    updated, skipped = await backfill_palettes_batch(db, limit=30)
-                total_updated += updated
-                if updated == 0 and skipped == 0:
-                    break
-                await asyncio.sleep(1.5)
-            if total_updated:
-                logger.info("launch_activation: backfilled palette_colors for %d photos", total_updated)
+                try:
+                    await _run_startup_activation()
+                finally:
+                    await lock_conn.execute(
+                        text("SELECT pg_advisory_unlock(:key)"), {"key": _ACTIVATION_LOCK_KEY}
+                    )
+                    await lock_conn.commit()
+        else:
+            # SQLite 单进程测试无需分布式锁。
+            await _run_startup_activation()
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001
