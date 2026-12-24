@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, Optional
 
@@ -30,7 +31,9 @@ from starlette.concurrency import run_in_threadpool
 from app.core.config import get_settings
 from app.core.deps import get_current_admin_user, get_db
 from app.crud import photo as photo_crud
+from app.models.photo import Photo
 from app.models.search_trace import AgentSearchTrace
+from app.models.user import User
 from app.models.tag import PhotoTag, Tag
 from app.services import lexical_search
 from app.services.agent_search import run_agent_search
@@ -229,6 +232,18 @@ def _collect_filters(
     return filters
 
 
+async def _fill_authors(db: AsyncSession, hits: list[SearchHit] | list[SearchPhotoResult]) -> None:
+    missing = {h.photo_id: h for h in hits if not (h.author or "").strip()}
+    if missing:
+        rows = await db.execute(
+            select(Photo.id, User.display_name, User.username)
+            .join(User, User.id == Photo.uploader_id)
+            .where(Photo.id.in_(missing), User.is_active.is_(True))
+        )
+        for pid, name, username in rows:
+            missing[pid].author = (name or "").strip() or username
+
+
 def _to_result_item(hit: SearchHit) -> SearchPhotoResult:
     # 对象存储模式下内联预签名直链：结果卡片的缩略图不再为每张图多走一次
     # 「API 307 → 对象存储」的隧道往返。
@@ -405,6 +420,7 @@ async def search_by_image(
         for hit in hits
     ]
 
+    await _fill_authors(db, results)
     spectrum = probe.exif_data.get("_spectrum")
     palette_key: Optional[str] = None
     palette_hex: Optional[str] = None
@@ -441,7 +457,9 @@ async def search_by_image(
 # ---- Endpoints ----
 
 @router.get("/search", response_model=SearchResponse, summary="Photo search (agent / fast)")
+@limiter.limit("30/minute", exempt_when=lambda request: request.query_params.get("mode") == "fast")
 async def search_photos(
+    request: Request,
     q: str = Query(..., min_length=1, max_length=500, description="Search query text"),
     mode: Literal["agent", "fast"] = Query(
         "agent", description="agent: 意图解析+检索+解释；fast: 纯词法确定性检索"
@@ -538,6 +556,7 @@ async def search_photos(
                 await db.rollback()
             except Exception:  # noqa: BLE001
                 pass
+    await _fill_authors(db, result.results)
     return _build_response(result)
 
 
@@ -548,7 +567,6 @@ async def search_photos(
 @limiter.limit("30/minute")
 async def search_agent_stream(
     request: Request,
-    db: AsyncSession = Depends(get_db),
 ):
     """同时支持 application/json 和 multipart/form-data（带可选参考图 image）。
 
@@ -629,10 +647,13 @@ async def search_agent_stream(
     def _sse(event_name: str, payload: dict[str, Any]) -> str:
         return f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
 
+    # get_db opens AsyncSessionLocal. Honour the app's SQLite/test override too.
+    session_factory = asynccontextmanager(request.app.dependency_overrides.get(get_db, get_db))
+
     async def event_generator():
         try:
             async for ev in stream_tool_agent_search(
-                db,
+                session_factory,
                 query=q,
                 filters=filters or None,
                 history=history or None,
@@ -644,6 +665,8 @@ async def search_agent_stream(
                 if ev["event"] == "results":
                     d = ev["data"]
                     hits = d.get("hits") or []
+                    async with session_factory() as db:
+                        await _fill_authors(db, hits)
                     facets_obj = d.get("facets")
                     intent_obj = d.get("intent")
                     resp_payload = SearchResponse(
@@ -667,20 +690,16 @@ async def search_agent_stream(
                     yield _sse("results", resp_payload)
                 else:
                     yield _sse(ev["event"], ev["data"])
-            try:
-                await db.commit()
-            except Exception:
-                await db.rollback()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("search_agent_stream failed: %s", exc, exc_info=True)
-            yield _sse("error", {"message": "检索服务暂时繁忙，请重试或切换极速模式"})
+            logger.warning("search_agent_stream failed: %s", type(exc).__name__)
+            yield _sse("error", {"message": "检索服务暂时繁忙，请重试或切换快速检索"})
             yield _sse("done", {"ok": False})
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },

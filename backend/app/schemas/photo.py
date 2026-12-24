@@ -33,7 +33,7 @@ class PhotoUpdate(BaseModel):
     category: Optional[str] = None
     campus: Optional[str] = None
     status: Optional[str] = None
-    license: Optional[str] = None
+    license: Optional[str] = Field(None, max_length=32)
     
     model_config = ConfigDict(extra='forbid')
 

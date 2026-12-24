@@ -98,8 +98,9 @@ openapi_tags = [
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期：启动时建表 + 启动内嵌审核、生图恢复与草稿清理 worker。"""
-    await init_db()
-    logger.info("数据库表已同步")
+    if settings.DATABASE_URL.startswith("sqlite"):
+        await init_db()
+        logger.info("数据库表已同步")
 
     worker_task = None
     if settings.MODERATION_ENABLED and settings.MODERATION_WORKER_EMBEDDED:
@@ -147,8 +148,9 @@ app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
     debug=settings.DEBUG,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if settings.DEBUG else None,
+    openapi_url="/openapi.json" if settings.DEBUG else None,
+    redoc_url="/redoc" if settings.DEBUG else None,
     lifespan=lifespan,
     description=(
         "视觉北化 (Visual BUCT) - 北京化工大学媒体资源管理系统后端接口。\n\n"
@@ -364,6 +366,7 @@ async def sitemap_xml():
     entries: list[tuple[str, str | None]] = [
         (f"{base}/", None),
         (f"{base}/explore", None),
+        *((f"{base}/{path}", None) for path in ("aigc", "challenges", "spectrum", "creators", "open-api")),
         (f"{base}/collections", None),
     ]
     async with AsyncSessionLocal() as db:
