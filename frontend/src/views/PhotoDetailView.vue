@@ -9,7 +9,7 @@
         <div class="detail-crumb">
           <router-link class="crumb-link" to="/">首页</router-link>
           <span class="crumb-sep">/</span>
-          <router-link class="crumb-link" to="/gallery">作品广场</router-link>
+          <router-link class="crumb-link" to="/explore">作品广场</router-link>
           <span class="crumb-sep">/</span>
           <span class="crumb-current">{{ detail?.title || '作品详情' }}</span>
         </div>
@@ -144,7 +144,7 @@
             @toggle-favorite="toggleFavorite"
             @toggle-like="toggleLike"
             @open-frame-studio="frameStudioOpen = true"
-            @open-add-to-collection="openCollectModal"
+            @open-add-collection="openCollectModal"
           />
         </div>
 
@@ -494,6 +494,7 @@ async function openCollectModal() {
     const res = await fetchMyCollections()
     myCollections.value = res.items
   } catch {
+    collectOpen.value = false
     myCollections.value = []
   } finally {
     collectLoading.value = false
@@ -507,9 +508,8 @@ async function addToCollection(collectionId: string, title: string) {
     const res = await addPhotoToCollection(collectionId, detail.value.id)
     message.success(res.added ? `已收录进「${title}」` : `该作品已在「${title}」中`)
     collectOpen.value = false
-  } catch (err: unknown) {
-    const detailMsg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    message.error(detailMsg || '加入作品集失败（仅支持收录本人已发布作品）')
+  } catch {
+    // Axios 全局提示已展示后端原因，保留弹窗供重试。
   } finally {
     collectBusyId.value = null
   }
@@ -594,7 +594,7 @@ async function toggleFavorite() {
 
 function goBack() {
   if (window.history.length > 1) router.back()
-  else void router.push('/gallery')
+  else void router.push('/explore')
 }
 
 function readReopenFlag(): string {
@@ -763,7 +763,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  document.title = '视觉百花 Sakura Gallery'
   document.removeEventListener('keydown', onGlobalKeydown)
 })
 </script>

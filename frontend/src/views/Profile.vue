@@ -371,6 +371,7 @@ import MasonryGrid from '../components/public/MasonryGrid.vue'
 import SkeletonCard from '../components/public/SkeletonCard.vue'
 import type { PublicPhoto } from '../api/public'
 import { toPublicPhoto } from '../api/public'
+import { fetchMySubmissionStats } from '../api/submissions'
 import * as photoApi from '../api/photo'
 import * as authApi from '../api/auth'
 import { deleteAccount, uploadAvatar, deleteAvatar, avatarUrlOf } from '../api/user'
@@ -721,13 +722,14 @@ async function loadSubmissions() {
   submissionsLoading.value = true
   submissionsError.value = ''
   try {
-    const response = await photoApi.getMySubmissions({ limit: 1000 })
-    const items = response.items || []
-    submissions.value = items
-    stats.total = items.length
-    stats.approved = items.filter((item) => item.status === 'approved').length
-    stats.pending = items.filter((item) => item.status === 'pending' || item.status === 'processing').length
-    stats.rejected = items.filter((item) => item.status === 'rejected').length
+    await Promise.all([
+      fetchMySubmissionStats().then(({ total, approved, pending, rejected }) => {
+        Object.assign(stats, { total, approved, pending, rejected })
+      }),
+      photoApi.getMySubmissions({ limit: 100 }).then(page => {
+        submissions.value = page.items || []
+      }),
+    ])
   } catch (error) {
     submissionsError.value = describeError(error, '投稿加载失败')
   } finally {

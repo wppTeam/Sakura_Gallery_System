@@ -1,17 +1,18 @@
+import { resolveAuthorName } from '../../utils/author'
 /**
  * 作品详情数据层
  *
  * 数据源：GET /api/v1/photos/public/{id}（旧的 PhotoResponse 契约 + 后续可能新增字段）。
- * 这里只做「读取 + 容错归一化 + 展示字段推导」，不触碰 uploader_student_id / uploader_name
+ * 这里只做「读取 + 容错归一化 + 展示字段推导」，不触碰 uploader_student_id
  * 等敏感字段——公开页绝不展示学号与真实姓名。
  */
 import request from '../../api/index'
 import type { Photo } from '../../types/photo'
 import { taxonomyValueName } from '../../types/photo'
-import { displayPhotoAuthor, displayPhotoTitle } from '../../utils/photoDisplay'
+import { displayPhotoTitle } from '../../utils/photoDisplay'
 import { getPhotoDownloadUrl, getPhotoUrl, getImageUrl, formatDate, formatFileSize } from '../../utils/format'
-import { getPublicPhotoById, getPhotoById, getPublicPhotos } from '../../api/photo'
-import { fetchSimilarPhotos, type PublicPhoto } from '../../api/public'
+import { getPublicPhotos } from '../../api/photo'
+import { fetchPublicPhotoRaw, fetchSimilarPhotos, type PublicPhoto } from '../../api/public'
 import type { SearchWork } from '../../api/search'
 
 type UnknownRecord = Record<string, unknown>
@@ -419,8 +420,7 @@ export function normalizeWorkDetail(raw: RawPhoto): WorkDetail {
   const canViewOriginal = !isRedacted
 
   const title = displayPhotoTitle(raw) || '未命名作品'
-  const rawAuthor = displayPhotoAuthor(raw)
-  const author = rawAuthor && rawAuthor !== '未知' ? rawAuthor : '北化创作者'
+  const author = resolveAuthorName(raw)
 
   const campus = textOf(raw.campus) || classLabel(raw, 'campus')
   const building = firstString(
@@ -494,27 +494,7 @@ export function normalizeWorkDetail(raw: RawPhoto): WorkDetail {
 
 /** 读取作品详情：先走公开接口，失败后尝试带鉴权接口（作者 / 审核员可见未发布作品） */
 export async function fetchWorkDetail(id: string): Promise<WorkDetail> {
-  let raw: RawPhoto
-  try {
-    raw = (await getPublicPhotoById(id)) as unknown as RawPhoto
-  } catch (publicError) {
-    // 未登录时不要再打鉴权接口：敏感作品匿名访问是 404，调用 /photos/{id} 会 401
-    // 并触发全局跳转 /login，破坏「友好 404」体验。已登录才回退（作者查看自己的待审稿件）。
-    const hasToken = (() => {
-      try {
-        return Boolean(localStorage.getItem('auth_token'))
-      } catch {
-        return false
-      }
-    })()
-    if (!hasToken) throw publicError
-    try {
-      raw = (await getPhotoById(id)) as unknown as RawPhoto
-    } catch {
-      throw publicError
-    }
-  }
-  return normalizeWorkDetail(raw)
+  return normalizeWorkDetail(await fetchPublicPhotoRaw(id) as RawPhoto)
 }
 
 export interface RelatedWork {
@@ -538,7 +518,7 @@ function similarToRelatedWork(photo: PublicPhoto, detailId: string, reasons: str
   return {
     id: photo.id,
     title: photo.title || '未命名作品',
-    author: photo.author || '',
+    author: resolveAuthorName(photo),
     thumbUrl: photo.thumbUrl,
     aspectRatio: width > 0 && height > 0 ? `${width} / ${height}` : '4 / 3',
     meta: [photo.season, photo.category].filter(Boolean).join(' · '),
@@ -585,7 +565,7 @@ export async function fetchRelatedWorks(detail: WorkDetail, limit = 8): Promise<
           return {
             id: item.id,
             title: displayPhotoTitle(item) || '未命名作品',
-            author: displayPhotoAuthor(item) || '',
+            author: resolveAuthorName(item),
             // 优先用响应内联的预签名直链（浏览器直连 COS、可缓存）；缺失时回退 API 缩略图。
             thumbUrl:
               getImageUrl((item as RawPhoto).thumb_url as string | null) ||

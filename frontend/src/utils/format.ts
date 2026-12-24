@@ -1,3 +1,4 @@
+import { getAccessToken } from './authToken'
 /**
  * 格式化工具函数
  */
@@ -71,14 +72,14 @@ export function getImageUrl(path: string | null, baseUrl?: string): string {
 
 export function getPhotoUrl(photoId: string, type: 'original' | 'thumbnail' | 'compressed' = 'original'): string {
   const base = getApiBase()
-  const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null
+  const token = typeof window !== 'undefined' ? getAccessToken() : null
   const query = token ? `?access_token=${encodeURIComponent(token)}` : ''
   return `${base}/api/v1/photos/${photoId}/image/${type}${query}`
 }
 
 export function getPhotoDownloadUrl(photoId: string): string {
   const base = getApiBase()
-  const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null
+  const token = typeof window !== 'undefined' ? getAccessToken() : null
   const query = token ? `?access_token=${encodeURIComponent(token)}` : ''
   return `${base}/api/v1/photos/${photoId}/download${query}`
 }
