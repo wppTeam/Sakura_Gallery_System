@@ -42,13 +42,18 @@ for spec in backend:backend frontend:nginx; do
   fi
 done
 
-ready_body="$(curl -sf --retry 10 --retry-connrefused --retry-delay 2 --max-time 15 http://127.0.0.1:18080/health/ready)"
-if ! printf '%s' "$ready_body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ready"'; then
-  echo "readiness check failed: status is not ready" >&2
-  exit 1
-fi
-if ! printf '%s' "$ready_body" | grep -Eq '"database"[[:space:]]*:[[:space:]]*true'; then
-  echo "readiness check failed: database is not ready" >&2
+ready_body=""
+for attempt in $(seq 1 25); do
+  ready_body="$(curl -sf --max-time 10 http://127.0.0.1:18080/health/ready 2>/dev/null || true)"
+  if printf '%s' "$ready_body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ready"' \
+    && printf '%s' "$ready_body" | grep -Eq '"database"[[:space:]]*:[[:space:]]*true'; then
+    break
+  fi
+  sleep 2
+done
+if ! printf '%s' "$ready_body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ready"' \
+  || ! printf '%s' "$ready_body" | grep -Eq '"database"[[:space:]]*:[[:space:]]*true'; then
+  echo "readiness check failed after retries: body=${ready_body:-<empty>}" >&2
   exit 1
 fi
 echo "deployed tag=$TAG"
