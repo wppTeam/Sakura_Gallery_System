@@ -71,6 +71,8 @@ async def run_moderation(
         review: ModerationReview | None = None
         if review_id:
             review = await db.get(ModerationReview, review_id)
+            if not review or review.photo_id != photo_id:
+                return None
         if review is None:
             review = await get_latest_review(db, photo_id)
 
@@ -84,10 +86,26 @@ async def run_moderation(
             )
             return review
 
+        if force and not review_id and review and review.status in ("failed", "completed"):
+            review = None
         if review is None:
             review = ModerationReview(photo_id=photo_id, status="queued")
             db.add(review)
             await db.flush()
+
+        # Both the immediate path and poller must win this same claim.
+        claimed = await db.execute(
+            update(ModerationReview)
+            .where(
+                ModerationReview.id == review.id,
+                ModerationReview.photo_id == photo_id,
+                ModerationReview.status == "queued",
+            )
+            .values(status="running", updated_at=_utcnow())
+        )
+        if claimed.rowcount != 1:
+            return None
+        await db.commit()
 
         linked_preflight_id = preflight_id
         if not linked_preflight_id and isinstance(review.rules, dict):
@@ -161,10 +179,10 @@ async def _reclaim_stale_reviews(db: AsyncSession) -> int:
     return reclaimed
 
 
-async def _claim_queued_reviews(
+async def _queued_candidates(
     db: AsyncSession, limit: int
 ) -> list[ModerationReview]:
-    """原子领取一批 queued 记录并置 running（PG 用 SKIP LOCKED，避免多 worker 抢同一条）。"""
+    """只选择候选记录，实际领取统一在 run_moderation 中执行。"""
     stmt = (
         select(ModerationReview)
         .where(ModerationReview.status == "queued")
@@ -175,19 +193,6 @@ async def _claim_queued_reviews(
     if bind is not None and bind.dialect.name == "postgresql":
         stmt = stmt.with_for_update(skip_locked=True)
     reviews = list((await db.execute(stmt)).scalars().all())
-    if not reviews:
-        return []
-    ids = [review.id for review in reviews]
-    now = _utcnow()
-    await db.execute(
-        update(ModerationReview)
-        .where(ModerationReview.id.in_(ids))
-        .where(ModerationReview.status == "queued")
-        .values(status="running", updated_at=now)
-    )
-    await db.commit()
-    for review in reviews:
-        review.status = "running"
     return reviews
 
 
@@ -198,29 +203,20 @@ async def process_pending_reviews(limit: int | None = None) -> int:
     batch = max(1, int(limit or settings.MODERATION_WORKER_BATCH or 1))
     async with AsyncSessionLocal() as db:
         await _reclaim_stale_reviews(db)
-        claimed = await _claim_queued_reviews(db, batch)
+        claimed = await _queued_candidates(db, batch)
     if not claimed:
         return 0
 
     processed = 0
     for review in claimed:
         try:
-            await run_moderation(review.photo_id, force=True, review_id=review.id)
-            processed += 1
+            if await run_moderation(review.photo_id, force=True, review_id=review.id):
+                processed += 1
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - 单条失败不能拖垮 worker 循环
             logger.exception("moderation worker failed review=%s", review.id)
-            try:
-                async with AsyncSessionLocal() as db:
-                    row = await db.get(ModerationReview, review.id)
-                    if row is not None and row.status in ("queued", "running"):
-                        row.status = "failed"
-                        row.error = (row.error or "")[:2000] or "worker exception"
-                        row.updated_at = _utcnow()
-                        await db.commit()
-            except Exception:  # noqa: BLE001
-                logger.exception("moderation worker failed to mark review failed=%s", review.id)
+            # Leave interrupted claims to stale recovery. Never overwrite another worker.
     return processed
 
 
@@ -318,6 +314,7 @@ async def enqueue_moderation(
     if not settings.MODERATION_ENABLED:
         return False
 
+    persisted = False
     queued_id = review_id
     if db is not None and (settings.MODERATION_QUEUE_MODE or "durable").lower() == "durable":
         try:
@@ -326,6 +323,7 @@ async def enqueue_moderation(
             )
             if review is not None:
                 queued_id = review.id
+                persisted = True
         except Exception:  # noqa: BLE001 - 落库失败仍尝试内存快路径
             logger.warning("moderation queue persist failed photo=%s", photo_id, exc_info=True)
 
@@ -355,6 +353,9 @@ async def enqueue_moderation(
             review_id=queued_id,
             preflight_id=preflight_id,
         )
+        return True
+    if persisted:
+        # Without a request task runner, the durable poller owns dispatch.
         return True
     try:
         asyncio.create_task(

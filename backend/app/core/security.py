@@ -37,6 +37,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     创建短时效 Access Token
     """
     to_encode = data.copy()
+    to_encode.setdefault("ver", 1)
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
     else:
@@ -51,9 +52,9 @@ def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) 
     """
     创建长时效 Refresh Token
 
-    Refresh Token 仅包含 sub（用户标识）和 type 字段，不携带权限信息。
+    Refresh Token 包含 sub、ver 和 type 字段，不携带权限信息。
     """
-    to_encode = {"sub": data.get("sub")}
+    to_encode = {"sub": data.get("sub"), "ver": data.get("ver")}
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
     else:

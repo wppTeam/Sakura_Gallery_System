@@ -475,7 +475,7 @@ async def refresh_access_token(
 
     # 校验 token_version，防止旧 Refresh Token 在密码修改后仍可用
     token_ver = payload.get("ver")
-    if token_ver is not None and token_ver != user.token_version:
+    if type(token_ver) is not int or token_ver != user.token_version:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token 已失效，请重新登录",

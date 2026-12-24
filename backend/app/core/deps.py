@@ -69,7 +69,7 @@ async def _get_user_from_token(
 
     # 校验 token_version，防止密码修改后的旧 Token 仍可用
     token_ver = payload.get("ver")
-    if token_ver is not None and token_ver != user.token_version:
+    if type(token_ver) is not int or token_ver != user.token_version:
         return None
 
     return user
@@ -173,7 +173,7 @@ async def get_optional_current_user(
     用于公开接口，允许游客访问但可能根据登录状态返回不同内容。
     """
     user = await _get_user_from_token(token, db)
-    return user
+    return user if user and user.is_active else None
 
 
 async def get_optional_current_user_for_media(
@@ -188,7 +188,7 @@ async def get_optional_current_user_for_media(
     so media endpoints also accept the JWT via query string.
     """
     user = await _get_user_from_token(token or access_token, db)
-    return user
+    return user if user and user.is_active else None
 
 
 async def get_system_config(

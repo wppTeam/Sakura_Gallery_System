@@ -22,8 +22,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.ai_usage import AIUsageEvent
 from app.models.photo import Photo
 from app.models.photo_critique import PhotoCritique
 from app.models.user import User
@@ -163,20 +165,25 @@ async def generate_photo_critique(
     force: bool = False,
 ) -> tuple[PhotoCritique, bool]:
     """返回 (PhotoCritique, from_cache)。"""
-    existing = await get_cached_critique(db, photo.id)
+    photo_id = photo.id
+    existing = await get_cached_critique(db, photo_id)
     if existing is not None and not force:
         return existing, True
 
-    # 单用户每日新点评配额（管理员不限）
+    # 每次渠道调用按请求人计费，东八区零点重置。PG 行锁串行化同一用户的额度检查。
     if getattr(user, "role", None) != "admin":
-        since = datetime.utcnow() - timedelta(days=1)
+        await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+        local_now = datetime.utcnow() + timedelta(hours=8)
+        since = local_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=8)
         used = (
             await db.execute(
                 select(func.count())
-                .select_from(PhotoCritique)
+                .select_from(AIUsageEvent)
                 .where(
-                    PhotoCritique.requested_by_id == user.id,
-                    PhotoCritique.updated_at >= since,
+                    AIUsageEvent.operation == COACH_OPERATION,
+                    AIUsageEvent.ref_type == "user",
+                    AIUsageEvent.ref_id == user.id,
+                    AIUsageEvent.created_at >= since,
                 )
             )
         ).scalar_one()
@@ -190,7 +197,10 @@ async def generate_photo_critique(
         raise ValueError("该作品缺少可分析的图片文件")
 
     storage = get_storage()
-    raw_bytes = await asyncio.to_thread(storage.read_bytes, key)
+    try:
+        raw_bytes = await asyncio.to_thread(storage.read_bytes, key)
+    except FileNotFoundError as exc:
+        raise ValueError("作品图片文件不存在，无法点评") from exc
     analyzed = await asyncio.to_thread(compute_image_metrics_sync, raw_bytes)
     metrics = analyzed["metrics"]
     if isinstance(photo.palette_colors, list) and photo.palette_colors:
@@ -208,19 +218,23 @@ async def generate_photo_critique(
         "请结合真实画面与上述数据给出真诚、可落地的摄影点评与后期调色参考，只输出 JSON。"
     )
 
-    ai_res = await chat_json(
-        db,
-        operation=COACH_OPERATION,
-        system=_COACH_SYSTEM,
-        user=user_prompt,
-        image_base64=analyzed["image_base64"],
-        image_mime="image/jpeg",
-        max_tokens=2048,
-        temperature=0.35,
-        fallback_models=["qwen3-vl-plus"],
-        ref_type="photo",
-        ref_id=photo.id,
-    )
+    try:
+        ai_res = await chat_json(
+            db,
+            operation=COACH_OPERATION,
+            system=_COACH_SYSTEM,
+            user=user_prompt,
+            image_base64=analyzed["image_base64"],
+            image_mime="image/jpeg",
+            max_tokens=2048,
+            temperature=0.35,
+            fallback_models=["qwen3-vl-plus"],
+            ref_type="user",
+            ref_id=user.id,
+        )
+    finally:
+        # Persist each channel attempt even if parsing or cache insertion fails.
+        await db.commit()
     critique_data = _normalize_critique(ai_res.data if isinstance(ai_res.data, dict) else {})
 
     now = datetime.utcnow()
@@ -244,6 +258,13 @@ async def generate_photo_critique(
             updated_at=now,
         )
         db.add(row)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        cached = await get_cached_critique(db, photo_id)
+        if cached is None:
+            raise
+        return cached, True
     await db.refresh(row)
     return row, False
