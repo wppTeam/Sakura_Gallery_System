@@ -32,7 +32,7 @@
       </div>
     </div>
     <p v-else class="wc-login-hint">
-      <RouterLink to="/login">登录后</RouterLink>即可发表评论、点赞和收藏作品。
+      <RouterLink :to="{ path: '/login', query: { redirect: route.fullPath } }">登录后</RouterLink>即可发表评论、点赞和收藏作品。
     </p>
 
     <div v-if="loading" class="wc-state">正在加载评论…</div>
@@ -88,6 +88,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { useAuthStore } from '../../stores/auth'
 import {
@@ -98,6 +99,7 @@ import {
 } from '../../api/community'
 
 const props = defineProps<{ workId: string }>()
+const route = useRoute()
 const auth = useAuthStore()
 const message = useMessage()
 

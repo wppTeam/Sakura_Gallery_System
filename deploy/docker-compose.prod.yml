@@ -118,8 +118,9 @@ services:
       PORT: "8000"
       UVICORN_WORKERS: "${UVICORN_WORKERS:-2}"
       UVICORN_LIMIT_MAX_REQUESTS: "${UVICORN_LIMIT_MAX_REQUESTS:-10000}"
-      # 只信任本编排内 nginx 的转发；--proxy-headers 需要它才能取到真实协议/IP
-      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-*}"
+      # 只信任本编排内 nginx / Docker 内部网络与回环的转发；--proxy-headers 需要它才能取到真实协议/IP
+      # 收紧默认值避免直接暴露时被公网伪造 X-Forwarded-*（必要时仍可用环境变量覆盖）
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-127.0.0.1,172.16.0.0/12,10.0.0.0/8}"
       # glibc 默认按 CPU 数开 arena，图片解码的多线程分配会留下大量
       # 不可归还的碎片；2 个 arena 足够 2 vCPU 场景，能把 RSS 峰值压下来。
       MALLOC_ARENA_MAX: "2"

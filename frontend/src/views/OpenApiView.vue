@@ -101,6 +101,10 @@
             <button type="button" class="oa-copy" @click="copy(markdownSvg)">复制</button>
           </div>
           <code>{{ markdownSvg }}</code>
+          <div class="oa-badge-preview">
+            <span class="oa-badge-preview-label">SVG 徽章实时预览</span>
+            <img :src="svgUrl" alt="视觉百花随机一图 SVG 徽章预览" class="oa-badge-img" loading="lazy" />
+          </div>
         </div>
 
         <div class="oa-snippet">
@@ -217,7 +221,7 @@ onMounted(async () => {
 
 .oa-title {
   margin: 0 0 10px;
-  font-family: var(--font-display);
+  font-family: var(--display);
   font-size: clamp(28px, 4vw, 42px);
   color: var(--ink, #4a2b35);
 }
@@ -386,6 +390,29 @@ onMounted(async () => {
   font-size: 12px;
   color: var(--muted, #63474f);
   word-break: break-all;
+}
+
+.oa-badge-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line, #f3dde5);
+}
+
+.oa-badge-preview-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--faint, #a58a92);
+}
+
+.oa-badge-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
 }
 
 .oa-tip {

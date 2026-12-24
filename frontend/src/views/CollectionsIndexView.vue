@@ -1,5 +1,5 @@
 <template>
-  <main class="collections-page">
+  <div class="collections-page">
     <div class="wrap">
       <nav class="idx-crumb" aria-label="面包屑">
         <RouterLink class="idx-crumb-link" to="/">
@@ -50,7 +50,7 @@
         </li>
       </ul>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

@@ -122,29 +122,14 @@
         </div>
 
         <nav class="drawer-nav wrap" aria-label="移动端导航">
-          <RouterLink class="drawer-link" to="/explore" @click="closeDrawer">
-            <span class="drawer-num">01</span>探索
-          </RouterLink>
-          <RouterLink class="drawer-link" to="/collections" @click="closeDrawer">
-            <span class="drawer-num">02</span>专题
-          </RouterLink>
-          <RouterLink class="drawer-link" to="/challenges" @click="closeDrawer">
-            <span class="drawer-num">03</span>主题征集
-          </RouterLink>
-          <RouterLink class="drawer-link" to="/spectrum" @click="closeDrawer">
-            <span class="drawer-num">04</span>光谱
-          </RouterLink>
-          <RouterLink class="drawer-link" to="/creators" @click="closeDrawer">
-            <span class="drawer-num">04</span>创作者
-          </RouterLink>
-          <RouterLink class="drawer-link" to="/aigc" @click="closeDrawer">
-            <span class="drawer-num">05</span>AI 作品
-          </RouterLink>
-          <RouterLink class="drawer-link" to="/create" @click="closeDrawer">
-            <span class="drawer-num">06</span>创作
-          </RouterLink>
-          <RouterLink class="drawer-link" to="/upload" @click="closeDrawer">
-            <span class="drawer-num">07</span>投稿
+          <RouterLink
+            v-for="item in drawerLinks"
+            :key="item.to"
+            class="drawer-link"
+            :to="item.to"
+            @click="closeDrawer"
+          >
+            <span class="drawer-num">{{ item.num }}</span>{{ item.label }}
           </RouterLink>
         </nav>
 
@@ -202,6 +187,22 @@ const NotificationBell = defineAsyncComponent(() => import('../common/Notificati
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+
+const DRAWER_LINKS = [
+  { to: '/explore', label: '探索' },
+  { to: '/collections', label: '专题' },
+  { to: '/challenges', label: '主题征集' },
+  { to: '/spectrum', label: '光谱' },
+  { to: '/creators', label: '创作者' },
+  { to: '/aigc', label: 'AI 作品' },
+  { to: '/create', label: '创作' },
+  { to: '/upload', label: '投稿' },
+] as const
+
+const drawerLinks = DRAWER_LINKS.map((item, index) => ({
+  ...item,
+  num: String(index + 1).padStart(2, '0'),
+}))
 
 const keyword = ref('')
 const scrolled = ref(false)
@@ -385,6 +386,7 @@ onBeforeUnmount(() => {
   color: var(--ink);
   font-size: var(--fs-sm);
   font-weight: 500;
+  white-space: nowrap;
   transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
 
@@ -764,7 +766,37 @@ onBeforeUnmount(() => {
 }
 
 /* ---------- 响应式 ---------- */
-@media (max-width: 960px) {
+/* 1081–1180px 窄桌面：收紧导航与搜索框间距，避免文字折行挤压 */
+@media (min-width: 1081px) and (max-width: 1180px) {
+  .header-inner {
+    gap: 12px;
+  }
+
+  .desktop-nav {
+    gap: 0;
+    margin-left: 0;
+  }
+
+  .nav-link {
+    padding: 8px 9px;
+    font-size: 13px;
+  }
+
+  .header-actions {
+    gap: 8px;
+  }
+
+  .header-search {
+    width: 168px;
+  }
+
+  .header-submit {
+    padding: 0 14px;
+  }
+}
+
+/* 1080px 以下切换为移动抽屉，避免 7 个桌面导航项 + 搜索框挤成两行 */
+@media (max-width: 1080px) {
   .header-search {
     width: 190px;
   }

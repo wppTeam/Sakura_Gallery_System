@@ -65,7 +65,7 @@ function copyPptScheme() {
 
 <style scoped>
 .palette-kit {
-  padding: 14px 16px;
+  padding: 13px 12px;
   border-radius: var(--r-card, 16px);
   border: 1px solid var(--line, #f3dde5);
   background: var(--surface, #fff);
@@ -110,16 +110,17 @@ function copyPptScheme() {
 
 .pk-swatches {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .pk-swatch {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 6px 4px;
+  min-width: 0;
+  gap: 4px;
+  padding: 5px 1px;
   border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
@@ -134,14 +135,17 @@ function copyPptScheme() {
 
 .pk-chip {
   width: 100%;
-  height: 32px;
-  border-radius: 8px;
+  height: 30px;
+  border-radius: 7px;
   box-shadow: inset 0 0 0 1px rgba(74, 43, 53, 0.12);
 }
 
 .pk-hex {
+  max-width: 100%;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: 10px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
   color: var(--muted, #63474f);
 }
 </style>

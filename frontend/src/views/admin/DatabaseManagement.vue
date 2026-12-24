@@ -194,7 +194,7 @@ async function handleExportDatabase() {
   exportLoading.value = true
   try {
     const blob = await downloadDatabaseExport()
-    triggerDownload(blob, `visual_buct_backup_${Date.now()}.db`)
+    triggerDownload(blob, `sakura_gallery_backup_${Date.now()}.db`)
     message.success('下载已开始')
   } catch {
     message.error('下载数据库失败')

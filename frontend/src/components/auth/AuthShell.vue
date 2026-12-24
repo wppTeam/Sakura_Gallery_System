@@ -21,7 +21,7 @@
           />
         </RouterLink>
 
-        <p class="auth-aside-eyebrow">VISUAL BUCT · 视觉百花</p>
+        <p class="auth-aside-eyebrow">SAKURA GALLERY · 视觉百花</p>
         <p class="auth-display">
           把校园的<br />
           每一次快门<br />

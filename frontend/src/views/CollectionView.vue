@@ -1,5 +1,5 @@
 <template>
-  <main class="collection-page">
+  <div class="collection-page">
     <div class="wrap">
       <nav class="cl-crumb" aria-label="面包屑">
         <RouterLink class="cl-crumb-link" to="/">
@@ -122,7 +122,7 @@
         </nav>
       </template>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
