@@ -13,11 +13,11 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 import os
 from app.core.config import get_settings, DEFAULT_SECRET_KEY
+from app.core.rate_limit import limiter
 from sqlalchemy import func, or_, select
 
 from app.core.database import AsyncSessionLocal, init_db
@@ -98,8 +98,9 @@ openapi_tags = [
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期：启动时建表 + 启动内嵌审核、生图恢复与草稿清理 worker。"""
-    await init_db()
-    logger.info("数据库表已同步")
+    if settings.DATABASE_URL.startswith("sqlite"):
+        await init_db()
+        logger.info("数据库表已同步")
 
     worker_task = None
     if settings.MODERATION_ENABLED and settings.MODERATION_WORKER_EMBEDDED:
@@ -147,8 +148,9 @@ app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
     debug=settings.DEBUG,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if settings.DEBUG else None,
+    openapi_url="/openapi.json" if settings.DEBUG else None,
+    redoc_url="/redoc" if settings.DEBUG else None,
     lifespan=lifespan,
     description=(
         "视觉北化 (Visual BUCT) - 北京化工大学媒体资源管理系统后端接口。\n\n"
@@ -230,7 +232,6 @@ app.add_middleware(
 # ────────────────────────────────────────────────────────────
 # 限流配置（P0：防止暴力破解和垃圾注册）
 # ────────────────────────────────────────────────────────────
-limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -364,6 +365,7 @@ async def sitemap_xml():
     entries: list[tuple[str, str | None]] = [
         (f"{base}/", None),
         (f"{base}/explore", None),
+        *((f"{base}/{path}", None) for path in ("aigc", "challenges", "spectrum", "creators", "open-api")),
         (f"{base}/collections", None),
     ]
     async with AsyncSessionLocal() as db:

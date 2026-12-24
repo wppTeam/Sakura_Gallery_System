@@ -1,5 +1,5 @@
 <template>
-  <main class="legal-page">
+  <div class="legal-page">
     <div class="wrap legal-shell">
       <nav class="legal-crumb" aria-label="面包屑">
         <RouterLink to="/">首页</RouterLink>
@@ -75,7 +75,7 @@
         <n-icon :component="ArrowUpOutline" :size="20" />
       </button>
     </Transition>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

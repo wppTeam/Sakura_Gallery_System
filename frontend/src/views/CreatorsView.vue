@@ -1,5 +1,5 @@
 <template>
-  <main class="creators-page">
+  <div class="creators-page">
     <div class="wrap">
       <nav class="crv-crumb" aria-label="面包屑">
         <RouterLink class="crv-crumb-link" to="/">
@@ -99,7 +99,7 @@
         </div>
       </template>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

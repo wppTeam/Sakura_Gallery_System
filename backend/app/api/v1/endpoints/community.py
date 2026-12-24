@@ -12,12 +12,19 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from slowapi import Limiter
-from slowapi.util import get_remote_address
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, case, delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import get_current_active_user, get_db, get_optional_current_user
+from app.api.v1.endpoints.photos import can_access_portrait_photo
+from app.core.deps import (
+    get_current_active_user,
+    get_db,
+    get_optional_current_user,
+    get_portrait_visibility,
+    get_system_config,
+)
+from app.core.rate_limit import limiter
 from app.models.community import PhotoComment, PhotoLike, UserFollow
 from app.models.photo import Photo
 from app.models.user import User
@@ -27,8 +34,8 @@ from app.services.notification import notify_user
 photo_community_router = APIRouter()
 creator_community_router = APIRouter()
 
-_comment_limiter = Limiter(key_func=get_remote_address)
-_action_limiter = Limiter(key_func=get_remote_address)
+_comment_limiter = limiter
+_action_limiter = limiter
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────
@@ -87,8 +94,13 @@ async def _get_accessible_photo(
             and current_user.role not in ("admin", "auditor")
         ):
             raise HTTPException(status_code=404, detail="作品不存在或尚未公开")
-    if privacy.is_sensitive(photo) and current_user is None:
-        raise HTTPException(status_code=404, detail="作品不存在")
+    if privacy.is_sensitive(photo):
+        if current_user is None:
+            raise HTTPException(status_code=404, detail="作品不存在")
+        if not privacy.is_owner_or_reviewer(photo, current_user):
+            portrait_visibility = await get_portrait_visibility(await get_system_config(db))
+            if not await can_access_portrait_photo(db, current_user, portrait_visibility):
+                raise HTTPException(status_code=404, detail="作品不存在")
     return photo
 
 
@@ -143,34 +155,48 @@ async def like_photo(
     current_user: User = Depends(get_current_active_user),
 ):
     photo = await _get_accessible_photo(db, photo_id, current_user)
+    user_id = current_user.id
     existing = (
         await db.execute(
             select(PhotoLike.id).where(
-                PhotoLike.user_id == current_user.id,
+                PhotoLike.user_id == user_id,
                 PhotoLike.photo_id == photo.id,
             )
         )
     ).scalar_one_or_none()
     if existing is None:
-        db.add(PhotoLike(user_id=current_user.id, photo_id=photo.id))
-        await db.execute(
-            update(Photo)
-            .where(Photo.id == photo.id)
-            .values(likes_count=func.coalesce(Photo.likes_count, 0) + 1)
-        )
-        if photo.uploader_id and photo.uploader_id != current_user.id:
-            actor = current_user.display_name or current_user.username or "一位同学"
-            await notify_user(
-                db,
-                user_id=photo.uploader_id,
-                title="收到新的点赞",
-                content=f"{actor} 赞了你的作品《{photo.title or '未命名作品'}》",
-                type="system",
-                related_id=photo.id,
+        try:
+            db.add(PhotoLike(user_id=user_id, photo_id=photo.id))
+            await db.execute(
+                update(Photo)
+                .where(Photo.id == photo.id)
+                .values(likes_count=func.coalesce(Photo.likes_count, 0) + 1)
             )
-        await db.commit()
+            if photo.uploader_id and photo.uploader_id != user_id:
+                actor = current_user.display_name or current_user.username or "一位同学"
+                await notify_user(
+                    db,
+                    user_id=photo.uploader_id,
+                    title="收到新的点赞",
+                    content=f"{actor} 赞了你的作品《{photo.title or '未命名作品'}》",
+                    type="system",
+                    related_id=photo.id,
+                )
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            conflict = (
+                await db.execute(
+                    select(PhotoLike.id).where(
+                        PhotoLike.user_id == user_id,
+                        PhotoLike.photo_id == photo_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if conflict is None:
+                raise
     count = (
-        await db.execute(select(Photo.likes_count).where(Photo.id == photo.id))
+        await db.execute(select(Photo.likes_count).where(Photo.id == photo_id))
     ).scalar_one_or_none()
     return LikeStateResponse(liked=True, likes_count=int(count or 0))
 
@@ -195,13 +221,15 @@ async def unlike_photo(
         )
     )
     if (deleted.rowcount or 0) > 0:
-        actual_count = (
-            await db.execute(
-                select(func.count(PhotoLike.id)).where(PhotoLike.photo_id == photo.id)
-            )
-        ).scalar() or 0
         await db.execute(
-            update(Photo).where(Photo.id == photo.id).values(likes_count=int(actual_count))
+            update(Photo)
+            .where(Photo.id == photo.id)
+            .values(
+                likes_count=case(
+                    (func.coalesce(Photo.likes_count, 0) > 0, func.coalesce(Photo.likes_count, 0) - 1),
+                    else_=0,
+                )
+            )
         )
         await db.commit()
     count = (
@@ -451,28 +479,44 @@ async def follow_creator(
     current_user: User = Depends(get_current_active_user),
 ):
     creator = await _resolve_creator_by_username(db, username)
-    if creator.id == current_user.id:
+    creator_id = creator.id
+    user_id = current_user.id
+    if creator_id == user_id:
         raise HTTPException(status_code=400, detail="不能关注自己")
     existing = (
         await db.execute(
             select(UserFollow.id).where(
-                UserFollow.follower_id == current_user.id,
-                UserFollow.following_id == creator.id,
+                UserFollow.follower_id == user_id,
+                UserFollow.following_id == creator_id,
             )
         )
     ).scalar_one_or_none()
     if existing is None:
-        db.add(UserFollow(follower_id=current_user.id, following_id=creator.id))
-        actor = current_user.display_name or current_user.username or "一位同学"
-        await notify_user(
-            db,
-            user_id=creator.id,
-            title="新增一位关注者",
-            content=f"{actor} 关注了你的主页",
-            type="system",
-        )
-        await db.commit()
-    followers, following = await _follow_counts(db, creator.id)
+        try:
+            db.add(UserFollow(follower_id=user_id, following_id=creator_id))
+            actor = current_user.display_name or current_user.username or "一位同学"
+            await notify_user(
+                db,
+                user_id=creator_id,
+                title="新增一位关注者",
+                content=f"{actor} 关注了你的主页",
+                type="system",
+            )
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            conflict = (
+                await db.execute(
+                    select(UserFollow.id).where(
+                        UserFollow.follower_id == user_id,
+                        UserFollow.following_id == creator_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if conflict is None:
+                raise
+    followers, following = await _follow_counts(db, creator_id)
+
     return FollowStateResponse(
         following=True,
         followers_count=followers,

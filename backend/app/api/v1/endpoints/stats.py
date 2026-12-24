@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, desc, select, update
+from app.api.v1.endpoints.community import _get_accessible_photo
 from app.core import deps
 from app.models.photo import Photo
 from app.models.tag import Tag, PhotoTag
@@ -33,10 +34,7 @@ def _prune_view_cache(now: datetime) -> None:
 
 
 def _get_client_ip(request: Request) -> str:
-    """获取客户端真实 IP"""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """使用 uvicorn 可信代理头中间件处理后的客户端地址。"""
     return request.client.host if request.client else "unknown"
 
 
@@ -63,16 +61,15 @@ async def increment_view(
     photo_id: str,
     request: Request,
     db: AsyncSession = Depends(deps.get_db),
+    current_user: User | None = Depends(deps.get_optional_current_user),
 ):
     """
     Increment view count for a photo
     """
-    result = await db.execute(select(Photo).filter(Photo.id == photo_id))
-    photo = result.scalar_one_or_none()
-    if not photo:
-        raise HTTPException(status_code=404, detail="Photo not found")
+    photo = await _get_accessible_photo(db, photo_id, current_user)
 
     # 防刷检查：同一 IP 在冷却时间内不重复计数
+
     client_ip = _get_client_ip(request)
     if not _should_count_view(client_ip, photo_id):
         return {"message": "View count not incremented (cooldown)", "views": photo.views or 0}

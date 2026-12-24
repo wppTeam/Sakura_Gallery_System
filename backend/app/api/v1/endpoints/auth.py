@@ -3,10 +3,9 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import get_db, get_current_active_user, get_optional_current_user
+from app.core.rate_limit import limiter
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -31,7 +30,6 @@ from app.services.notification import notify_user
 from app.crud import user as user_crud
 
 logger = logging.getLogger(__name__)
-limiter = Limiter(key_func=get_remote_address)
 
 router = APIRouter()
 
@@ -475,7 +473,7 @@ async def refresh_access_token(
 
     # 校验 token_version，防止旧 Refresh Token 在密码修改后仍可用
     token_ver = payload.get("ver")
-    if token_ver is not None and token_ver != user.token_version:
+    if type(token_ver) is not int or token_ver != user.token_version:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token 已失效，请重新登录",

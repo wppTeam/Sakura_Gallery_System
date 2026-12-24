@@ -14,12 +14,13 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from slowapi import Limiter
 from slowapi.util import get_remote_address
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.endpoints.community import _get_accessible_photo
 from app.core.deps import get_current_auditor_user, get_db, get_optional_current_user
+from app.core.rate_limit import limiter
 from app.models.collection import Collection
 from app.models.photo import Photo
 from app.models.report import REPORT_REASON_LABELS, Report
@@ -40,8 +41,6 @@ from app.services.notification import notify_user
 
 logger = logging.getLogger(__name__)
 
-limiter = Limiter(key_func=get_remote_address)
-
 router = APIRouter(prefix="/reports", tags=["举报"])
 admin_router = APIRouter(prefix="/reports", tags=["举报"])
 
@@ -49,11 +48,11 @@ admin_router = APIRouter(prefix="/reports", tags=["举报"])
 _DUPLICATE_WINDOW = timedelta(hours=24)
 
 
-async def _resolve_target(db: AsyncSession, target_type: str, target_id: str):
+async def _resolve_target(
+    db: AsyncSession, target_type: str, target_id: str, current_user: Optional[User]
+):
     if target_type == "photo":
-        photo = await db.get(Photo, target_id)
-        if photo is None:
-            raise HTTPException(status_code=404, detail="投诉对象不存在")
+        photo = await _get_accessible_photo(db, target_id, current_user)
         return photo, photo.title or photo.filename, f"/photo/{photo.id}"
     if target_type == "collection":
         collection = await db.get(Collection, target_id)
@@ -71,7 +70,8 @@ async def create_report(
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
 ):
-    await _resolve_target(db, payload.target_type, payload.target_id)
+    await _resolve_target(db, payload.target_type, payload.target_id, current_user)
+
 
     client_ip = get_remote_address(request)
     if client_ip:

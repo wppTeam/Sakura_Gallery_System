@@ -1,5 +1,5 @@
 <template>
-  <main class="creator-page">
+  <div class="creator-page">
     <div class="wrap">
       <nav class="cr-crumb" aria-label="面包屑">
         <RouterLink class="cr-crumb-link" to="/">
@@ -161,7 +161,7 @@
         <CreatorCollectionRail v-if="collections.length" :collections="collections" />
       </template>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

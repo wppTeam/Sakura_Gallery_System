@@ -1,10 +1,11 @@
+import { getAccessToken, getRefreshToken, setTokens, clearTokens, onTokenChange } from '../utils/authToken'
 /**
  * 认证状态管理
  *
  * 包含用户登录状态、角色权限判断、Token 自动刷新等功能。
  */
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, onScopeDispose } from 'vue'
 import type { LoginResponse, User, UserRole } from '../types/user'
 import * as authApi from '../api/auth'
 import { clearPublicGetCache } from '../api/index'
@@ -14,6 +15,13 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
   const token = ref<string | null>(null)
   const refreshTokenValue = ref<string | null>(null)
+
+  onScopeDispose(onTokenChange((access, refresh) => {
+    token.value = access
+    refreshTokenValue.value = refresh
+    if (!access) user.value = null
+    clearPublicGetCache()
+  }))
 
   // 计算属性
   const isAuthenticated = computed(() => !!token.value)
@@ -58,32 +66,11 @@ export const useAuthStore = defineStore('auth', () => {
   let initPromise: Promise<void> | null = null
 
   async function restoreSession(): Promise<void> {
-    let storedToken = localStorage.getItem('auth_token')
-    let storedRefreshToken = localStorage.getItem('refresh_token')
-    // 兼容未勾选"记住我"时存储在 sessionStorage 的情况
-    if (!storedToken) {
-      storedToken = sessionStorage.getItem('auth_token')
-      storedRefreshToken = sessionStorage.getItem('refresh_token')
-    }
-    if (!storedToken) return
-
-    token.value = storedToken
-    refreshTokenValue.value = storedRefreshToken
-    try {
-      // 尝试获取用户信息
-      await fetchCurrentUser()
-    } catch {
-      // Access Token 可能过期，尝试刷新
-      if (storedRefreshToken) {
-        try {
-          await refreshAccessToken()
-        } catch {
-          logout()
-        }
-      } else {
-        logout()
-      }
-    }
+    token.value = getAccessToken()
+    refreshTokenValue.value = getRefreshToken()
+    if (!token.value) return
+    // 401 由拦截器统一处理，网络故障不重复刷新。
+    await fetchCurrentUser().catch(() => undefined)
   }
 
   // 从 localStorage / sessionStorage 初始化（幂等）
@@ -104,17 +91,8 @@ export const useAuthStore = defineStore('auth', () => {
    * 两处互斥，避免旧 token 残留导致「记住我」失效。
    */
   function persistSession(response: LoginResponse, remember = true) {
-    token.value = response.access_token
-    refreshTokenValue.value = response.refresh_token
+    setTokens(response.access_token, response.refresh_token, remember ? localStorage : sessionStorage)
     user.value = response.user
-
-    const storage = remember ? localStorage : sessionStorage
-    const other = remember ? sessionStorage : localStorage
-    other.removeItem('auth_token')
-    other.removeItem('refresh_token')
-    storage.setItem('auth_token', response.access_token)
-    storage.setItem('refresh_token', response.refresh_token)
-    clearPublicGetCache()
   }
 
   // 用户登录（支持学号 / 邮箱 / 用户名）
@@ -135,39 +113,30 @@ export const useAuthStore = defineStore('auth', () => {
 
   // 用户登出
   function logout() {
-    user.value = null
-    token.value = null
-    refreshTokenValue.value = null
-    localStorage.removeItem('auth_token')
-    localStorage.removeItem('refresh_token')
-    sessionStorage.removeItem('auth_token')
-    sessionStorage.removeItem('refresh_token')
-    clearPublicGetCache()
+    clearTokens()
   }
 
   // 获取当前用户信息
   async function fetchCurrentUser() {
     const userData = await authApi.getCurrentUser()
-    user.value = userData
+    if (token.value) user.value = userData
     return userData
   }
 
   /**
    * 使用 Refresh Token 刷新 Access Token
    *
-   * 刷新成功后更新 localStorage 和内存中的 Token。
+   * 刷新成功后更新原存储位置和内存中的 Token。
    */
   async function refreshAccessToken() {
     if (!refreshTokenValue.value) {
       throw new Error('No refresh token available')
     }
 
-    const response = await authApi.refreshToken(refreshTokenValue.value)
-    token.value = response.access_token
-    refreshTokenValue.value = response.refresh_token
-
-    localStorage.setItem('auth_token', response.access_token)
-    localStorage.setItem('refresh_token', response.refresh_token)
+    const refresh = refreshTokenValue.value
+    const response = await authApi.refreshToken(refresh)
+    if (getRefreshToken() !== refresh) throw new Error('会话已切换')
+    setTokens(response.access_token, response.refresh_token)
 
     // 刷新后重新获取用户信息
     await fetchCurrentUser()

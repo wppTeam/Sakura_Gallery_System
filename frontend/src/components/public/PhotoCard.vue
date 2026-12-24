@@ -68,7 +68,7 @@
 
         <span v-if="showAuthor" class="author-chip">
           <span class="author-avatar" aria-hidden="true">{{ authorInitial }}</span>
-          <span class="author-name">{{ photo.author }}</span>
+          <span class="author-name">{{ authorName }}</span>
         </span>
 
         <div class="card-actions">
@@ -154,6 +154,7 @@
 </template>
 
 <script setup lang="ts">
+import { resolveAuthorName, resolveAuthorInitial } from '../../utils/author'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { buildSrcset, type PublicPhoto } from '../../api/public'
@@ -244,7 +245,8 @@ const thumbStyle = computed(() => {
 
 const seasonMeta = computed(() => seasonKicker(props.photo.season))
 const placeText = computed(() => props.photo.place || props.photo.campus || '')
-const authorInitial = computed(() => (props.photo.author || '匿').slice(0, 1))
+const authorName = computed(() => resolveAuthorName(props.photo))
+const authorInitial = computed(() => resolveAuthorInitial(props.photo))
 const aigcModelText = computed(() =>
   [props.photo.aigcModel || '模型未标注', props.photo.aigcProvider].filter(Boolean).join(' · '),
 )
@@ -307,7 +309,7 @@ onBeforeUnmount(() => {
 
 /** 读屏用：作品标题 + 作者，不重复装饰性信息 */
 const imgAlt = computed(() =>
-  props.photo.author ? `${props.photo.title} · ${props.photo.author}` : props.photo.title,
+  `${props.photo.title} · ${authorName.value}`,
 )
 </script>
 

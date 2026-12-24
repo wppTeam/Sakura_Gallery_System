@@ -17,12 +17,11 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_admin_user, get_db
+from app.core.rate_limit import limiter
 from app.models.collection import Collection, CollectionPhoto
 from app.models.photo import Photo
 from app.models.photo_cluster import PhotoCluster
@@ -42,7 +41,6 @@ from app.crud import photo as photo_crud
 from app.api.v1.endpoints.photos import serialize_photos_admin
 
 router = APIRouter()
-limiter = Limiter(key_func=get_remote_address)
 
 MAX_PROPOSAL_CANDIDATES = 60
 MAX_CREATE_PHOTOS = 100

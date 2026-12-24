@@ -6,6 +6,7 @@
  * 注意：响应拦截器返回 response.data（已解包），
  * 因此 request.get<T>() 实际返回 Promise<T>，而非 Promise<AxiosResponse<T>>。
  */
+import { getAccessToken, getRefreshToken, setTokens, clearTokens } from '../utils/authToken'
 import axios, { type AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
 import type { ApiError } from '../types/api'
 
@@ -65,7 +66,7 @@ function isAnonymousGet(config: any): boolean {
   const method = String(config.method || 'get').toLowerCase()
   // 与请求拦截器加 Authorization 的条件一致：无 token 才是匿名公开请求。
   // 带 token 的响应随登录态变化（如 is_favorited），绝不能进共享缓存。
-  const hasToken = !!(localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token'))
+  const hasToken = !!config.headers?.Authorization || !!getAccessToken()
   return method === 'get' && !hasToken && !config.__fromCache
 }
 
@@ -106,24 +107,67 @@ const request = _axiosInstance as unknown as RequestFn
 // ────────────────────────────────────────────────────────────
 // Token 刷新状态管理
 // ────────────────────────────────────────────────────────────
-let isRefreshing = false
-let failedQueue: { resolve: (value: any) => void; reject: (error: any) => void }[] = []
+const refreshes = new Map<string, Promise<string>>()
+let refreshGeneration = 0
 
-function processQueue(error: any, token: string | null = null) {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error)
-    } else {
-      prom.resolve(token)
-    }
-  })
-  failedQueue = []
+function refreshSession(refresh: string): Promise<string> {
+  const pending = refreshes.get(refresh)
+  if (pending) return pending
+  const baseURL = import.meta.env.VITE_API_BASE_URL || ''
+  const task = axios.post(`${baseURL}/api/v1/auth/refresh`, { refresh_token: refresh }, { timeout: 30000 })
+    .then(({ data }) => {
+      if (!data.access_token || !data.refresh_token) throw new Error('登录已过期')
+      if (getRefreshToken() !== refresh) throw new Error('会话已切换')
+      setTokens(data.access_token, data.refresh_token)
+      refreshGeneration += 1
+      return data.access_token
+    })
+    .finally(() => refreshes.delete(refresh))
+  refreshes.set(refresh, task)
+  return task
+}
+
+export function isCanceledRequest(error: { code?: string; name?: string }) {
+  return axios.isCancel(error) || error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError'
+}
+
+const statusMessages: Record<number, string> = {
+  400: '请求参数错误',
+  401: '身份验证失败，请重新登录',
+  403: '权限不足，无法访问该资源',
+  404: '请求的资源不存在',
+  409: '操作冲突，请刷新后重试',
+  422: '数据验证失败',
+  429: '操作过于频繁，请稍后再试',
+  500: '服务器错误，请稍后重试',
+  502: '服务暂时不可用，请稍后重试',
+  503: '服务暂时不可用，请稍后重试',
+}
+
+export function formatApiError(status: number, detail: unknown): string {
+  if (typeof detail === 'string' && detail.trim()) return detail.trim()
+  if (Array.isArray(detail)) {
+    const issue = detail.find(item => typeof item?.msg === 'string' && item.msg.trim())
+    if (issue) return `数据验证失败：${issue.msg.trim()}`
+  }
+  return statusMessages[status] || `请求失败 (${status})`
+}
+
+async function expireSession() {
+  clearTokens()
+  const { default: router } = await import('../router')
+  const { pathname, search, hash } = window.location
+  const redirect = pathname + search + hash
+  if (!getAccessToken() && router.resolve(redirect).meta.requiresAuth) {
+    await router.replace({ path: '/login', query: { redirect } })
+  }
 }
 
 // 请求拦截器
 _axiosInstance.interceptors.request.use(
-  (config: InternalAxiosRequestConfig) => {
-    const token = localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token')
+  (config: InternalAxiosRequestConfig & { _refreshGeneration?: number }) => {
+    config._refreshGeneration ??= refreshGeneration
+    const token = getAccessToken()
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`
     }
@@ -154,75 +198,55 @@ _axiosInstance.interceptors.response.use(
     return response.data
   },
   async (error: AxiosError<ApiError>) => {
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean }
+    if (isCanceledRequest(error)) return Promise.reject(error)
+    const originalRequest = error.config as InternalAxiosRequestConfig & {
+      _retry?: boolean
+      _refreshGeneration?: number
+      silentNotFound?: boolean
+    }
     const { response } = error
+    if (response?.status === 404 && originalRequest?.silentNotFound) return Promise.reject(error)
 
-    if (
-      response?.status === 401 &&
-      !originalRequest._retry &&
-      !originalRequest.url?.includes('/auth/refresh') &&
-      !originalRequest.url?.includes('/auth/login')
-    ) {
-      const refreshTokenStr = localStorage.getItem('refresh_token') || sessionStorage.getItem('refresh_token')
-
-      if (refreshTokenStr) {
-        if (isRefreshing) {
-          return new Promise((resolve, reject) => {
-            failedQueue.push({ resolve, reject })
-          }).then((newToken) => {
-            originalRequest.headers.Authorization = `Bearer ${newToken}`
-            return _axiosInstance(originalRequest)
-          })
-        }
-
+    if (response?.status === 401 && !originalRequest?.url?.includes('/auth/login')) {
+      const access = getAccessToken()
+      const refresh = getRefreshToken()
+      const sent = originalRequest?.headers?.Authorization
+      if (
+        originalRequest &&
+        !originalRequest._retry &&
+        sent &&
+        access &&
+        sent !== `Bearer ${access}` &&
+        originalRequest._refreshGeneration !== undefined &&
+        originalRequest._refreshGeneration < refreshGeneration
+      ) {
+        // 并发请求在刷新后才带着旧令牌返回 401：直接换代重试一次，不再重复刷新。
         originalRequest._retry = true
-        isRefreshing = true
-
-        try {
-          const baseURL = import.meta.env.VITE_API_BASE_URL || ''
-          const res = await axios.post(`${baseURL}/api/v1/auth/refresh`, {
-            refresh_token: refreshTokenStr,
-          })
-
-          const { access_token, refresh_token } = res.data
-          // 保持与原存储位置一致
-          if (localStorage.getItem('auth_token')) {
-            localStorage.setItem('auth_token', access_token)
-            localStorage.setItem('refresh_token', refresh_token)
-          } else {
-            sessionStorage.setItem('auth_token', access_token)
-            sessionStorage.setItem('refresh_token', refresh_token)
-          }
-
-          processQueue(null, access_token)
-
-          originalRequest.headers.Authorization = `Bearer ${access_token}`
-          return _axiosInstance(originalRequest)
-        } catch (refreshError) {
-          processQueue(refreshError, null)
-          localStorage.removeItem('auth_token')
-          localStorage.removeItem('refresh_token')
-          sessionStorage.removeItem('auth_token')
-          sessionStorage.removeItem('refresh_token')
-          if (window.location.pathname !== '/login') {
-            window.location.href = '/login'
-          }
-          return Promise.reject(refreshError)
-        } finally {
-          isRefreshing = false
-        }
+        return _axiosInstance(originalRequest)
       }
+      if (sent && sent !== `Bearer ${access}`) return Promise.reject(error)
+      if (refresh && originalRequest && !originalRequest._retry && !originalRequest.url?.includes('/auth/refresh')) {
+        originalRequest._retry = true
+        try {
+          const next = await refreshSession(refresh)
+          if (next !== getAccessToken()) return Promise.reject(error)
+        } catch (refreshError) {
+          if (getRefreshToken() === refresh) await expireSession()
+          return Promise.reject(refreshError)
+        }
+        return _axiosInstance(originalRequest)
+      }
+      await expireSession()
+      return Promise.reject(error)
     }
 
     // 网络抖动自愈：只对幂等 GET 且「没有拿到任何响应」的情况静默重试一次。
     // 生产偶发（边缘节点抖动、刷新瞬间连接被取消）时，避免首页同时弹 5 条「网络错误」。
     const cfg = (error && (error as AxiosError).config) || {}
     const method = String((cfg as any).method || 'get').toLowerCase()
-    const isCanceled = !!(error && ((error as any).code === 'ERR_CANCELED' || (error as any).__CANCEL__))
     if (
       error &&
       (method === 'get' || method === 'head' || method === 'options') &&
-      !isCanceled &&
       !(cfg as any)._networkRetried &&
       !response
     ) {
@@ -239,52 +263,9 @@ _axiosInstance.interceptors.response.use(
       })
     }
 
-    let errorMessage = '请求失败'
-
-    if (response) {
-      switch (response.status) {
-        case 400:
-          errorMessage = response.data?.detail || '请求参数错误'
-          break
-        case 401:
-          errorMessage = '身份验证失败，请重新登录'
-          localStorage.removeItem('auth_token')
-          localStorage.removeItem('refresh_token')
-          sessionStorage.removeItem('auth_token')
-          sessionStorage.removeItem('refresh_token')
-          if (window.location.pathname !== '/login') {
-            setTimeout(() => {
-              window.location.href = '/login'
-            }, 1000)
-          }
-          break
-        case 403:
-          errorMessage = '权限不足，无法访问该资源'
-          break
-        case 404:
-          errorMessage = '请求的资源不存在'
-          break
-        case 422:
-          errorMessage = response.data?.detail || '数据验证失败'
-          break
-        case 429:
-          errorMessage = '操作过于频繁，请稍后再试'
-          break
-        case 500:
-          errorMessage = '服务器错误，请稍后重试'
-          break
-        case 502:
-        case 503:
-          errorMessage = '服务暂时不可用，请稍后重试'
-          break
-        default:
-          errorMessage = response.data?.detail || `请求失败 (${response.status})`
-      }
-    } else if (error.request) {
-      errorMessage = '网络错误，请检查网络连接'
-    } else {
-      errorMessage = '请求配置错误'
-    }
+    const errorMessage = response
+      ? formatApiError(response.status, response.data?.detail)
+      : error.request ? '网络错误，请检查网络连接' : '请求配置错误'
 
     if (globalErrorHandler) {
       globalErrorHandler(errorMessage, 'error')

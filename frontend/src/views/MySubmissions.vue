@@ -292,6 +292,8 @@
       </div>
     </main>
 
+    <SiteFooter />
+
     <n-modal
       v-model:show="appealOpen"
       preset="card"
@@ -395,6 +397,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { NIcon, useMessage } from 'naive-ui'
 import { SearchOutline } from '@vicons/ionicons5'
 import SiteHeader from '../components/layout/SiteHeader.vue'
+import SiteFooter from '../components/layout/SiteFooter.vue'
 import EmptyState from '../components/public/EmptyState.vue'
 import { formatDate } from '../utils/format'
 import { fetchPhotoAppeal, submitPhotoAppeal, type PhotoAppeal } from '../api/appeals'

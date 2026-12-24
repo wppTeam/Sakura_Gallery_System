@@ -1,3 +1,5 @@
+import { resolveAuthorName } from '../utils/author'
+import { getAccessToken } from '../utils/authToken'
 /**
  * 公共端只读接口（匿名可访问）
  *
@@ -9,7 +11,7 @@
 import request, { encodeQueryParams } from './index'
 import type { Photo, PhotoListResponse, TaxonomyValue } from '../types/photo'
 import { getImageUrl, getPhotoDownloadUrl, getPhotoUrl } from '../utils/format'
-import { displayPhotoAuthor, displayPhotoTitle } from '../utils/photoDisplay'
+import { displayPhotoTitle } from '../utils/photoDisplay'
 
 /** 作品类型：后端 works 模型落地前只有 photo，AIGC 角标位预留 */
 export type WorkKind = 'photo' | 'aigc' | 'template'
@@ -269,7 +271,7 @@ export function toPublicPhoto(photo: Photo): PublicPhoto {
     id: photo.id,
     kind,
     title: displayPhotoTitle(photo),
-    author: displayPhotoAuthor(photo),
+    author: resolveAuthorName(photo),
     width: knownRatio ? width : 0,
     height: knownRatio ? height : 0,
     aspectRatio: Math.min(Math.max(aspectRatio, 0.55), 2.2),
@@ -332,8 +334,7 @@ export async function fetchPublicPhotos(query: PublicPhotoQuery = {}): Promise<P
 
 /** 读取单张公开作品（创作工坊 Remix / 同款配方深链用） */
 export async function fetchPublicPhotoById(photoId: string): Promise<PublicPhoto> {
-  const data = await request.get<Photo>(`/api/v1/photos/${encodeURIComponent(photoId)}`)
-  return toPublicPhoto(data)
+  return toPublicPhoto(await fetchPublicPhotoRaw(photoId))
 }
 
 /** 视觉相似推荐：一条 = 作品 + 相似度 + 中文理由（后端 reasons 最多 3 条） */
@@ -875,5 +876,16 @@ export async function fetchCreators(
     return { items, total: countOf(entry.total), limit, offset, error: false }
   } catch {
     return { items: [], total: 0, limit, offset, error: true }
+  }
+}
+
+/** 公开详情优先，登录用户可查看自己的待审稿件。 */
+export async function fetchPublicPhotoRaw(photoId: string): Promise<Photo> {
+  const id = encodeURIComponent(photoId)
+  try {
+    return await request.get<Photo>(`/api/v1/photos/public/${id}`, { silentNotFound: true })
+  } catch (error) {
+    if ((error as { response?: { status?: number } }).response?.status !== 404 || !getAccessToken()) throw error
+    return request.get<Photo>(`/api/v1/photos/${id}`)
   }
 }

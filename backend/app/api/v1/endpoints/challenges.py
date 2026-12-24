@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import get_current_admin_user, get_current_user, get_db
+from app.core.deps import get_current_admin_user, get_current_active_user, get_db
 from app.models.collection import Collection, CollectionPhoto
 from app.models.photo import Photo
 from app.models.user import User
@@ -50,10 +50,14 @@ def _slugify_challenge(title: str) -> str:
 
 
 def _thumb_for(photo: Photo) -> str:
+    return _thumb_for_id(photo.id)
+
+
+def _thumb_for_id(photo_id: str) -> str:
     return (
-        direct_media_url(f"variants/{photo.id}_640.webp", content_type="image/webp")
-        or direct_media_url(f"thumbnails/{photo.id}_thumb.jpg", content_type="image/jpeg")
-        or f"/api/v1/photos/{photo.id}/image/thumbnail"
+        direct_media_url(f"variants/{photo_id}_640.webp", content_type="image/webp")
+        or direct_media_url(f"thumbnails/{photo_id}_thumb.jpg", content_type="image/jpeg")
+        or f"/api/v1/photos/{photo_id}/image/thumbnail"
     )
 
 
@@ -182,30 +186,31 @@ async def list_challenges(db: AsyncSession = Depends(get_db)):
 
     now = datetime.utcnow()
     items: list[ChallengeSummaryOut] = []
-    for col in cols:
-        entries = await _load_challenge_entries(db, col.id, sort="popular", limit=1)
-        count = int(
-            (
-                await db.execute(
-                    select(func.count())
-                    .select_from(CollectionPhoto)
-                    .join(Photo, Photo.id == CollectionPhoto.photo_id)
-                    .where(
-                        CollectionPhoto.collection_id == col.id,
-                        Photo.status == "approved",
-                        func.coalesce(Photo.privacy_level, "normal") != "sensitive",
-                    )
-                )
-            ).scalar_one()
-            or 0
+    visible = (Photo.status == "approved", func.coalesce(Photo.privacy_level, "normal") != "sensitive")
+    cid = CollectionPhoto.collection_id
+    ranked = (
+        select(
+            cid.label("cid"), Photo.id.label("pid"),
+            func.count().over(partition_by=cid).label("total"),
+            func.row_number().over(
+                partition_by=cid,
+                order_by=(func.coalesce(Photo.likes_count, 0).desc(),
+                          func.coalesce(Photo.views, 0).desc(), CollectionPhoto.added_at.desc()),
+            ).label("rank"),
         )
-        cover_url: Optional[str] = None
-        if col.cover_photo_id:
-            cp = await db.get(Photo, col.cover_photo_id)
-            if cp is not None:
-                cover_url = _thumb_for(cp)
-        if not cover_url and entries:
-            cover_url = entries[0].thumb_url
+        .join(Photo, Photo.id == CollectionPhoto.photo_id)
+        .where(cid.in_([c.id for c in cols]), *visible)
+        .subquery()
+    )
+    rows = await db.execute(select(ranked).where(ranked.c.rank == 1))
+    summaries = {row.cid: (row.total, row.pid) for row in rows}
+    ids = {c.cover_photo_id for c in cols if c.cover_photo_id}
+    ids.update(pid for _, pid in summaries.values())
+    covers = set(await db.scalars(select(Photo.id).where(Photo.id.in_(ids), *visible)))
+    for col in cols:
+        count, fallback = summaries.get(col.id, (0, None))
+        cover_id = col.cover_photo_id if col.cover_photo_id in covers else fallback
+        cover_url = _thumb_for_id(cover_id) if cover_id in covers else None
 
         items.append(
             ChallengeSummaryOut(
@@ -241,6 +246,7 @@ async def get_challenge_detail(
                 Collection.slug == slug,
                 Collection.kind == "challenge",
                 Collection.status == "published",
+                Collection.visibility == "public",
             )
         )
     ).scalars().first()
@@ -252,7 +258,7 @@ async def get_challenge_detail(
     cover_url: Optional[str] = None
     if col.cover_photo_id:
         cp = await db.get(Photo, col.cover_photo_id)
-        if cp is not None:
+        if cp is not None and cp.status == "approved" and cp.privacy_level != "sensitive":
             cover_url = _thumb_for(cp)
     if not cover_url and entries:
         cover_url = entries[0].thumb_url
@@ -278,7 +284,7 @@ async def submit_to_challenge(
     slug: str,
     payload: ChallengeSubmitRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     col = (
         await db.execute(
@@ -286,6 +292,7 @@ async def submit_to_challenge(
                 Collection.slug == slug,
                 Collection.kind == "challenge",
                 Collection.status == "published",
+                Collection.visibility == "public",
             )
         )
     ).scalars().first()
@@ -304,8 +311,8 @@ async def submit_to_challenge(
         raise HTTPException(status_code=404, detail="作品不存在")
     if photo.uploader_id != current_user.id and current_user.role != "admin":
         raise HTTPException(status_code=403, detail="只能投稿自己的作品参与主题征集")
-    if photo.status == "rejected":
-        raise HTTPException(status_code=400, detail="被驳回的作品不能参与征集")
+    if photo.status in {"rejected", "deleted"}:
+        raise HTTPException(status_code=400, detail="被驳回或已删除的作品不能参与征集")
     if (photo.privacy_level or "normal") == "sensitive":
         raise HTTPException(status_code=400, detail="人像隐私保护作品暂不参与公开征集")
 
@@ -370,6 +377,7 @@ async def create_challenge(
         sort_order=0,
     )
     db.add(col)
+    await db.flush()
     await log_audit(
         db,
         user_id=admin.id,
@@ -415,9 +423,15 @@ async def promote_challenge_entry(
     if col is None:
         raise HTTPException(status_code=404, detail="主题征集不存在")
 
-    photo = await db.get(Photo, photo_id)
+    photo = await db.get(Photo, photo_id, with_for_update=True)
     if photo is None:
         raise HTTPException(status_code=404, detail="作品不存在")
+
+    member = await db.scalar(select(CollectionPhoto.photo_id).where(
+        CollectionPhoto.collection_id == col.id, CollectionPhoto.photo_id == photo.id
+    ))
+    if not member or photo.status not in {"approved", "pending"} or photo.privacy_level == "sensitive":
+        raise HTTPException(400, "仅可晋升本期征集中的可公开作品")
 
     # 确保存在 editorial 精选集（slug="featured-picks"）
     featured = (
@@ -440,6 +454,12 @@ async def promote_challenge_entry(
     if photo.status == "pending":
         photo.status = "approved"
         photo.published_at = photo.published_at or datetime.utcnow()
+        from app.services.curation import sync_photo_curation
+        from app.services.search_index import refresh_search_document
+
+        await db.flush()
+        await sync_photo_curation(db, photo)
+        await refresh_search_document(db, photo)
 
     existing = (
         await db.execute(

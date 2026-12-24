@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.v1.endpoints.photos import _appeal_limiter
+from app.core.rate_limit import limiter
 from app.core import deps
 from app.core.database import Base
 from app.core.security import create_access_token
@@ -34,7 +34,7 @@ def appeal_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path / "uploads"))
     monkeypatch.setattr(settings, "AI_ENABLED", False)
     monkeypatch.setattr(settings, "MODERATION_ENABLED", False)
-    _appeal_limiter.reset()
+    limiter.reset()
 
     db_path = tmp_path / "appeals.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)

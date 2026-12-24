@@ -151,82 +151,90 @@
     </div>
 
     <div class="info-actions">
-      <button
-        type="button"
-        class="btn-fav"
-        :class="{ 'is-active': liked, 'is-busy': likePending }"
-        :aria-pressed="liked"
-        :disabled="likePending"
-        @click="$emit('toggle-like')"
-      >
-        <n-icon :component="liked ? ThumbsUp : ThumbsUpOutline" :size="17" />
-        <span>{{ liked ? '已赞' : '点赞' }}</span>
-      </button>
-
-      <button
-        type="button"
-        class="btn-fav"
-        :class="{ 'is-active': favorited, 'is-busy': favoritePending }"
-        :aria-pressed="favorited"
-        :disabled="favoritePending"
-        @click="$emit('toggle-favorite')"
-      >
-        <n-icon :component="favorited ? Heart : HeartOutline" :size="18" />
-        <span>{{ favorited ? '已收藏' : '收藏' }}</span>
-      </button>
-
-      <div v-if="detail.canViewOriginal" ref="menuRef" class="download-wrap">
-        <button type="button" class="btn-download" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
-          <n-icon :component="DownloadOutline" :size="18" />
-          <span>下载</span>
-          <n-icon :component="ChevronDownOutline" :size="14" />
+      <div class="info-actions-primary">
+        <button
+          type="button"
+          class="btn-fav"
+          :class="{ 'is-active': liked, 'is-busy': likePending }"
+          :aria-pressed="liked"
+          :disabled="likePending"
+          @click="$emit('toggle-like')"
+        >
+          <n-icon :component="liked ? ThumbsUp : ThumbsUpOutline" :size="16" />
+          <span>{{ liked ? '已赞' : '点赞' }}</span>
         </button>
-        <Transition name="menu">
-          <div v-if="menuOpen" class="download-menu" role="menu">
-            <a
-              v-for="option in downloadOptions"
-              :key="option.url"
-              class="download-item"
-              :href="option.url"
-              :download="option.filename"
-              rel="noopener"
-              @click="menuOpen = false"
-            >
-              <span class="download-label">{{ option.label }}</span>
-              <span class="download-note">{{ option.note }}</span>
-            </a>
-            <p class="download-tip">
-              <template v-if="detail.aigc">原图下载文件内含「AI 生成」隐藏标识（XMP）；</template>
-              原始构图与尺寸不做裁切；转载或商用前请先获得作者授权。
-            </p>
-          </div>
-        </Transition>
+
+        <button
+          type="button"
+          class="btn-fav"
+          :class="{ 'is-active': favorited, 'is-busy': favoritePending }"
+          :aria-pressed="favorited"
+          :disabled="favoritePending"
+          @click="$emit('toggle-favorite')"
+        >
+          <n-icon :component="favorited ? Heart : HeartOutline" :size="17" />
+          <span>{{ favorited ? '已收藏' : '收藏' }}</span>
+        </button>
+
+        <div v-if="detail.canViewOriginal" ref="menuRef" class="download-wrap">
+          <button type="button" class="btn-download" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
+            <n-icon :component="DownloadOutline" :size="17" />
+            <span>下载</span>
+            <n-icon :component="ChevronDownOutline" :size="13" />
+          </button>
+          <Transition name="menu">
+            <div v-if="menuOpen" class="download-menu" role="menu">
+              <a
+                v-for="option in downloadOptions"
+                :key="option.url"
+                class="download-item"
+                :href="option.url"
+                :download="option.filename"
+                rel="noopener"
+                @click="menuOpen = false"
+              >
+                <span class="download-label">{{ option.label }}</span>
+                <span class="download-note">{{ option.note }}</span>
+              </a>
+              <p class="download-tip">
+                <template v-if="detail.aigc">原图下载文件内含「AI 生成」隐藏标识（XMP）；</template>
+                原始构图与尺寸不做裁切；转载或商用前请先获得作者授权。
+              </p>
+            </div>
+          </Transition>
+        </div>
       </div>
 
-      <button
-        type="button"
-        class="btn-icon"
-        title="生成摄影边框 / 北化明信片"
-        aria-label="生成摄影边框或明信片"
-        @click="$emit('open-frame-studio')"
-      >
-        <n-icon :component="ImageOutline" :size="18" />
-      </button>
-      <button
-        type="button"
-        class="btn-icon"
-        title="收入我的专辑"
-        aria-label="收入我的专辑"
-        @click="$emit('open-add-collection')"
-      >
-        <n-icon :component="AlbumsOutline" :size="18" />
-      </button>
-      <button type="button" class="btn-icon" title="分享作品" aria-label="分享作品" @click="share">
-        <n-icon :component="ShareSocialOutline" :size="18" />
-      </button>
-      <button type="button" class="btn-icon" title="复制作品信息" aria-label="复制作品信息" @click="copyCitation">
-        <n-icon :component="CopyOutline" :size="18" />
-      </button>
+      <div class="info-actions-secondary" aria-label="更多工具">
+        <button
+          type="button"
+          class="btn-tool"
+          title="生成摄影边框 / 北化明信片"
+          aria-label="生成摄影边框或明信片"
+          @click="$emit('open-frame-studio')"
+        >
+          <n-icon :component="ImageOutline" :size="16" />
+          <span>明信片画框</span>
+        </button>
+        <button
+          type="button"
+          class="btn-tool"
+          title="收入我的专辑"
+          aria-label="收入我的专辑"
+          @click="$emit('open-add-collection')"
+        >
+          <n-icon :component="AlbumsOutline" :size="16" />
+          <span>收入专辑</span>
+        </button>
+        <button type="button" class="btn-tool" title="分享作品" aria-label="分享作品" @click="share">
+          <n-icon :component="ShareSocialOutline" :size="16" />
+          <span>分享作品</span>
+        </button>
+        <button type="button" class="btn-tool" title="复制作品信息" aria-label="复制作品信息" @click="copyCitation">
+          <n-icon :component="CopyOutline" :size="16" />
+          <span>复制信息</span>
+        </button>
+      </div>
     </div>
 
     <PaletteKitCard
@@ -324,6 +332,13 @@
         <n-icon :component="AlertCircleOutline" :size="16" />
         <span>作者尚未标注授权协议。默认保留所有权利，转载、二次创作或商用前请先联系作者获得许可。</span>
       </p>
+      <div class="license-actions">
+        <button type="button" class="license-copy-btn" @click="copyCitation">
+          <n-icon :component="CopyOutline" :size="14" />
+          <span>复制署名</span>
+        </button>
+        <span class="license-copy-hint">含标题、作者、协议与作品链接</span>
+      </div>
     </section>
 
     <div class="report-row">
@@ -765,26 +780,49 @@ onBeforeUnmount(() => {
   gap: 5px;
 }
 
-/* ── 操作区 ─────────────────────────────────────────── */
+/* ── 操作区：主操作与辅助工具分两行，避免 340px 侧栏挤压折行 ── */
 .info-actions {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 10px;
   padding: 14px 0;
   border-top: 1px solid var(--line, #f3dde5);
   border-bottom: 1px solid var(--line, #f3dde5);
 }
 
+.info-actions-primary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.info-actions-primary > .btn-fav,
+.info-actions-primary > .download-wrap {
+  flex: 1 0 auto;
+  min-width: 0;
+}
+
+.info-actions-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
 .btn-fav,
 .btn-download {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 10px 18px;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 10px;
   border-radius: 999px;
   border: 1px solid transparent;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease, transform 0.15s ease;
 }
@@ -843,10 +881,14 @@ onBeforeUnmount(() => {
   position: relative;
 }
 
+.download-wrap > .btn-download {
+  width: 100%;
+}
+
 .download-menu {
   position: absolute;
   top: calc(100% + 8px);
-  left: 0;
+  right: 0;
   z-index: 30;
   width: 268px;
   padding: 8px;
@@ -890,24 +932,35 @@ onBeforeUnmount(() => {
   color: #9a7f87;
 }
 
-.btn-icon {
+.btn-tool {
+  flex: 1 1 calc(50% - 4px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 999px;
   border: 1px solid var(--line, #f3dde5);
   background: transparent;
   color: var(--muted, #63474f);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
-.btn-icon:hover {
+.btn-tool:hover {
   color: var(--sakura-deep, #c93a63);
   border-color: #f5c3d2;
   background: var(--sakura-pale, #ffe9f0);
+}
+
+.btn-tool:focus-visible {
+  outline: 3px solid var(--focus-ring, rgba(201, 58, 99, 0.38));
+  outline-offset: 2px;
 }
 
 .menu-enter-active,
@@ -1236,6 +1289,49 @@ onBeforeUnmount(() => {
   color: #a58a92;
 }
 
+.license-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 2px;
+}
+
+.license-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  border: 1px solid #f5c3d2;
+  background: var(--sakura-pale, #ffe9f0);
+  color: var(--sakura-deep, #c93a63);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+
+.license-copy-btn:hover {
+  background: #ffdde8;
+  border-color: var(--sakura, #e8628c);
+}
+
+.license-copy-btn:active {
+  transform: scale(0.98);
+}
+
+.license-copy-btn:focus-visible {
+  outline: 3px solid var(--focus-ring, rgba(201, 58, 99, 0.38));
+  outline-offset: 2px;
+}
+
+.license-copy-hint {
+  font-size: 11px;
+  color: #a58a92;
+}
+
 .compliance-note {
   margin: 0;
   padding-top: 4px;
@@ -1260,14 +1356,17 @@ onBeforeUnmount(() => {
   }
 
   .info-actions {
-    flex-wrap: wrap;
-    gap: 8px;
+    gap: 9px;
   }
 
   .btn-fav,
   .btn-download {
-    padding: 9px 15px;
+    padding: 9px 8px;
     font-size: 13px;
+  }
+
+  .btn-tool {
+    min-height: 40px;
   }
 
   .download-menu {
@@ -1393,6 +1492,17 @@ onBeforeUnmount(() => {
 .report-note {
   font-size: 12px;
   color: var(--faint);
+}
+
+@media (max-width: 380px) {
+  .info-actions-primary {
+    flex-wrap: wrap;
+  }
+
+  .info-actions-primary > .btn-fav,
+  .info-actions-primary > .download-wrap {
+    flex: 1 1 calc(50% - 4px);
+  }
 }
 
 @media (max-width: 560px) {

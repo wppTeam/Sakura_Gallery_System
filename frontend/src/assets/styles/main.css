@@ -6,10 +6,13 @@
 @import "tailwindcss";
 
 /* ========== 基础样式 ========== */
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
+/* 放进 base 层，避免通配 reset 在 Tailwind v4 中覆盖 margin / padding 等 utilities */
+@layer base {
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
 }
 
 body {
@@ -189,95 +192,7 @@ img {
   border-radius: 12px;
 }
 
-/* ========== VCG 风格专用样式 ========== */
-/* 图片卡片 hover 遮罩 */
-.photo-card-hover {
-  position: relative;
-  overflow: hidden;
-  border-radius: 4px;
-  cursor: pointer;
-  aspect-ratio: 3 / 2;
-}
-
-.photo-card-hover.photo-card-portrait {
-  aspect-ratio: 2 / 3;
-}
-
-.photo-card-hover img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.photo-card-hover:hover img {
-  transform: scale(1.05);
-}
-
-.photo-card-hover .photo-overlay {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0);
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  padding: 16px;
-  transition: background 0.3s ease;
-}
-
-.photo-card-hover:hover .photo-overlay {
-  background: rgba(0, 0, 0, 0.35);
-}
-
-.photo-card-hover .photo-overlay-content {
-  opacity: 0;
-  transform: translateY(8px);
-  transition: all 0.3s ease;
-}
-
-.photo-card-hover:hover .photo-overlay-content {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-/* 红色品牌按钮 */
-.btn-vcg-red {
-  background-color: #e60012;
-  color: white;
-  border: none;
-  transition: all 0.2s ease;
-}
-
-.btn-vcg-red:hover {
-  background-color: #c4000f;
-}
-
-/* 标签 pills */
-.tag-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 12px;
-  border-radius: 16px;
-  font-size: 13px;
-  background: #f5f5f5;
-  color: #666;
-  transition: all 0.2s ease;
-  cursor: pointer;
-  border: 1px solid transparent;
-}
-
-.tag-pill:hover {
-  background: #e60012;
-  color: white;
-  border-color: #e60012;
-}
-
-.tag-pill.active {
-  background: #e60012;
-  color: white;
-  border-color: #e60012;
-}
+/* ========== 旧版 VCG 样式已清理（公共端使用樱花粉设计系统） ========== */
 
 /* 页面切换动画 */
 .page-enter-active,
@@ -292,7 +207,7 @@ img {
 
 /* ========== 全局颜色变量 ========== */
 :root {
-  --primary-color: #e60012;
+  --primary-color: #c93a63;
   --error-color: #d03050;
   --warning-color: #f0a020;
   --info-color: #2080f0;

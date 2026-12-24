@@ -20,7 +20,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncContextManager, AsyncIterator, Callable, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -30,9 +30,9 @@ from app.services import embedding_client, lexical_search, vector_search
 from app.services.agent_search import run_agent_search
 from app.services.agent_search.retriever import VECTOR_CANDIDATE_LIMIT, VECTOR_MIN_SCORE
 from app.services.agent_search.types import SearchIntent, SearchStep
-from app.services.ai_client import AIError, chat_with_tools
+from app.services.ai_client import chat_with_tools
 from app.services.lexical_search import SearchHit, build_match_reason, build_search_terms
-from app.services.visual_probe import ProbeError, build_visual_probe
+from app.services.visual_probe import ProbeError, build_visual_probe, probe_thumbnail_base64
 from app.services.visual_similarity import search_visual
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,22 @@ TOOL_AGENT_OPERATION = "agent_search.tool_loop"
 TOOL_AGENT_TIMEOUT_SECONDS = 12.0
 
 _REF_PATTERN = re.compile(r"#(\d{1,2})")
+_RAW_TOOL_MARKUP_PATTERNS = (
+    re.compile(r"<[｜|]DSML[｜|].*</[｜|]DSML[｜|][^>]*>", re.DOTALL | re.IGNORECASE),
+    re.compile(r"</?[｜|]DSML[｜|][^>]*>", re.IGNORECASE),
+    re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL | re.IGNORECASE),
+    re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE),
+)
+
+
+def _sanitize_model_explanation(text: str | None) -> str:
+    """剥离模型偶发泄露的原始工具调用/思维链标签，避免展示给终端用户。"""
+    if not text:
+        return ""
+    cleaned = text
+    for pattern in _RAW_TOOL_MARKUP_PATTERNS:
+        cleaned = pattern.sub("", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 SEARCH_TOOLS: list[dict[str, Any]] = [
     {
@@ -219,16 +235,19 @@ async def _exec_visual_similar_by_photo_id(
     *,
     filters: dict[str, Any],
     limit: int,
+    usage_store=None,
 ) -> list[SearchHit]:
     from app.models.photo import Photo
     from app.services.storage import get_storage
 
     photo = await db.get(Photo, photo_id)
-    if photo is None:
+    if photo is None or photo.status != "approved" or photo.privacy_level == "sensitive":
         return []
     key = photo.thumb_path or photo.compressed_path or photo.original_path
     if not key:
         return []
+    if usage_store is not None:
+        await db.commit()  # release the dedicated lookup before storage I/O
     storage = get_storage()
     try:
         raw = await run_in_threadpool(storage.read_bytes, key)
@@ -239,7 +258,10 @@ async def _exec_visual_similar_by_photo_id(
     if embedding_client.embedding_enabled():
         try:
             query_vec = await asyncio.wait_for(
-                embedding_client.embed_image(db, image_bytes=raw, ref_type="visual_followup"),
+                embedding_client.embed_image(
+                    usage_store or db, image_base64=await run_in_threadpool(probe_thumbnail_base64, raw),
+                    ref_type="visual_followup",
+                ),
                 timeout=3.5,
             )
         except Exception:
@@ -286,6 +308,7 @@ async def _exec_hybrid_probe_search(
     query: str,
     filters: dict[str, Any],
     limit: int,
+    usage_store=None,
 ) -> tuple[list[SearchHit], dict[str, Any], SearchStep]:
     """图 + 文混合检索：以参考图做视觉召回，叠加文本与结构化筛选融合重排。"""
     t0 = time.perf_counter()
@@ -294,7 +317,10 @@ async def _exec_hybrid_probe_search(
     if embedding_client.embedding_enabled():
         try:
             query_vec = await asyncio.wait_for(
-                embedding_client.embed_image(db, image_bytes=probe_bytes, ref_type="hybrid_probe"),
+                embedding_client.embed_image(
+                    usage_store or db, image_base64=await run_in_threadpool(probe_thumbnail_base64, probe_bytes),
+                    ref_type="hybrid_probe",
+                ),
                 timeout=4.0,
             )
         except Exception:
@@ -333,7 +359,8 @@ async def _exec_hybrid_probe_search(
                 lh.match_reason = build_match_reason(lh, terms)
         _merge_hits(bucket, lex_hits, weight=0.85)
 
-    ranked = _rank_bucket(bucket, limit)
+    # 保留完整候选页供调用方切片；total 必须是切片前的候选数。
+    ranked = _rank_bucket(bucket, len(bucket))
     probe_palette = getattr(probe, "palette_key", None) or getattr(probe, "palette", None)
     step = SearchStep(
         tool="visual_hybrid",
@@ -351,8 +378,30 @@ async def _exec_hybrid_probe_search(
     return ranked, probe_meta, step
 
 
+class _ModelUsageStore:
+    """AI client budget/provider reads and usage writes, isolated from model latency."""
+
+    def __init__(self, session_factory: Callable[[], AsyncContextManager[AsyncSession]]):
+        self.session_factory = session_factory
+        self.pending = []
+
+    async def execute(self, statement):
+        async with self.session_factory() as session:
+            # AsyncSession.execute buffers rows before returning.
+            return await session.execute(statement)
+
+    def add(self, event):
+        self.pending.append(event)
+
+    async def flush(self):
+        events, self.pending = self.pending, []
+        async with self.session_factory() as session:
+            session.add_all(events)
+            await session.commit()
+
+
 async def stream_tool_agent_search(
-    db: AsyncSession,
+    session_factory: Callable[[], AsyncContextManager[AsyncSession]],
     *,
     query: str,
     filters: Optional[dict[str, Any]] = None,
@@ -363,6 +412,13 @@ async def stream_tool_agent_search(
     offset: int = 0,
 ) -> AsyncIterator[dict[str, Any]]:
     """流式执行 Tool-Use 检索，按序产出 SSE 事件字典（step / results / done）。"""
+    async def invoke(operation_fn, *args, **kwargs):
+        # Never hold a transaction across a yield or between tool calls.
+        async with session_factory() as session:
+            result = await operation_fn(session, *args, **kwargs)
+            await session.commit()
+            return result
+
     started = time.perf_counter()
     clean_query = (query or "").strip()
     explicit_filters = dict(filters or {})
@@ -380,14 +436,14 @@ async def stream_tool_agent_search(
             "data": {"tool": "visual_hybrid", "status": "running", "label": "正在解析参考图并结合文字检索…"},
         }
         try:
-            hybrid_hits, probe_meta, step = await _exec_hybrid_probe_search(
-                db,
+            hybrid_hits, probe_meta, step = await invoke(
+                _exec_hybrid_probe_search,
                 probe_bytes=probe_bytes,
+                usage_store=_ModelUsageStore(session_factory),
                 query=clean_query,
                 filters=explicit_filters,
-                limit=limit,
+                limit=offset + limit,
             )
-            _merge_hits(bucket, hybrid_hits, weight=1.2)
             step_dict = step.to_dict()
             steps_log.append(step_dict)
             yield {
@@ -398,17 +454,18 @@ async def stream_tool_agent_search(
                     "probe": probe_meta,
                 },
             }
-            ranked = _rank_bucket(bucket, limit)
+            total = len(hybrid_hits)
+            ranked = hybrid_hits[offset : offset + limit]
             explanation = (
                 f"已根据你上传的参考图"
                 + (f"并结合「{clean_query}」" if clean_query else "")
-                + f"，为你找到 {len(ranked)} 件构图与氛围相近的作品。"
+                + f"，为你找到 {total} 件构图与氛围相近的作品。"
             )
             yield {
                 "event": "results",
                 "data": {
                     "hits": ranked,
-                    "total": len(ranked),
+                    "total": total,
                     "explanation": explanation,
                     "steps": steps_log,
                     "search_mode": "agent_hybrid",
@@ -425,8 +482,8 @@ async def stream_tool_agent_search(
 
     # 2) Agent 未启用或空查询 → 直接走确定性检索
     if not settings.AGENT_SEARCH_ENABLED or not clean_query:
-        fallback_res = await run_agent_search(
-            db,
+        fallback_res = await invoke(
+            run_agent_search,
             clean_query,
             filters=explicit_filters or None,
             limit=limit,
@@ -437,7 +494,7 @@ async def stream_tool_agent_search(
         yield {
             "event": "results",
             "data": {
-                "hits": fallback_res.hits,
+                "hits": fallback_res.results,
                 "total": fallback_res.total,
                 "explanation": fallback_res.explanation,
                 "steps": [s.to_dict() for s in fallback_res.steps],
@@ -479,14 +536,13 @@ async def stream_tool_agent_search(
     ]
 
     final_explanation = ""
-    used_tool_agent = False
     fallback_reason: Optional[str] = None
     last_facets = None
 
     try:
         for iteration in range(MAX_TOOL_ITERATIONS):
             turn = await chat_with_tools(
-                db,
+                _ModelUsageStore(session_factory),
                 operation=TOOL_AGENT_OPERATION,
                 messages=messages,
                 tools=SEARCH_TOOLS,
@@ -498,13 +554,17 @@ async def stream_tool_agent_search(
             )
             messages.append(turn.assistant_message)
             if not turn.tool_calls:
-                final_explanation = (turn.content or "").strip()
+                final_explanation = _sanitize_model_explanation(turn.content)
                 break
 
-            used_tool_agent = True
             for call in turn.tool_calls[:3]:
-                args = dict(call.arguments or {})
-                merged_filters = dict(args.get("filters") or {})
+                args = call.arguments if isinstance(call.arguments, dict) else {}
+                raw_filters = args.get("filters")
+                merged_filters = dict(raw_filters) if isinstance(raw_filters, dict) else {}
+                try:
+                    tool_limit = max(1, int(args.get("limit") or limit))
+                except (TypeError, ValueError, OverflowError):
+                    tool_limit = limit
                 merged_filters.update(explicit_filters)
 
                 t0 = time.perf_counter()
@@ -523,12 +583,12 @@ async def stream_tool_agent_search(
                             "label": f"正在关键词检索「{q_arg}」…",
                         },
                     }
-                    hits = await lexical_search.search_photos(
-                        db,
+                    hits = await invoke(
+                        lexical_search.search_photos,
                         q_arg,
                         keywords=terms,
                         filters=merged_filters,
-                        limit=min(int(args.get("limit") or limit), 40),
+                        limit=min(tool_limit, 40),
                         offset=0,
                     )
                     for h in hits:
@@ -567,20 +627,22 @@ async def stream_tool_agent_search(
                     if embedding_client.embedding_enabled():
                         try:
                             qvec = await asyncio.wait_for(
-                                embedding_client.embed_text(db, text=sq, ref_type="tool_agent"),
+                                embedding_client.embed_text(
+                                    _ModelUsageStore(session_factory), text=sq, ref_type="tool_agent"
+                                ),
                                 timeout=3.5,
                             )
                             if qvec is not None:
-                                cands = await lexical_search.list_public_photo_ids(
-                                    db, filters=merged_filters, limit=VECTOR_CANDIDATE_LIMIT
+                                cands = await invoke(
+                                    lexical_search.list_public_photo_ids, filters=merged_filters, limit=VECTOR_CANDIDATE_LIMIT
                                 )
-                                vids, mat = await vector_search.load_matrix(db, cands)
+                                vids, mat = await invoke(vector_search.load_matrix, cands)
                                 if mat is not None:
                                     v_res = vector_search.cosine_top_k(
                                         qvec, vids, mat, limit=24, min_score=VECTOR_MIN_SCORE
                                     )
-                                    fetched = await lexical_search.get_hits_by_ids(
-                                        db, [r[0] for r in v_res]
+                                    fetched = await invoke(
+                                        lexical_search.get_hits_by_ids, [r[0] for r in v_res]
                                     )
                                     for pid, sc in v_res:
                                         h = fetched.get(pid)
@@ -618,11 +680,12 @@ async def stream_tool_agent_search(
                         },
                     }
                     sim_hits = (
-                        await _exec_visual_similar_by_photo_id(
-                            db,
+                        await invoke(
+                            _exec_visual_similar_by_photo_id,
                             target_pid,
+                            usage_store=_ModelUsageStore(session_factory),
                             filters=merged_filters,
-                            limit=min(int(args.get("limit") or 16), 30),
+                            limit=min(tool_limit, 30),
                         )
                         if target_pid
                         else []
@@ -647,8 +710,8 @@ async def stream_tool_agent_search(
 
                 elif call.name == "inspect_facets":
                     q_arg = str(args.get("query") or "")
-                    facets = await lexical_search.compute_facets(
-                        db, q_arg or None, keywords=None, filters=merged_filters or None
+                    facets = await invoke(
+                        lexical_search.compute_facets, q_arg or None, keywords=None, filters=merged_filters or None
                     )
                     last_facets = facets
                     step = SearchStep(
@@ -665,9 +728,9 @@ async def stream_tool_agent_search(
                     }
                     tool_summary = {
                         "total": facets.total if facets else 0,
-                        "seasons": [f.value for f in (facets.season[:4] if facets else [])],
-                        "campuses": [f.value for f in (facets.campus[:4] if facets else [])],
-                        "tags": [f.value for f in (facets.tag[:6] if facets else [])],
+                        "seasons": [f.value for f in (facets.seasons[:4] if facets else [])],
+                        "campuses": [f.value for f in (facets.campuses[:4] if facets else [])],
+                        "tags": [f.value for f in (facets.tags[:6] if facets else [])],
                     }
 
                 messages.append(
@@ -677,19 +740,18 @@ async def stream_tool_agent_search(
                         "content": json.dumps(tool_summary, ensure_ascii=False),
                     }
                 )
-    except (AIError, Exception) as exc:
-        logger.warning("tool_agent fallback to run_agent_search: %s", exc)
+    except Exception as exc:
+        logger.warning("tool_agent degraded: %s", type(exc).__name__)
         fallback_reason = "tool_agent_fallback"
-        used_tool_agent = False
 
-    # 4) 若 Tool-Use 成功执行并拿到候选（或有解释），输出融合结果；否则无缝回退 run_agent_search
-    if used_tool_agent and bucket:
+    # 超时或后续工具失败时保留已有命中。
+    if bucket:
         ranked = _rank_bucket(bucket, offset + limit)[offset : offset + limit]
         total = len(bucket)
         if last_facets is None:
             try:
-                last_facets = await lexical_search.compute_facets(
-                    db, clean_query, keywords=None, filters=explicit_filters or None
+                last_facets = await invoke(
+                    lexical_search.compute_facets, clean_query, keywords=None, filters=explicit_filters or None
                 )
             except Exception:
                 last_facets = None
@@ -716,20 +778,20 @@ async def stream_tool_agent_search(
         yield {"event": "done", "data": {"ok": True}}
         return
 
-    # 降级回退到确定性/经典 Agent 检索
-    fallback_res = await run_agent_search(
-        db,
+    # 无命中时回退确定性检索，避免再次调用模型。
+    fallback_res = await invoke(
+        run_agent_search,
         clean_query,
         filters=explicit_filters or None,
         limit=limit,
         offset=offset,
-        mode="agent",
+        mode="fast",
         history=history,
     )
     yield {
         "event": "results",
         "data": {
-            "hits": fallback_res.hits,
+            "hits": fallback_res.results,
             "total": fallback_res.total,
             "explanation": fallback_res.explanation,
             "steps": steps_log + [s.to_dict() for s in fallback_res.steps],

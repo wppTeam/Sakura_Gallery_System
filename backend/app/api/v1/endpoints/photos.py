@@ -17,10 +17,11 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.rate_limit import limiter
 from app.core.deps import (
     get_current_admin_user,
     get_current_auditor_user,
-    get_current_user,
+    get_current_active_user,
     get_db,
     get_optional_current_user,
     get_optional_current_user_for_media,
@@ -68,8 +69,6 @@ from app.services import privacy
 from app.services import upload_preflight as preflight_service
 from app.services.visual_similarity import find_similar_photos
 from app.services.photo_navigation import get_neighbors
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from starlette.concurrency import run_in_threadpool
 
 from app.services.moderation_worker import enqueue_moderation
@@ -87,9 +86,7 @@ from app.services.notification import notify_user as send_notification
 
 settings = get_settings()
 
-# 申诉提交限流：防止刷接口（同一作者同一作品另有 pending 唯一约束兜底）。
-_appeal_limiter = Limiter(key_func=get_remote_address)
-_preflight_limiter = Limiter(key_func=get_remote_address)
+# 申诉与预审限流共用应用级 Limiter；申诉另有 pending 唯一约束兜底。
 
 
 # 进程内上传处理信号量：每 worker 同时只处理 N 张原图（见 settings.UPLOAD_PROCESS_CONCURRENCY）。
@@ -130,7 +127,7 @@ _MIME_SUFFIX = {
     "image/gif": ".gif",
 }
 _AIGC_FACE_SWAP_KEYWORDS = (
-    "换脸", "换头", "face swap", "faceswap", "deepfake", "人脸替换",
+    "换脸", "换头", "深伪", "深度伪造", "deep fake", "face-swap", "face swap", "faceswap", "deepfake", "人脸替换",
     "明星脸", "写真生成", "证件照生成", "脱衣", "nudify",
 )
 logger = logging.getLogger(__name__)
@@ -169,7 +166,7 @@ async def can_access_photo_publicly(
 ) -> bool:
     if photo.status != "approved":
         return False
-    if photo.category != "Portrait":
+    if photo.category != "Portrait" and not privacy.is_sensitive(photo):
         return True
     return await can_access_portrait_photo(db, current_user, portrait_visibility)
 
@@ -412,26 +409,26 @@ def _license_info(code: Optional[str]) -> Optional[dict[str, Any]]:
 
 async def _uploader_public_info(
     db: AsyncSession, uploader_ids: Iterable[str | None]
-) -> dict[str, tuple[Optional[str], bool]]:
+) -> dict[str, tuple[Optional[str], bool, Optional[str]]]:
     """批量取公开用户名与北化认证状态：列表/相似接口一次查询，避免每张图 lookups。"""
     ids = {uid for uid in uploader_ids if uid}
     if not ids:
         return {}
     rows = (
         await db.execute(
-            select(User.id, User.username, User.buct_verified).where(
+            select(User.id, User.username, User.buct_verified, User.display_name).where(
                 User.id.in_(ids), User.is_active.is_(True)
             )
         )
     ).all()
-    return {user_id: (username, bool(verified)) for user_id, username, verified in rows}
+    return {user_id: (username, bool(verified), name) for user_id, username, verified, name in rows}
 
 
 async def _uploader_usernames(
     db: AsyncSession, uploader_ids: Iterable[str | None]
 ) -> dict[str, str]:
     info = await _uploader_public_info(db, uploader_ids)
-    return {uid: uname for uid, (uname, _) in info.items() if uname}
+    return {uid: uname for uid, (uname, _, _) in info.items() if uname}
 
 
 async def serialize_photo(
@@ -440,6 +437,7 @@ async def serialize_photo(
     *,
     redact: bool = False,
     uploader_username: str | None = None,
+    uploader_display_name: str | None = None,
     uploader_buct_verified: bool | None = None,
     free_tags: list[str] | None = None,
 ) -> PhotoResponse:
@@ -461,9 +459,15 @@ async def serialize_photo(
     photo_dict["uploader_username"] = uploader_username
     if uploader_buct_verified is None and photo.uploader_id:
         info = await _uploader_public_info(db, [photo.uploader_id])
-        photo_dict["uploader_buct_verified"] = info.get(photo.uploader_id, (None, False))[1]
+        uploader_username, verified, uploader_display_name = info.get(photo.uploader_id, (None, False, None))
+        photo_dict["uploader_username"] = uploader_username
+        photo_dict["uploader_buct_verified"] = verified
     else:
         photo_dict["uploader_buct_verified"] = bool(uploader_buct_verified)
+    photo_dict["author"] = (
+        (photo.author or "").strip() or (uploader_display_name or "").strip()
+        or uploader_username or _parse_photo_author(photo.description)
+    )
     # AI 画面描述：脱敏视角（匿名看 sensitive 作品）不返回，避免描述泄漏人物特征
     caption = None if redact else _internal_exif(photo, "_ai_caption")
     photo_dict["ai_caption"] = caption[:300] if isinstance(caption, str) else None
@@ -482,13 +486,14 @@ async def serialize_photos(
     out: List[PhotoResponse] = []
     for photo in photos:
         redact = privacy.should_redact_for_viewer(photo, current_user)
-        uname, verified = info_map.get(photo.uploader_id, (None, False))
+        uname, verified, name = info_map.get(photo.uploader_id, (None, False, None))
         out.append(
             await serialize_photo(
                 db,
                 photo,
                 redact=redact,
                 uploader_username=uname,
+                uploader_display_name=name,
                 uploader_buct_verified=verified,
                 free_tags=tags_map.get(str(photo.id), []),
             )
@@ -562,7 +567,7 @@ class BatchLicenseRequest(BaseModel):
 async def batch_set_my_photos_license(
     payload: BatchLicenseRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     from sqlalchemy import update as sa_update
     from app.services.licenses import normalize_license
@@ -574,7 +579,11 @@ async def batch_set_my_photos_license(
     if not target_license:
         raise HTTPException(status_code=400, detail="请指定有效的授权协议代码")
 
-    conditions = [Photo.uploader_id == current_user.id]
+    conditions = [
+        Photo.uploader_id == current_user.id,
+        Photo.status != "deleted",
+        Photo.aigc_meta["source_work_id"].as_string().is_(None),
+    ]
     if payload.photo_ids:
         conditions.append(Photo.id.in_(payload.photo_ids))
     if payload.only_unset:
@@ -647,8 +656,8 @@ async def list_public_photos(
     # 当前访问者达到 portrait_visibility 要求时才纳入（并且仍然只给脱敏图）。
     # 白名单用户（sensitive_access，管理员授予）默认纳入且看原图。
     # AIGC 频道是例外：kind=aigc 始终只列非敏感作品；详情与普通列表规则不变。
-    show_sensitive = privacy.has_sensitive_access(current_user)
-    if include_sensitive and not show_sensitive:
+    show_sensitive = privacy.has_sensitive_access(current_user) and not should_filter_portrait
+    if include_sensitive and current_user and not show_sensitive:
         if portrait_visibility == PortraitVisibility.PUBLIC:
             show_sensitive = True
         elif portrait_visibility == PortraitVisibility.LOGIN_REQUIRED:
@@ -727,7 +736,9 @@ async def list_public_photos(
 
 
 @router.post("/interpret-search", response_model=SearchInterpretResponse)
+@limiter.limit("30/minute")
 async def interpret_search(
+    request: Request,
     payload: SearchInterpretRequest,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
@@ -755,8 +766,6 @@ async def get_public_photo(
     if not photo or not await can_access_photo_publicly(db, photo, current_user, portrait_visibility):
         raise HTTPException(status_code=404, detail="Photo not found")
     # 人像隐私：匿名不展示 sensitive 作品；登录用户看脱敏图；作者/审核员看原图。
-    username_map = await _uploader_usernames(db, [photo.uploader_id])
-    uploader_username = username_map.get(photo.uploader_id)
     if privacy.is_sensitive(photo):
         if current_user is None:
             raise HTTPException(status_code=404, detail="Photo not found")
@@ -764,9 +773,9 @@ async def get_public_photo(
         if redact and not privacy.has_redacted_media(photo):
             raise HTTPException(status_code=404, detail="该作品的脱敏图暂不可用")
         return await serialize_photo(
-            db, photo, redact=redact, uploader_username=uploader_username
+            db, photo, redact=redact
         )
-    return await serialize_photo(db, photo, uploader_username=uploader_username)
+    return await serialize_photo(db, photo)
 
 
 def _media_cache_control(photo: Photo) -> str:
@@ -1006,12 +1015,12 @@ async def download_photo(
 
 
 @router.post("/preflight", response_model=UploadPreflightResponse)
-@_preflight_limiter.limit("60/10minute")
+@limiter.limit("60/10minute")
 async def preflight_photo(
     request: Request,
     file: UploadFile = File(..., description="浏览器生成的小尺寸预览图"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """选图后生成可编辑建议；失败不阻断后续正式上传。"""
     if not file.content_type or not file.content_type.startswith("image/"):
@@ -1065,7 +1074,7 @@ async def upload_photo(
     aigc_face_swap: bool = Form(False),
     consent_confirmed: bool = Form(False, description="图生图/换脸类：已获得被摄者同意"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image")
@@ -1392,7 +1401,7 @@ async def list_photos(
 @router.get("/my-submissions/stats", response_model=MySubmissionStats)
 async def my_submissions_stats(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """作者工作台概览：按状态统计自己的投稿数，以及待受理的复核申请数。
 
@@ -1431,7 +1440,7 @@ async def list_my_submissions(
     campus: Optional[str] = None,
     search: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     limit = min(limit, 100)
     photos, total = await photo_crud.get_photos(
@@ -1479,13 +1488,13 @@ def _neighbor_item(photo: Photo) -> PhotoNeighborItem:
     status_code=status.HTTP_201_CREATED,
     summary="对被驳回的作品申请复核",
 )
-@_appeal_limiter.limit("5/hour")
+@limiter.limit("5/hour")
 async def create_photo_appeal(
     photo_id: str,
     payload: AppealCreate,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """作者本人对 status=rejected 的作品提交一次复核申请。
 
@@ -1547,7 +1556,7 @@ async def create_photo_appeal(
 async def get_photo_appeal(
     photo_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """作者本人（或管理员）查看最近一条复核申请；没有则返回 null。"""
     photo = await db.get(Photo, photo_id)
@@ -1666,7 +1675,7 @@ async def get_similar_photos(
 async def get_photo(
     photo_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     photo = await photo_crud.get_photo_with_tags(db, photo_id)
     if photo is None:
@@ -1718,14 +1727,22 @@ async def update_photo(
     photo_id: str,
     photo_update: PhotoUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     photo = await photo_crud.get_photo_with_tags(db, photo_id)
     if photo is None:
         raise HTTPException(status_code=404, detail="Photo not found")
     if photo.uploader_id != current_user.id and not is_reviewer(current_user):
         raise HTTPException(status_code=403, detail="Not authorized to update this photo")
-    updated_photo = await photo_crud.update_photo(db, photo, photo_update)
+    if "status" in photo_update.model_fields_set:
+        if not is_reviewer(current_user):
+            raise HTTPException(403, "只有审核员可以修改审核状态")
+        if photo_update.status not in {"pending", "approved", "rejected"}:
+            raise HTTPException(400, "无效的审核状态")
+    try:
+        updated_photo = await photo_crud.update_photo(db, photo, photo_update)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     legacy_fields = {"season", "category", "campus"} & photo_update.model_fields_set
     if legacy_fields:
         await ensure_default_taxonomy(db)
@@ -1748,7 +1765,7 @@ async def delete_photo(
     photo_id: str,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     photo = await photo_crud.get_photo(db, photo_id)
     if photo is None:
@@ -1862,7 +1879,7 @@ async def batch_delete_photos(
     photo_ids: List[str],
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin_user),
 ):
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Only administrators can delete photos in batch")
@@ -1888,7 +1905,7 @@ async def add_photo_tags(
     photo_id: str,
     tag_names: List[str],
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     photo = await photo_crud.get_photo(db, photo_id)
     if photo is None:
@@ -1912,7 +1929,7 @@ async def remove_photo_tag(
     photo_id: str,
     tag_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     photo = await photo_crud.get_photo(db, photo_id)
     if photo is None:
@@ -1945,7 +1962,7 @@ async def update_photo_classifications(
     photo_id: str,
     body: "PhotoClassificationUpdateSchema",
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Batch update photo classifications. Accepts { facet_key: node_id } mapping."""
     photo = await photo_crud.get_photo_with_tags(db, photo_id)
@@ -1970,7 +1987,7 @@ async def remove_photo_classification(
     photo_id: str,
     facet_key: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Remove a single classification from a photo by facet key."""
     photo = await photo_crud.get_photo_with_tags(db, photo_id)
@@ -1991,7 +2008,7 @@ async def update_photo_classifications_post(
     photo_id: str,
     body: "PhotoClassificationUpdateSchema",
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """POST alternative for updating photo classifications (workaround for proxy filtering)."""
     return await update_photo_classifications(photo_id, body, db, current_user)
@@ -2002,19 +2019,21 @@ async def remove_photo_classification_post(
     photo_id: str,
     facet_key: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """POST alternative for removing a photo classification (workaround for proxy filtering)."""
     return await remove_photo_classification(photo_id, facet_key, db, current_user)
 
 
 @router.post("/{photo_id}/ai-analysis", response_model=AIAnalysisTaskResponse, status_code=status.HTTP_202_ACCEPTED)
+@limiter.limit("10/minute")
 async def create_photo_ai_analysis(
+    request: Request,
     photo_id: str,
     payload: AIAnalysisTaskCreate,
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     photo = await photo_crud.get_photo(db, photo_id)
     if photo is None:
@@ -2128,7 +2147,7 @@ async def batch_ai_analysis(
 async def get_photo_ai_analysis(
     photo_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     photo = await photo_crud.get_photo(db, photo_id)
     if photo is None:

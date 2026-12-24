@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -81,4 +84,6 @@ jobs:
           npm ci
           npm run test:search
           npm run test:admin-media
+          npm run test:upload
+          npm run test:core
           npm run build

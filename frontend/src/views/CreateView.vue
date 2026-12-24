@@ -1,5 +1,5 @@
 <template>
-  <main class="studio-page">
+  <div class="studio-page">
     <div class="studio-wrap">
       <!-- 面包屑与画廊入口 -->
       <div class="studio-topbar">
@@ -815,7 +815,7 @@
         </div>
       </template>
     </n-modal>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

@@ -849,7 +849,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
-  document.title = '视觉百花 Sakura Gallery'
 })
 </script>
 
@@ -1063,7 +1062,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <button type="button" class="live-step-fast" @click="setMode('fast')">
-            切换极速模式 →
+            切换快速检索 →
           </button>
         </div>
 
@@ -1169,6 +1168,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 智能总结文案铺满卡片宽度，避免被 SearchStepsTimeline 的 --measure(24em) 挤在左侧窄栏 */
+:deep(.agent-process) {
+  width: 100%;
+}
+
+:deep(.agent-process .agent-explain) {
+  max-width: 100%;
+}
+
 .context-bar {
   display: flex;
   flex-wrap: wrap;

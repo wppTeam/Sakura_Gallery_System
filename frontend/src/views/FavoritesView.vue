@@ -1,5 +1,5 @@
 <template>
-  <main class="favorites-page">
+  <div class="favorites-page">
     <div class="wrap">
       <nav class="fav-crumb" aria-label="面包屑">
         <RouterLink class="fav-crumb-link" to="/">
@@ -66,7 +66,7 @@
         </div>
       </template>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

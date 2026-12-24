@@ -343,6 +343,17 @@ async def update_photo(
     photo_update: PhotoUpdate,
 ) -> Photo:
     update_data = photo_update.model_dump(exclude_unset=True)
+    if "license" in update_data:
+        from app.services.licenses import normalize_license
+
+        proposed = normalize_license(update_data["license"])
+        meta = photo.aigc_meta or {}
+        if source_id := meta.get("source_work_id"):
+            source = await db.get(Photo, source_id)
+            for code in (photo.license, meta.get("source_license"), source.license if source else None):
+                if code in {"CC-BY-SA-4.0", "BUCT-NC"} and proposed != code:
+                    raise ValueError("二创作品必须继承源作品协议")
+        update_data["license"] = proposed
     for field, value in update_data.items():
         setattr(photo, field, value)
     await db.commit()
