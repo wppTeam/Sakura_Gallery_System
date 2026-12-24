@@ -82,4 +82,10 @@ def get_season_preset(key: str | None) -> dict[str, Any] | None:
 
 def get_campus_email_domains() -> tuple[str, ...]:
     raw = get_campus_config().get("campus_email_domains") or ["@buct.edu.cn", "@mail.buct.edu.cn"]
-    return tuple(str(d).strip().lower() for d in raw if str(d).strip())
+    domains: list[str] = []
+    for value in raw:
+        domain = str(value).strip().lower().lstrip("@")
+        if domain:
+            domains.append(f"@{domain}")
+    return tuple(domains)
+

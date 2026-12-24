@@ -13,8 +13,10 @@
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +40,8 @@ from app.services.aigc_generation import generated_dir
 from app.services.audit import log_audit
 from app.services.photo_assets import photo_asset_paths
 
+logger = logging.getLogger(__name__)
+
 
 class LastAdminError(RuntimeError):
     """试图注销站点最后一位管理员。"""
@@ -54,20 +58,42 @@ async def _count_other_active_admins(db: AsyncSession, user_id: str) -> int:
     return int(result.scalar() or 0)
 
 
-def _remove_generation_files(generation: AIGCGeneration) -> int:
+def _remove_generation_files(generation_id: str) -> int:
     """删除 AI 创作台草稿图（本地 uploads/generated/<id>.<fmt>）。"""
     removed = 0
     try:
         base = generated_dir()
-    except Exception:  # noqa: BLE001 - 上传目录不可用时不影响账号注销
+    except Exception as exc:  # noqa: BLE001 - 上传目录不可用时不影响账号注销
+        logger.warning("account deletion: generated directory unavailable: %s", exc)
         return 0
-    for path in base.glob(f"{generation.id}.*"):
+    for path in base.glob(f"{generation_id}.*"):
         try:
             path.unlink()
             removed += 1
-        except OSError:
-            continue
+        except OSError as exc:
+            logger.warning("account deletion: failed to remove %s: %s", path, exc)
     return removed
+
+
+def _cleanup_files(
+    storage: Any, asset_paths: list[str], generation_ids: list[str]
+) -> tuple[int, int]:
+    """事务提交后的尽力文件清理；失败只记录日志，不回滚账号删除。"""
+    photo_files = 0
+    generation_files = 0
+    if asset_paths:
+        try:
+            photo_files = storage.delete_many(asset_paths)
+        except Exception as exc:  # noqa: BLE001 - 注销已提交，文件失败不得反失败
+            logger.warning("account deletion: photo asset cleanup failed: %s", exc)
+    for generation_id in generation_ids:
+        try:
+            generation_files += _remove_generation_files(generation_id)
+        except Exception as exc:  # noqa: BLE001 - 单个草稿失败不影响其余清理
+            logger.warning(
+                "account deletion: generation cleanup failed id=%s: %s", generation_id, exc
+            )
+    return photo_files, generation_files
 
 
 
@@ -183,32 +209,29 @@ async def delete_account(
     photo_ids = [photo.id for photo in photo_rows]
     await _detach_legacy_references(db, user, photo_ids)
 
-    # 2) 作品与全部派生文件：先汇总路径，S3 后端一次 DeleteObjects 批量删除
+    # 2) 先汇总派生文件路径；实际 IO 必须在数据库事务提交后执行
     stats["photos"] = len(photo_rows)
     asset_paths: list[str] = []
     for photo in photo_rows:
         asset_paths.extend(photo_asset_paths(photo))
-    if asset_paths:
-        stats["photo_files"] = storage.delete_many(asset_paths)
 
-    # 2) AI 创作台草稿（先删文件，再删行）
+    # 3) AI 创作台草稿（先删数据库行，提交后再清理文件）
     generations = (
         await db.execute(select(AIGCGeneration).where(AIGCGeneration.user_id == user.id))
     ).scalars().all()
     stats["generations"] = len(generations)
-    for generation in generations:
-        stats["generation_files"] += _remove_generation_files(generation)
+    generation_ids = [generation.id for generation in generations]
     if generations:
         await db.execute(delete(AIGCGeneration).where(AIGCGeneration.user_id == user.id))
 
-    # 3) 作者自建专辑（editorial 专辑 owner 为空，不受影响）
+    # 4) 作者自建专辑（editorial 专辑 owner 为空，不受影响）
     owned = (await db.execute(select(Collection.id).where(Collection.owner_id == user.id))).scalars().all()
     if owned:
         await db.execute(delete(CollectionPhoto).where(CollectionPhoto.collection_id.in_(owned)))
         await db.execute(delete(Collection).where(Collection.id.in_(owned)))
     stats["collections"] = len(owned)
 
-    # 4) 收藏、点赞、评论、关注、通知、邮箱验证码
+    # 5) 收藏、点赞、评论、关注、通知、邮箱验证码
     if photo_ids:
         await db.execute(delete(PhotoLike).where(PhotoLike.photo_id.in_(photo_ids)))
         await db.execute(delete(PhotoComment).where(PhotoComment.photo_id.in_(photo_ids)))
@@ -230,12 +253,12 @@ async def delete_account(
         )
         stats["email_codes"] = int(code_count.rowcount or 0)
 
-    # 5) 作品行（标签/分类关联已在第 1 步显式删除；favorites / moderation_reviews /
+    # 6) 作品行（标签/分类关联已在第 1 步显式删除；favorites / moderation_reviews /
     #    appeals / collection_photos 由数据库 ON DELETE CASCADE 清理）
     if photo_rows:
         await db.execute(delete(Photo).where(Photo.uploader_id == user.id))
 
-    # 6) 审计日志（user_id 外键 ON DELETE SET NULL，记录保留）
+    # 7) 审计日志（user_id 外键 ON DELETE SET NULL，记录保留）
     await log_audit(
         db,
         user_id=user.id,
@@ -245,12 +268,16 @@ async def delete_account(
         detail=(
             "作者自助注销账号："
             f"作品 {stats['photos']} 件、专辑 {stats['collections']} 个、"
-            f"收藏 {stats['favorites']} 条、清理文件 {stats['photo_files'] + stats['generation_files']} 个"
+            f"收藏 {stats['favorites']} 条"
         ),
         request=request,
     )
 
-    # 7) 最后才是账号行
+    # 8) 最后才是账号行；提交后异步线程清理文件，失败不改变注销结果
     await db.execute(delete(User).where(User.id == user.id))
     await db.commit()
+    stats["photo_files"], stats["generation_files"] = await run_in_threadpool(
+        _cleanup_files, storage, asset_paths, generation_ids
+    )
     return stats
+

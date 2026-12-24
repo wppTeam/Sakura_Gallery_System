@@ -17,12 +17,11 @@ from fastapi import (
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.deps import get_current_active_user, get_db
+from app.core.rate_limit import limiter
 from app.core.security import verify_password
 from app.crud import user as user_crud
 from app.models.user import User
@@ -36,8 +35,8 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 # 注销是不可逆操作，按 IP 限流，避免令牌泄露后被连续试探密码
-_account_limiter = Limiter(key_func=get_remote_address)
-_avatar_limiter = Limiter(key_func=get_remote_address)
+_account_limiter = limiter
+_avatar_limiter = limiter
 
 _AVATAR_MAX_BYTES = 5 * 1024 * 1024
 _AVATAR_SIZE = 512
@@ -82,8 +81,11 @@ async def update_my_profile(
                 detail="该用户名已被占用",
             )
 
+    email_changed = "email" in update_data and update_data["email"] != current_user.email
     for key, value in update_data.items():
         setattr(current_user, key, value)
+    if email_changed:
+        current_user.email_verified = False
 
     await db.commit()
     await db.refresh(current_user)
@@ -129,6 +131,14 @@ def _avatar_relpath(user_id: str) -> str:
     return f"{_AVATAR_SUBDIR}/{user_id}.webp"
 
 
+def _resolve_avatar_path(relative_path: str) -> Path:
+    base_dir = Path(settings.UPLOAD_DIR).resolve()
+    path = (base_dir / relative_path).resolve()
+    if not path.is_relative_to(base_dir):
+        raise HTTPException(status_code=404, detail="头像不存在")
+    return path
+
+
 def _write_avatar(data: bytes, dest: Path) -> None:
     """居中裁方 + 缩到 512 的 WebP 头像（头像允许裁切，作品原图不允许）。"""
     with Image.open(io.BytesIO(data)) as img:
@@ -152,12 +162,12 @@ async def upload_avatar(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    data = await file.read()
+    data = await file.read(_AVATAR_MAX_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="头像文件为空")
     if len(data) > _AVATAR_MAX_BYTES:
         raise HTTPException(status_code=400, detail="头像不能超过 5MB")
-    dest = Path(settings.UPLOAD_DIR) / _avatar_relpath(current_user.id)
+    dest = _resolve_avatar_path(_avatar_relpath(current_user.id))
     try:
         await run_in_threadpool(_write_avatar, data, dest)
     except Exception as exc:
@@ -175,7 +185,7 @@ async def delete_avatar(
     current_user: User = Depends(get_current_active_user),
 ):
     if current_user.avatar_path:
-        path = Path(settings.UPLOAD_DIR) / current_user.avatar_path
+        path = _resolve_avatar_path(current_user.avatar_path)
         await run_in_threadpool(path.unlink, True)
     current_user.avatar_path = None
     await db.commit()
@@ -191,7 +201,7 @@ async def get_avatar(
     user = await user_crud.get_user_by_id(db, user_id)
     if user is None or not user.avatar_path:
         raise HTTPException(status_code=404, detail="头像不存在")
-    path = Path(settings.UPLOAD_DIR) / user.avatar_path
+    path = _resolve_avatar_path(user.avatar_path)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="头像不存在")
     return FileResponse(
@@ -207,7 +217,8 @@ from datetime import datetime as _dt, timezone as _tz
 from pydantic import BaseModel as _BaseModel, EmailStr as _EmailStr, Field as _Field
 
 _BUCT_EMAIL_DOMAINS = ("@buct.edu.cn", "@mail.buct.edu.cn")
-_buct_verify_limiter = Limiter(key_func=get_remote_address)
+_buct_verify_limiter = limiter
+
 
 
 def _is_buct_campus_email(email: str) -> bool:

@@ -10,17 +10,17 @@ from __future__ import annotations
 
 import html
 import random
+import re
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.deps import get_db
+from app.core.rate_limit import limiter
 from app.models.photo import Photo
 from app.models.user import User
 from app.services.licenses import OPEN_LICENSE_CODES, license_detail
@@ -29,7 +29,9 @@ from app.services.spectrum import PALETTE_BY_KEY, spectrum_meta
 
 router = APIRouter()
 settings = get_settings()
-_open_limiter = Limiter(key_func=get_remote_address)
+_open_limiter = limiter
+_DEFAULT_PALETTE_COLORS = ["#e8628c", "#ffd7e4", "#5b8fc0", "#4f8f6a", "#4a2b35"]
+_HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 def _site_base() -> str:
@@ -67,7 +69,12 @@ def _build_svg_card(
     safe_title = html.escape((title or "视觉百花校园作品")[:28])
     safe_author = html.escape((author or "北化创作者")[:20])
     safe_lic = html.escape(license_label or "Sakura Gallery")
-    swatches = (palette_colors or ["#e8628c", "#ffd7e4", "#5b8fc0", "#4f8f6a", "#4a2b35"])[:5]
+    swatches = [
+        color for color in (palette_colors or [])
+        if isinstance(color, str) and _HEX_COLOR.fullmatch(color)
+    ][:5]
+    if not swatches:
+        swatches = list(_DEFAULT_PALETTE_COLORS)
     dots = "".join(
         f'<circle cx="{32 + idx * 20}" cy="96" r="6.5" fill="{html.escape(color)}" stroke="#ffffff" stroke-width="1.5"/>'
         for idx, color in enumerate(swatches)
@@ -184,7 +191,12 @@ async def get_random_open_work(
         return Response(
             content=svg,
             media_type="image/svg+xml; charset=utf-8",
-            headers={"Cache-Control": "no-cache, max-age=0"},
+            headers={
+                "Cache-Control": "no-cache, max-age=0",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                "X-Content-Type-Options": "nosniff",
+            },
+
         )
 
     aspect_ratio = (

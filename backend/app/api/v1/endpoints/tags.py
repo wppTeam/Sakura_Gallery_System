@@ -2,7 +2,7 @@
 Tag API endpoints
 """
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,8 +28,8 @@ router = APIRouter()
 
 @router.get("/public", response_model=TagListResponse)
 async def list_public_tags(
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=100),
     search: Optional[str] = None,
     category: Optional[str] = None,
     db: AsyncSession = Depends(get_db)
@@ -37,7 +37,7 @@ async def list_public_tags(
     """
     List tags with filtering and pagination (no authentication required)
     """
-    limit = min(limit, 200)
+    limit = min(limit, 100)
     
     tags, total = await tag_crud.get_tags(
         db,
@@ -57,8 +57,8 @@ async def list_public_tags(
 
 @router.get("", response_model=TagListResponse)
 async def list_tags(
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=100),
     search: Optional[str] = None,
     category: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
@@ -68,12 +68,12 @@ async def list_tags(
     List tags with filtering and pagination
     
     - **skip**: Number of records to skip
-    - **limit**: Maximum number of records to return (max 200)
+    - **limit**: Maximum number of records to return (max 100)
     - **search**: Search in tag name
     - **category**: Filter by category
     """
     # Limit maximum page size
-    limit = min(limit, 200)
+    limit = min(limit, 100)
     
     tags, total = await tag_crud.get_tags(
         db,
@@ -93,7 +93,7 @@ async def list_tags(
 
 @router.get("/public/popular", response_model=PublicTagCountsResponse)
 async def list_public_popular_tags(
-    limit: int = 12,
+    limit: int = Query(12, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
 ):
     """公开热门关键词（首页/探索页「画面关键词」用）。
@@ -122,7 +122,7 @@ async def list_public_popular_tags(
 
 @router.get("/popular", response_model=list[TagResponse])
 async def get_popular_tags(
-    limit: int = 20,
+    limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -140,11 +140,12 @@ async def get_popular_tags(
 @router.get("/suggestions", response_model=list[TagSuggestion])
 async def get_tag_suggestions(
     q: str,
-    limit: int = 12,
+    limit: int = Query(12, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Suggest existing canonical tags and aliases for tag entry."""
+
     limit = min(limit, 30)
     return await tag_crud.get_tag_suggestions(db, q, limit=limit)
 
