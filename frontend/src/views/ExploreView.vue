@@ -965,6 +965,24 @@ onBeforeUnmount(() => {
   .more-skeleton {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  /* 390px 下 5 个「光」时段按钮完整可见：收紧 pill 内边距并允许自然换行 */
+  .filter-periods {
+    gap: 8px;
+  }
+
+  .period-chips {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: 6px;
+  }
+
+  .period-chip {
+    height: 36px;
+    padding: 0 12px;
+    gap: 5px;
+    font-size: 13px;
+  }
 }
 
 /* ---------- 人像作品开关（隐私分级） ---------- */

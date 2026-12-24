@@ -1,5 +1,5 @@
 <template>
-  <main class="myc-page">
+  <div class="myc-page">
     <div class="wrap myc-shell">
       <nav class="myc-crumb" aria-label="面包屑">
         <RouterLink class="myc-crumb-link" to="/">首页</RouterLink>
@@ -146,7 +146,7 @@
         </div>
       </template>
     </n-modal>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

@@ -65,7 +65,7 @@
       </div>
 
       <div class="foot-beian">
-        <a href="http://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2026044958号</a>
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2026044958号</a>
       </div>
     </div>
   </footer>

@@ -1,5 +1,5 @@
 <template>
-  <main class="notif-page">
+  <div class="notif-page">
     <div class="wrap">
       <nav class="notif-crumb" aria-label="面包屑">
         <RouterLink class="notif-crumb-link" to="/">
@@ -144,7 +144,7 @@
         </template>
       </section>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

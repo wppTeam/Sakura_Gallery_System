@@ -14,6 +14,9 @@ export default defineConfig({
     // 已显式 import 的组件不受影响（插件只处理模板中未解析的标签）。
     Components({
       resolvers: [NaiveUiResolver()],
+      // 关闭目录自动扫描：公共端组件均显式 import，避免 components/common/EmptyState.vue
+      // 与 components/public/EmptyState.vue 产生同名自动注册冲突警告。
+      dirs: [],
       dts: false,
     }),
   ],

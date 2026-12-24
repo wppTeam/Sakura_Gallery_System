@@ -15,7 +15,7 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <p class="eyebrow hero-eyebrow hero-enter" style="--enter: 0ms">
-            VISUAL BUCT · 北化学生自建开源平台
+            SAKURA GALLERY · 北化学生自建开源平台
           </p>
 
           <h1 id="hero-title" class="hero-title hero-enter" style="--enter: 60ms">
@@ -89,9 +89,9 @@
               <div class="hc-card-actions">
                 <RouterLink
                   class="hc-btn hc-btn--primary"
-                  :to="`/create?challenge=${encodeURIComponent(ch.slug)}`"
+                  :to="challengePrimaryTo(ch)"
                 >
-                  AI 工坊创作投稿
+                  {{ isAiChallenge(ch) ? 'AI 工坊创作投稿' : '查看征集并投稿' }}
                 </RouterLink>
                 <RouterLink
                   class="hc-btn"
@@ -242,7 +242,7 @@
           title-id="light-title"
           eyebrow="LIGHT OF DAY"
           title="光的一日"
-          description="按拍摄时刻自动归位——早晨、正午、黄昏、夜里，同一条路在光里换四次衣服。"
+          description="按拍摄时刻自动归位——晨 05:00–09:00、昼 09:00–15:00、暮 15:00–19:00、夜 19:00–05:00，同一条路在光里换四次衣服。"
           more-label="全部专题"
           more-to="/collections"
         />
@@ -580,6 +580,19 @@ async function loadSpectrum() {
 
 /* ---------- 进行中主题征集 ---------- */
 const activeChallenges = ref<ChallengeSummary[]>([])
+
+/** 按标题/文案判断是否为 AI / Remix 类征集，决定首页 CTA 入口与文案 */
+function isAiChallenge(ch: ChallengeSummary): boolean {
+  const text = [ch.title, ch.subtitle, ch.description, ch.rules, ch.slug]
+    .filter(Boolean)
+    .join(' ')
+  return /AI|AIGC|Remix|二创|重绘|工坊|二次元/i.test(text)
+}
+
+function challengePrimaryTo(ch: ChallengeSummary): string {
+  const slug = encodeURIComponent(ch.slug)
+  return isAiChallenge(ch) ? `/create?challenge=${slug}` : `/challenges/${slug}`
+}
 
 async function loadActiveChallenges() {
   try {

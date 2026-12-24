@@ -1,5 +1,5 @@
 <template>
-  <main class="spectrum-page">
+  <div class="spectrum-page">
     <div class="sp-shell wrap">
       <nav class="sp-crumb" aria-label="面包屑">
         <RouterLink class="sp-crumb-link" to="/">首页</RouterLink>
@@ -140,7 +140,7 @@
         光谱由后端按缩略图主色自动归类，每 4 小时随新作品更新一次；色卡内作品按策展顺序排列。
       </p>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

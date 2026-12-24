@@ -1,5 +1,5 @@
 <template>
-  <main class="ce-page">
+  <div class="ce-page">
     <div class="wrap ce-shell">
       <nav class="ce-crumb" aria-label="面包屑">
         <RouterLink class="ce-crumb-link" to="/">首页</RouterLink>
@@ -213,7 +213,7 @@
         <n-button type="primary" :loading="saving" @click="save('published')">发布</n-button>
       </div>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

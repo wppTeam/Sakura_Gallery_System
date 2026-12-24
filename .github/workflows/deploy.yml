@@ -9,6 +9,9 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: read
+
 env:
   REGISTRY: crpi-fcic11vc8fp171hc.cn-heyuan.personal.cr.aliyuncs.com
   NS: sakurabuct
@@ -95,6 +98,10 @@ jobs:
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
         run: |
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid TAG: only letters, digits, dot, underscore and hyphen are allowed" >&2
+            exit 1
+          fi
           mkdir -p ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
