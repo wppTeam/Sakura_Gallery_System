@@ -157,7 +157,7 @@ const routes: RouteRecordRaw[] = [
         path: 'create',
         name: 'Create',
         component: () => import('../views/CreateView.vue'),
-        meta: { requiresAuth: true },
+        meta: { requiresAuth: false },
       },
       {
         path: ':pathMatch(.*)*',
@@ -357,7 +357,51 @@ const router = createRouter({
   },
 })
 
+const sources = [
+  'direct', 'wechat', 'weixin', 'moments', 'wechat_moments', 'qq', 'qzone', 'weibo', 'xiaohongshu', 'xhs',
+  'douyin', 'bilibili', 'telegram', 'twitter', 'github', 'blog', 'notion', 'qr', 'poster', 'copy', 'link',
+  'web', 'sakura', 'internal', 'other', 'unknown',
+]
+const attributionValues = {
+  from: sources,
+  utm_source: sources,
+  utm_medium: ['direct', 'social', 'share', 'link', 'copy', 'qr', 'qrcode', 'poster', 'card', 'image',
+    'embed', 'referral', 'native', 'web', 'other', 'unknown'],
+  utm_campaign: ['sakura', 'sakura_gallery', 'share', 'gallery', 'launch', 'challenge', 'campus',
+    'v16', 'spring', 'summer', 'autumn', 'winter', 'campus-picks', 'campus-real'],
+  utm_content: ['hero', 'card', 'poster', 'link', 'qr', 'share_intent', 'copy_ok', 'native_handoff',
+    'poster_ready', 'pack_ready', 'share_clicks', 'photo', 'collection', 'creator', 'challenge',
+    'home', 'spectrum', 'open-api', 'challenges'],
+  entry: ['qr', 'link', 'poster', 'card'],
+}
+
+function captureAttribution(path: string, original: Record<string, unknown>) {
+  const query = { ...original }
+  const attr: Record<string, string> = {}
+  let changed = false
+  for (const [key, allowed] of Object.entries(attributionValues)) {
+    if (!Object.hasOwn(query, key)) continue
+    const value = query[key]
+    // 专题的翻页上下文和工坊的来源作品也叫 from，不能当作渠道吞掉。
+    if (key === 'from' && typeof value === 'string' && (
+      (path.startsWith('/photo/') && value.startsWith('collection:')) ||
+      (path === '/create' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value))
+    )) continue
+    changed = true
+    delete query[key]
+    if (typeof value === 'string' && allowed.includes(value)) attr[key] = value
+  }
+  if (!changed) return null
+  try {
+    sessionStorage.setItem('sakura:attr', JSON.stringify(attr))
+  } catch { /* 禁用存储时仍清理地址栏 */ }
+  return query
+}
+
 router.beforeEach(async (to) => {
+  const clean = captureAttribution(to.path, to.query)
+  // 守卫内使用 replace 重定向，避免先挂载页面再重复导航，保留业务参数与锚点。
+  if (clean) return { path: to.path, query: clean as typeof to.query, hash: to.hash, replace: true }
   const authStore = useAuthStore()
   // 只有显式声明 requiresAuth: false 的页面才允许匿名访问，其余默认需要登录
   const isPublic = to.meta.requiresAuth === false

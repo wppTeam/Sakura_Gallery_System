@@ -60,52 +60,6 @@
       </div>
     </section>
 
-    <!-- ============ 进行中主题征集（非空时展示） ============ -->
-    <section
-      v-if="activeChallenges.length > 0"
-      class="home-challenges"
-      aria-label="正在进行的校园主题征集"
-    >
-      <div class="wrap">
-        <div class="hc-strip">
-          <div class="hc-head">
-            <span class="hc-badge">正在征集 · CHALLENGE</span>
-            <RouterLink class="hc-all" to="/challenges">全部活动 →</RouterLink>
-          </div>
-          <div class="hc-cards">
-            <article
-              v-for="ch in activeChallenges.slice(0, 2)"
-              :key="ch.slug"
-              class="hc-card"
-            >
-              <div class="hc-card-copy">
-                <h3>
-                  <RouterLink :to="`/challenges/${encodeURIComponent(ch.slug)}`">
-                    {{ ch.title }}
-                  </RouterLink>
-                </h3>
-                <p v-if="ch.subtitle">{{ ch.subtitle }}</p>
-              </div>
-              <div class="hc-card-actions">
-                <RouterLink
-                  class="hc-btn hc-btn--primary"
-                  :to="challengePrimaryTo(ch)"
-                >
-                  {{ isAiChallenge(ch) ? 'AI 工坊创作投稿' : '查看征集并投稿' }}
-                </RouterLink>
-                <RouterLink
-                  class="hc-btn"
-                  :to="`/challenges/${encodeURIComponent(ch.slug)}`"
-                >
-                  查看榜单 ({{ ch.entry_count }})
-                </RouterLink>
-              </div>
-            </article>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <!-- ============ 最新作品 ============ -->
     <section id="feed" class="section feed-section" aria-labelledby="feed-title">
       <div class="wrap">
@@ -116,7 +70,7 @@
           :description="`每一张都保留原始构图与作者署名。${activeSeason ? `${activeSeason.label}正在被看见。` : '从此刻的光开始。'}`"
           :count="feedCountText"
           more-label="全部作品"
-          more-to="/explore"
+          more-to="/explore?scope=all"
         >
           <template #default>
             <div class="topic-row" role="group" aria-label="按季节筛选最新作品">
@@ -169,8 +123,55 @@
       </div>
     </section>
 
+    <div ref="challengeAnchor" />
+    <!-- ============ 进行中主题征集（非空时展示） ============ -->
+    <section
+      v-if="activeChallenges.length > 0"
+      class="home-challenges"
+      aria-label="正在进行的校园主题征集"
+    >
+      <div class="wrap">
+        <div class="hc-strip">
+          <div class="hc-head">
+            <span class="hc-badge">正在征集 · CHALLENGE</span>
+            <RouterLink class="hc-all" to="/challenges">全部活动 →</RouterLink>
+          </div>
+          <div class="hc-cards">
+            <article
+              v-for="ch in activeChallenges.slice(0, 2)"
+              :key="ch.slug"
+              class="hc-card"
+            >
+              <div class="hc-card-copy">
+                <h3>
+                  <RouterLink :to="`/challenges/${encodeURIComponent(ch.slug)}`">
+                    {{ ch.title }}
+                  </RouterLink>
+                </h3>
+                <p v-if="ch.subtitle">{{ ch.subtitle }}</p>
+              </div>
+              <div class="hc-card-actions">
+                <RouterLink
+                  class="hc-btn hc-btn--primary"
+                  :to="challengePrimaryTo(ch)"
+                >
+                  {{ isAiChallenge(ch) ? 'AI 工坊创作投稿' : '查看征集并投稿' }}
+                </RouterLink>
+                <RouterLink
+                  class="hc-btn"
+                  :to="`/challenges/${encodeURIComponent(ch.slug)}`"
+                >
+                  查看榜单 ({{ ch.entry_count }})
+                </RouterLink>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============ 四季 ============ -->
-    <section id="seasons" class="seasons" aria-labelledby="seasons-title">
+    <section ref="seasonAnchor" id="seasons" class="seasons" aria-labelledby="seasons-title">
       <div class="wrap seasons-head">
         <SectionHeader
           title-id="seasons-title"
@@ -195,7 +196,7 @@
     <!-- ============ 主题专题 ============ -->
     <section
       v-if="collections.length || collectionsLoading"
-      id="collections"
+      ref="collectionAnchor" id="collections"
       class="section collections-section"
       aria-labelledby="collections-title"
     >
@@ -223,7 +224,11 @@
           </div>
         </div>
 
-        <ul v-else class="collections-rail" aria-label="主题专题列表" tabindex="0">
+        <div v-if="railOverflow" class="rail-controls">
+          <button type="button" aria-label="上一页专题" :disabled="atStart" @click="pageRail(-1)">←</button>
+          <button type="button" aria-label="下一页专题" :disabled="atEnd" @click="pageRail(1)">→</button>
+        </div>
+        <ul v-if="collections.length" ref="rail" @scroll.passive="measureRail" class="collections-rail" aria-label="主题专题列表" tabindex="0">
           <li
             v-for="collection in collections"
             :key="collection.slug"
@@ -263,7 +268,7 @@
     <!-- ============ 樱色光谱 ============ -->
     <section
       v-if="spectrum.length || spectrumLoading"
-      id="spectrum"
+      ref="spectrumAnchor" id="spectrum"
       class="section spectrum-section"
       aria-labelledby="spectrum-title"
     >
@@ -309,7 +314,7 @@
     </section>
 
     <!-- ============ 发现创作者 ============ -->
-    <CreatorDiscoverRail />
+    <div ref="creatorAnchor"><CreatorDiscoverRail v-if="showCreators" /></div>
 
     <!-- ============ 投稿 CTA ============ -->
     <section id="join" class="section join-section" aria-labelledby="join-title">
@@ -362,9 +367,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { fetchPublicPhotos, type PublicPhoto } from '../api/public'
+import { fetchLightOfDay, fetchSpectrum, fetchPublicPhotos, type PublicPhoto } from '../api/public'
 import {
   SEASONS,
   currentSeason,
@@ -385,8 +390,6 @@ import TopicChip from '../components/public/TopicChip.vue'
 import CreatorDiscoverRail from '../components/creator/CreatorDiscoverRail.vue'
 import {
   fetchCollections,
-  fetchLightPeriods,
-  fetchSpectrum,
   type CollectionSummary,
   type LightPeriod,
   type SpectrumPalette,
@@ -443,25 +446,30 @@ const feedCountText = computed(() => {
   return count ? `共 ${count} 张` : '—'
 })
 
+let feedSeq = 0
 async function loadFeed() {
+  const seq = ++feedSeq
   feedLoading.value = true
   feedError.value = ''
   try {
     const page = await fetchPublicPhotos({
+      scope: 'picks',
       limit: 12,
       season: activeSeason.value?.label,
       sort_by: 'published_at',
       sort_order: 'desc',
     })
+    if (seq !== feedSeq) return
     latest.value = page.items
     if (!activeSeason.value) total.value = page.total
     else seasonCounts.value = { ...seasonCounts.value, [activeSeason.value.key]: page.total }
   } catch (error) {
+    if (seq !== feedSeq) return
     latest.value = []
     feedError.value = '网络或服务暂时不可用，请稍后重试。'
     console.warn('[home] 最新作品加载失败', error)
   } finally {
-    feedLoading.value = false
+    if (seq === feedSeq) feedLoading.value = false
   }
 }
 
@@ -486,26 +494,22 @@ const seasonLoading = ref<Record<SeasonKey, boolean>>({
   winter: true,
 })
 
-async function loadSeasons() {
-  await Promise.allSettled(
-    SEASONS.map(async (season) => {
-      try {
-        const page = await fetchPublicPhotos({
-          season: season.label,
-          limit: 4,
-          sort_by: 'published_at',
-          sort_order: 'desc',
-        })
-        seasonPhotos.value = { ...seasonPhotos.value, [season.key]: page.items }
-        seasonTotals.value = { ...seasonTotals.value, [season.key]: page.total }
-        seasonCounts.value = { ...seasonCounts.value, [season.key]: page.total }
-      } catch (error) {
-        console.warn(`[home] ${season.label}作品加载失败`, error)
-      } finally {
-        seasonLoading.value = { ...seasonLoading.value, [season.key]: false }
-      }
-    }),
-  )
+async function loadSeason(season: SeasonMeta) {
+  try {
+    const page = await fetchPublicPhotos({
+      scope: 'campus',
+      season: season.label,
+      limit: 4,
+      sort_by: 'published_at',
+      sort_order: 'desc',
+    })
+    seasonPhotos.value[season.key] = page.items
+    seasonTotals.value[season.key] = page.total
+  } catch (error) {
+    console.warn(`[home] ${season.label}作品加载失败`, error)
+  } finally {
+    seasonLoading.value[season.key] = false
+  }
 }
 
 const joinPhoto = computed(() => latest.value[0] || null)
@@ -551,7 +555,7 @@ const lightCards = computed<LightPeriod[]>(() => {
 async function loadLightPeriods() {
   lightLoading.value = true
   try {
-    const data = await fetchLightPeriods(4)
+    const data = await fetchLightOfDay({ per_period: 4, scope: 'campus' })
     lightPeriods.value = data.periods
   } catch (error) {
     lightPeriods.value = []
@@ -603,17 +607,112 @@ async function loadActiveChallenges() {
   }
 }
 
+const rail = ref<HTMLElement>()
+const railOverflow = ref(false)
+const atStart = ref(true)
+const atEnd = ref(false)
+let resize: ResizeObserver | undefined
+function measureRail() {
+  const el = rail.value
+  if (!el) return
+  const max = el.scrollWidth - el.clientWidth
+  railOverflow.value = max > 1
+  atStart.value = el.scrollLeft <= 1
+  atEnd.value = el.scrollLeft >= max - 1
+}
+function pageRail(direction: number) {
+  const el = rail.value
+  if (el) el.scrollBy({ left: direction * el.clientWidth, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+}
+watch(rail, el => {
+  resize?.disconnect()
+  if (!el) return
+  measureRail()
+  if (typeof ResizeObserver !== 'undefined') {
+    resize = new ResizeObserver(measureRail)
+    resize.observe(el)
+  }
+}, { flush: 'post' })
+
+const challengeAnchor = ref<HTMLElement>()
+const seasonAnchor = ref<HTMLElement>()
+const collectionAnchor = ref<HTMLElement>()
+const spectrumAnchor = ref<HTMLElement>()
+const creatorAnchor = ref<HTMLElement>()
+const showCreators = ref(false)
+let lazyObserver: IntersectionObserver | undefined
+type Job = () => Promise<void>
+const pending: Job[] = []
+let running = 0
+let disposed = false
+let creatorsRequested = false
+function drain() {
+  if (disposed) return
+  while (running < 2 && pending.length) {
+    const run = pending.shift()!
+    running++
+    void run().finally(() => {
+      running--
+      drain()
+    })
+  }
+  // 创作者组件自行发请求，先等同批进入视野的任务完成。
+  if (creatorsRequested && running === 0) showCreators.value = true
+}
+
 onMounted(() => {
-  loadFeed()
-  loadSeasons()
-  loadCollections()
-  loadLightPeriods()
-  loadSpectrum()
-  loadActiveChallenges()
+  void loadFeed()
+  void loadLightPeriods()
+  const jobs = new Map<Element, Job[]>([
+    [challengeAnchor.value!, [loadActiveChallenges]],
+    [seasonAnchor.value!, SEASONS.map(season => () => loadSeason(season))],
+    [collectionAnchor.value!, [loadCollections]],
+    [spectrumAnchor.value!, [loadSpectrum]],
+    [creatorAnchor.value!, []],
+  ])
+  if (typeof IntersectionObserver === 'undefined') {
+    pending.push(...Array.from(jobs.values()).flat())
+    creatorsRequested = true
+    drain()
+    return
+  }
+  lazyObserver = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue
+      lazyObserver?.unobserve(target)
+      pending.push(...(jobs.get(target) || []))
+      jobs.delete(target)
+      if (target === creatorAnchor.value) creatorsRequested = true
+    }
+    drain()
+  }, { rootMargin: '600px' })
+  jobs.forEach((_, el) => lazyObserver?.observe(el))
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  lazyObserver?.disconnect()
+  resize?.disconnect()
+  pending.length = 0
 })
 </script>
 
 <style scoped>
+.rail-controls { display: none; }
+@media (min-width: 901px) {
+  .rail-controls { display: flex; justify-content: flex-end; gap: 8px; margin-block: 6px; }
+  .rail-controls button {
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--line-strong);
+    border-radius: 50%;
+    background: var(--surface);
+    font-size: 22px;
+    cursor: pointer;
+  }
+  .rail-controls button:hover:enabled { color: var(--sakura-deep); border-color: currentColor; }
+  .rail-controls button:disabled { opacity: .4; cursor: default; }
+}
 /* ============================================================
    首屏
    ============================================================ */

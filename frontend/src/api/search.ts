@@ -467,8 +467,9 @@ function buildSearchParams(params: Record<string, unknown>, history?: readonly s
  * Agent / 快速检索。
  * 不吞错误：调用方需要区分超时、网络、5xx 等状态并展示降级提示。
  */
-export async function searchWorks(params: WorkSearchParams): Promise<AgentSearchResult> {
+export async function searchWorks(params: WorkSearchParams, signal?: AbortSignal): Promise<AgentSearchResult> {
   const raw = await request.get<unknown>('/api/v1/search', {
+    signal,
     timeout: 60000,
     params: buildSearchParams(
       {
@@ -688,6 +689,7 @@ export interface StreamAgentSearchOptions {
   limit?: number
   offset?: number
   signal?: AbortSignal
+  onPreview?: (payload: AgentSearchResult) => void
   onStep?: (step: StreamSearchStep) => void
 }
 
@@ -773,6 +775,8 @@ export async function streamAgentSearch(
         resultCount: firstNumber(parsed.result_count),
         latencyMs: firstNumber(parsed.latency_ms),
       })
+    } else if (eventName === 'preview' && !finalResult) {
+      options.onPreview?.(normalizeSearchResponse(parsed))
     } else if (eventName === 'results') {
       finalResult = normalizeSearchResponse(parsed)
     }
@@ -788,6 +792,7 @@ export async function streamAgentSearch(
       if (part.trim()) consumeBlock(part)
     }
   }
+  buffer += decoder.decode()
   if (buffer.trim()) consumeBlock(buffer)
   if (!finalResult) {
     throw new Error('流式检索未返回结果')

@@ -37,7 +37,11 @@
           </p>
         </div>
 
-        <aside class="quota-dock" aria-label="创作额度信息">
+        <aside v-if="guest" class="quota-dock">
+          <strong>游客试配</strong>
+          <p>自由搭配地标与画风。登录后可润色提示词、生成并发布作品。</p>
+        </aside>
+        <aside v-else class="quota-dock" aria-label="创作额度信息">
           <div class="quota-dock-row">
             <span class="quota-label">今日基础额度</span>
             <strong class="quota-val" :class="{ 'is-empty': !unlimited && dailyRemaining <= 0 }">
@@ -318,7 +322,7 @@
                   class="size-card"
                   :class="{ 'is-active': selectedSize === size.key }"
                   :aria-checked="selectedSize === size.key"
-                  :disabled="!canGenerate"
+                  :disabled="!canEditPrompt"
                   @click="selectedSize = size.key"
                 >
                   <span class="size-shape" :class="`shape-${size.key}`" aria-hidden="true"></span>
@@ -337,11 +341,11 @@
                 size="large"
                 class="generate-btn"
                 :loading="submitting"
-                :disabled="!canGenerate || !canSubmitInspire || quotaLeft <= 0"
+                :disabled="!canGenerate || !canSubmitInspire"
                 @click="startGenerate"
               >
                 <template #icon><n-icon :component="SparklesOutline" /></template>
-                {{ generating ? '正在绘制中…' : '开始樱花创作' }}
+                {{ generating ? '正在绘制中…' : guest ? '开始生成 · 登录后确认' : '开始生成' }}
               </n-button>
               <p class="quota-note">{{ quotaNote }}</p>
             </div>
@@ -498,7 +502,7 @@
                 size="large"
                 class="generate-btn"
                 :loading="submitting"
-                :disabled="!canGenerate || !canSubmitRemix || quotaLeft <= 0"
+                :disabled="!canGenerate || !canSubmitRemix"
                 @click="startRemix"
               >
                 <template #icon><n-icon :component="SparklesOutline" /></template>
@@ -513,7 +517,11 @@
         <section class="stage-card" aria-live="polite" :aria-busy="generating">
           <!-- 空态：一键试玩北化热门配方 -->
           <div v-if="stage === 'idle'" class="stage-empty">
-            <div class="stage-sakura-orb" aria-hidden="true">
+            <figure v-if="guest" class="studio-sample">
+              <img :src="`/art/${sampleSeason}-sm.webp`" alt="四季校园插画样图" decoding="async" />
+              <figcaption>AI 生成 · 季节样图，切换季节可预览不同氛围</figcaption>
+            </figure>
+            <div v-else class="stage-sakura-orb" aria-hidden="true">
               <n-icon :component="SparklesOutline" size="34" />
             </div>
             <h2 class="stage-heading">你的樱花画布已就绪</h2>
@@ -638,7 +646,7 @@
       </div>
 
       <!-- 底部全状态可点击历史胶片带 -->
-      <section class="history" aria-labelledby="history-title">
+      <section v-if="!guest" class="history" aria-labelledby="history-title">
         <div class="history-head">
           <div>
             <h2 id="history-title" class="history-title">我的创作胶片带</h2>
@@ -819,6 +827,7 @@
 </template>
 
 <script setup lang="ts">
+import { useAuthStore } from '../stores/auth'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
@@ -864,6 +873,8 @@ import {
 } from '../api/aigc'
 import { fetchPublicPhotoById, fetchPublicPhotos, type PublicPhoto } from '../api/public'
 
+const auth = useAuthStore()
+const guest = computed(() => !auth.isAuthenticated)
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
@@ -924,6 +935,10 @@ const configError = ref('')
 const selectedLandmark = ref<string | null>(null)
 const selectedStyle = ref<string | null>('anime_shinkai')
 const selectedSeason = ref<string | null>(null)
+const sampleSeason = computed(() => {
+  const key = selectedSeason.value?.toLowerCase()
+  return key && ['spring', 'summer', 'autumn', 'winter'].includes(key) ? key : 'spring'
+})
 const selectedLight = ref<string | null>(null)
 const prompt = ref('')
 const selectedSize = ref<string>('landscape')
@@ -1024,6 +1039,7 @@ const quotaLeft = computed(() =>
   unlimited.value ? Number.POSITIVE_INFINITY : (quota.value?.totalRemaining ?? 0),
 )
 const quotaNote = computed(() => {
+  if (guest.value) return '试配不消耗额度，前往登录时会暂存配方 30 分钟。'
   if (unlimited.value) return `管理员账号 · 额度不限 · 失败不扣额度`
   if (dailyRemaining.value > 0) {
     const bonus = bonusRemaining.value > 0 ? ` · 另有赠送 ${bonusRemaining.value} 张` : ''
@@ -1064,9 +1080,9 @@ const progressPhaseText = computed(() => {
 })
 
 const generating = computed(() => stage.value === 'loading' && !!generation.value)
-const canEditPrompt = computed(() => !!config.value?.enabled && !submitting.value && !polishing.value)
+const canEditPrompt = computed(() => (guest.value || !!config.value?.enabled) && !submitting.value && !polishing.value)
 const canGenerate = computed(
-  () => !!config.value?.enabled && quotaLeft.value > 0 && !submitting.value && !polishing.value,
+  () => canEditPrompt.value && (guest.value || quotaLeft.value > 0),
 )
 const canSubmitInspire = computed(
   () => prompt.value.trim().length >= 2 || Boolean(selectedLandmark.value || selectedStyle.value),
@@ -1078,9 +1094,7 @@ const canSubmitRemix = computed(() => {
 })
 const canPolish = computed(
   () =>
-    !!config.value?.enabled &&
-    !submitting.value &&
-    !polishing.value &&
+    canEditPrompt.value &&
     prompt.value.trim().length >= 2 &&
     prompt.value.trim().length <= promptMax.value,
 )
@@ -1347,9 +1361,11 @@ function consumeQuotaLocally(source: AigcQuotaSource) {
 }
 
 async function loadHistory() {
+  if (guest.value) return
   historyLoading.value = true
   try {
     const data = await listAigcGenerations(18)
+    if (disposed || guest.value) return
     quota.value = data.quota
     history.value = data.items
     for (const item of data.items) void loadThumbFor(item)
@@ -1369,6 +1385,7 @@ function clearPolishProposal() {
 }
 
 async function polishCurrentPrompt() {
+  if (!requireLogin()) return
   const source = prompt.value.trim()
   if (source.length < 2) {
     polishError.value = '先写至少 2 个字，再使用 AI 润色。'
@@ -1509,6 +1526,7 @@ function beginTracking(item: AigcGeneration, resetTimer = true) {
 }
 
 async function startGenerate() {
+  if (!requireLogin()) return
   if (!canGenerate.value || !canSubmitInspire.value) return
   const text = prompt.value.trim()
   const lm = landmarks.value.find((i) => i.key === selectedLandmark.value)
@@ -1535,6 +1553,7 @@ async function startGenerate() {
 }
 
 async function startRemix() {
+  if (!requireLogin()) return
   if (!canGenerate.value || !canSubmitRemix.value || !remixSource.value) return
   submitting.value = true
   errorText.value = ''
@@ -1631,6 +1650,7 @@ function removeCurrent() {
 /* --------------------------- 发布弹窗 --------------------------- */
 
 async function openPublish() {
+  if (!requireLogin()) return
   if (!generation.value) return
   const lm = landmarks.value.find((i) => i.key === selectedLandmark.value)
   const st = artStyles.value.find((i) => i.key === selectedStyle.value)
@@ -1678,6 +1698,7 @@ function mapSeasonToEnum(label: string | null | undefined): string | null {
 }
 
 async function submitPublish() {
+  if (!requireLogin()) return
   if (!generation.value || !canConfirmPublish.value) return
   publishing.value = true
   try {
@@ -1759,13 +1780,91 @@ async function resumeLastGeneration() {
   }
 }
 
+const DRAFT_KEY = 'sakura:studio-draft'
+const DRAFT_TTL = 30 * 60 * 1000
+function studioDraft() {
+  return {
+    mode: mode.value, landmark: selectedLandmark.value, style: selectedStyle.value,
+    season: selectedSeason.value, light: selectedLight.value, size: selectedSize.value, prompt: prompt.value,
+    challenge: preferredChallengeSlug.value, remixId: remixSource.value?.id ?? null,
+    preset: remixPreset.value, remixPrompt: remixCustomPrompt.value, remixSize: remixSize.value,
+  }
+}
+type StudioDraft = ReturnType<typeof studioDraft>
+
+function saveDraft(draft: StudioDraft) {
+  sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ savedAt: Date.now(), draft }))
+}
+
+function takeDraft(): StudioDraft | null {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_KEY)
+    if (!raw) return null
+    sessionStorage.removeItem(DRAFT_KEY)
+    const { savedAt, draft } = JSON.parse(raw)
+    const age = Date.now() - savedAt
+    if (!Number.isFinite(savedAt) || age < 0 || age >= DRAFT_TTL) return null
+    if (!draft || !['inspire', 'remix'].includes(draft.mode)) return null
+    if (['prompt', 'size', 'preset', 'remixPrompt', 'remixSize'].some(k => typeof draft[k] !== 'string')) return null
+    if (['landmark', 'style', 'season', 'light', 'challenge', 'remixId'].some(k =>
+      draft[k] !== null && typeof draft[k] !== 'string')) return null
+    return draft
+  } catch {
+    return null
+  }
+}
+
+function requireLogin() {
+  if (!guest.value) return true
+  try {
+    saveDraft(studioDraft())
+    message.info('已暂存配方，请登录后确认创作')
+  } catch {
+    message.warning('浏览器无法暂存配方，请在登录后重新选择')
+  }
+  void router.push({ path: '/login', query: { redirect: '/create' } })
+  return false
+}
+
+async function restoreStudioDraft(draft: StudioDraft) {
+  mode.value = draft.mode
+  selectedLandmark.value = draft.landmark
+  selectedStyle.value = draft.style
+  selectedSeason.value = draft.season
+  selectedLight.value = draft.light
+  if (sizes.value.some(size => size.key === draft.size)) selectedSize.value = draft.size
+  prompt.value = draft.prompt.slice(0, promptMax.value)
+  preferredChallengeSlug.value = draft.challenge
+  remixPreset.value = draft.preset
+  remixCustomPrompt.value = draft.remixPrompt.slice(0, promptMax.value)
+  remixSize.value = draft.remixSize
+  message.success('已恢复试配内容，确认后再开始生成')
+  if (draft.remixId) {
+    remixSource.value = await fetchPublicPhotoById(draft.remixId).catch(() => null)
+  }
+  if (draft.mode === 'remix' && !remixSource.value) void loadRemixCandidates()
+}
+
+let disposed = false
 onMounted(async () => {
-  await Promise.all([loadConfig(), loadHistory()])
-  await hydrateFromRouteQuery()
-  await resumeLastGeneration()
+  await Promise.all([loadConfig(), auth.whenReady()])
+  if (disposed) return
+  if (guest.value) {
+    await hydrateFromRouteQuery()
+    return
+  }
+  const draft = takeDraft()
+  await Promise.all([
+    loadHistory(),
+    draft && !route.query.from && !route.query.remix && !route.query.challenge
+      ? restoreStudioDraft(draft)
+      : hydrateFromRouteQuery(),
+  ])
+  if (!disposed && !guest.value) await resumeLastGeneration()
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   stopPolling()
   stopElapsed()
   revokeImageUrl()
@@ -2705,6 +2804,16 @@ onBeforeUnmount(() => {
   text-align: center;
   gap: 12px;
   padding: 16px 10px;
+}
+
+.studio-sample { margin: 0; font-size: 12px; color: var(--muted); }
+.studio-sample img {
+  display: block;
+  width: 100%;
+  height: 210px;
+  object-fit: contain;
+  margin-bottom: 8px;
+  border-radius: 12px;
 }
 
 .stage-sakura-orb {

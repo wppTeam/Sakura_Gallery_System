@@ -71,6 +71,13 @@
             class="filter-select"
             :consistent-menu-width="false"
           />
+          <n-select
+            v-model:value="privacyFilter"
+            size="small"
+            :options="privacyOptions"
+            class="filter-select"
+            :consistent-menu-width="false"
+          />
           <label class="pending-toggle">
             <n-switch v-model:value="pendingOnly" size="small" />
             <span>只看待人工</span>
@@ -83,10 +90,6 @@
             <n-button size="tiny" quaternary @click="refreshQueue()">重试</n-button>
           </template>
         </n-alert>
-
-        <p v-if="pendingOnly" class="pending-note">
-          “只看待人工”只过滤已加载的记录；AI 排队/运行中的记录请用状态筛选查看。
-        </p>
 
         <div class="queue-bulk" aria-label="批量操作">
           <label class="queue-select-all">
@@ -134,7 +137,7 @@
         </p>
 
         <ReviewQueueList
-          :items="filteredQueue"
+          :items="queue"
           :loading="queueLoading"
           :loading-more="loadingMore"
           :selectable="true"
@@ -336,6 +339,19 @@ const queueError = ref('')
 const statusFilter = ref('')
 const tierFilter = ref('')
 const pendingOnly = ref(false)
+const privacyFilter = ref<'' | 'normal' | 'sensitive'>('')
+const privacyOptions = [
+  { label: '全部隐私级别', value: '' },
+  { label: '普通', value: 'normal' },
+  { label: '敏感', value: 'sensitive' },
+]
+const queueFilters = computed(() => ({
+  status: statusFilter.value || undefined,
+  tier: tierFilter.value || undefined,
+  actionable: pendingOnly.value || undefined,
+  privacy_level: privacyFilter.value || undefined,
+}))
+let queueSeq = 0
 
 const selectedIds = ref<string[]>([])
 const loadingMore = ref(false)
@@ -412,7 +428,7 @@ const selectedFailedCount = computed(() => {
   return selectedIds.value.filter((id) => failedIds.has(id)).length
 })
 const allPageSelected = computed(
-  () => filteredQueue.value.length > 0 && filteredQueue.value.every((review) => selectedIds.value.includes(review.photoId)),
+  () => queue.value.length > 0 && queue.value.every((review) => selectedIds.value.includes(review.photoId)),
 )
 const hasMoreQueue = computed(() => queue.value.length > 0 && queue.value.length < total.value)
 const lightboxSrc = computed(() => (detail.value?.photo ? getPhotoUrl(detail.value.photo.id, 'original') : ''))
@@ -424,22 +440,15 @@ const BATCH_LABELS: Record<ModerationDecision, string> = {
   hold: '挂起',
 }
 
-const filteredQueue = computed(() => {
-  if (!pendingOnly.value) return queue.value
-  return queue.value.filter(
-    (review) => !isFinalized(review) && review.status !== 'queued' && review.status !== 'running',
-  )
-})
-
 const emptyTitle = computed(() => {
-  if (pendingOnly.value) return '本页没有待人工的记录'
-  if (statusFilter.value || tierFilter.value) return '当前筛选下没有记录'
+  if (pendingOnly.value) return '当前筛选下没有待人工的记录'
+  if (statusFilter.value || tierFilter.value || privacyFilter.value) return '当前筛选下没有记录'
   return '审核队列是空的'
 })
 
 const emptyHint = computed(() => {
-  if (pendingOnly.value) return '可以翻到上一页，或关闭“只看待人工”查看全部记录，也可以点刷新。'
-  if (statusFilter.value || tierFilter.value) return '试试放宽状态或等级筛选，或点刷新获取最新队列。'
+  if (pendingOnly.value) return '可以关闭“只看待人工”查看全部记录，也可以点刷新。'
+  if (statusFilter.value || tierFilter.value || privacyFilter.value) return '试试放宽状态或等级筛选，或点刷新获取最新队列。'
   return '新投稿入队后会出现在这里；也可以点刷新确认后台 worker 是否在运行。'
 })
 
@@ -464,15 +473,17 @@ function replaceQueueItem(review: ModerationReview) {
 }
 
 async function refreshQueue(silent = false) {
+  const seq = ++queueSeq
+  loadingMore.value = false
   if (!silent) queueLoading.value = true
   queueError.value = ''
   try {
     const response = await getModerationQueue({
-      status: statusFilter.value || undefined,
-      tier: tierFilter.value || undefined,
+      ...queueFilters.value,
       limit: PAGE_SIZE,
       offset: 0,
     })
+    if (seq !== queueSeq) return
     queue.value = response.items
     total.value = response.total
     lastRefreshedAt.value = formatDateTime(new Date().toISOString())
@@ -488,29 +499,31 @@ async function refreshQueue(silent = false) {
       selectReview(response.items[0])
     }
   } catch (error) {
+    if (seq !== queueSeq) return
     queueError.value = extractError(error, '审核队列加载失败，请稍后重试')
   } finally {
-    queueLoading.value = false
+    if (seq === queueSeq) queueLoading.value = false
   }
 }
 
 async function loadMoreQueue() {
   if (queueLoading.value || loadingMore.value || !hasMoreQueue.value) return
+  const seq = queueSeq
   loadingMore.value = true
   try {
     const response = await getModerationQueue({
-      status: statusFilter.value || undefined,
-      tier: tierFilter.value || undefined,
+      ...queueFilters.value,
       limit: PAGE_SIZE,
       offset: queue.value.length,
     })
+    if (seq !== queueSeq) return
     const seen = new Set(queue.value.map((item) => item.photoId))
     queue.value = [...queue.value, ...response.items.filter((item) => !seen.has(item.photoId))]
-    total.value = Math.max(total.value, response.total)
+    total.value = response.total
   } catch (error) {
-    message.error(extractError(error, '加载更多失败，请稍后重试'))
+    if (seq === queueSeq) message.error(extractError(error, '加载更多失败，请稍后重试'))
   } finally {
-    loadingMore.value = false
+    if (seq === queueSeq) loadingMore.value = false
   }
 }
 
@@ -650,10 +663,10 @@ function toggleSelect(photoId: string) {
 
 function toggleSelectAllPage() {
   if (allPageSelected.value) {
-    const pageIds = new Set(filteredQueue.value.map((review) => review.photoId))
+    const pageIds = new Set(queue.value.map((review) => review.photoId))
     selectedIds.value = selectedIds.value.filter((id) => !pageIds.has(id))
   } else {
-    const merged = new Set([...selectedIds.value, ...filteredQueue.value.map((review) => review.photoId)])
+    const merged = new Set([...selectedIds.value, ...queue.value.map((review) => review.photoId)])
     selectedIds.value = [...merged]
   }
 }
@@ -771,15 +784,18 @@ async function openFailedFilterRerun() {
   if (rerunCollecting.value || rerunDialog.running || !total.value) return
   rerunCollecting.value = true
   try {
+    const filters = queueFilters.value
+    const seq = queueSeq
     const expected = total.value
     const ids = new Set<string>()
     for (let offset = 0; offset < expected; offset += BATCH_RERUN_LIMIT) {
       const response = await getModerationQueue({
+        ...filters,
         status: 'failed',
-        tier: tierFilter.value || undefined,
         limit: BATCH_RERUN_LIMIT,
         offset,
       })
+      if (seq !== queueSeq) return
       response.items.forEach((review) => ids.add(review.photoId))
       if (!response.items.length) break
     }
@@ -917,7 +933,7 @@ async function submitQuickDecision(decision: ModerationDecision) {
 }
 
 function moveCurrent(delta: 1 | -1) {
-  const list = filteredQueue.value
+  const list = queue.value
   if (!list.length) return
   const currentIndex = list.findIndex((review) => review.photoId === selectedPhotoId.value)
   const nextIndex = currentIndex < 0 ? 0 : Math.min(Math.max(currentIndex + delta, 0), list.length - 1)
@@ -992,7 +1008,20 @@ function onGlobalKeydown(event: KeyboardEvent) {
   }
 }
 
-watch([statusFilter, tierFilter], () => {
+watch(queueSentinel, (el, previous) => {
+  if (previous) queueObserver?.unobserve(previous)
+  if (el) queueObserver?.observe(el)
+})
+
+watch(queueFilters, () => {
+  stopPolling()
+  selectedPhotoId.value = ''
+  detail.value = null
+  detailLoading.value = false
+  detailError.value = ''
+  drawerOpen.value = false
+  queue.value = []
+  total.value = 0
   clearSelection()
   void refreshQueue()
 })
