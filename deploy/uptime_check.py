@@ -15,10 +15,11 @@ COS 前缀取 BACKUP_REMOTE_PREFIX（默认 backups）。
 
 失败时：邮件告警（Resend，读同目录 .env.prod 的 RESEND_API_KEY/RESEND_FROM），
 同一故障 30 分钟内只告警一次；恢复时发一封恢复邮件。
-状态写 ~/.sakura-uptime-state.json（只存时间戳与最近错误，不含凭据）。
+状态写 <repo>/.tmp/sakura-uptime-state.json（只存时间戳与最近错误，不含凭据）。
 
 用法：
   python3 deploy/uptime_check.py                # 巡检一次
+  python3 deploy/uptime_check.py --strict-ops   # 磁盘 85%、本地 30h、远端 36h
   ALERT_EMAIL_TO=you@example.com python3 ...    # 指定收件人
   ALERT_EMAIL_TO= python3 ...                   # 只记日志、不发邮件
 cron（每 5 分钟）：
@@ -26,6 +27,7 @@ cron（每 5 分钟）：
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
@@ -87,9 +89,11 @@ def _optional_threshold(raw: str, name: str, errors: list[str], maximum: float |
     return value
 
 
-def check_disk_usage() -> list[str]:
+def check_disk_usage(*, strict_ops: bool = False) -> list[str]:
     errors: list[str] = []
-    threshold = _optional_threshold(DISK_MAX_PERCENT, "UPTIME_DISK_MAX_PERCENT", errors, 100)
+    threshold = _optional_threshold(
+        DISK_MAX_PERCENT or ("85" if strict_ops else ""), "UPTIME_DISK_MAX_PERCENT", errors, 100
+    )
     if threshold is None:
         return errors
     try:
@@ -107,9 +111,11 @@ def check_disk_usage() -> list[str]:
     return errors
 
 
-def check_local_pg_dump() -> list[str]:
+def check_local_pg_dump(*, strict_ops: bool = False) -> list[str]:
     errors: list[str] = []
-    threshold = _optional_threshold(PG_DUMP_MAX_AGE_HOURS, "UPTIME_PG_DUMP_MAX_AGE_HOURS", errors)
+    threshold = _optional_threshold(
+        PG_DUMP_MAX_AGE_HOURS or ("30" if strict_ops else ""), "UPTIME_PG_DUMP_MAX_AGE_HOURS", errors
+    )
     if threshold is None:
         return errors
     try:
@@ -148,10 +154,10 @@ def _command_detail(result: subprocess.CompletedProcess) -> str:
     return detail[:400] if detail else f"exit={result.returncode}"
 
 
-def check_remote_pg_dump() -> list[str]:
+def check_remote_pg_dump(*, strict_ops: bool = False) -> list[str]:
     errors: list[str] = []
     threshold = _optional_threshold(
-        REMOTE_BACKUP_MAX_AGE_HOURS, "UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS", errors
+        REMOTE_BACKUP_MAX_AGE_HOURS or ("36" if strict_ops else ""), "UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS", errors
     )
     if threshold is None:
         return errors
@@ -203,7 +209,7 @@ def check_remote_pg_dump() -> list[str]:
     return errors
 
 
-def check_once() -> list[str]:
+def check_once(*, strict_ops: bool = False) -> list[str]:
     errors: list[str] = []
 
     try:
@@ -237,9 +243,9 @@ def check_once() -> list[str]:
     except Exception as exc:
         errors.append(f"/sitemap.xml 请求失败: {exc}")
 
-    errors.extend(check_disk_usage())
-    errors.extend(check_local_pg_dump())
-    errors.extend(check_remote_pg_dump())
+    errors.extend(check_disk_usage(strict_ops=strict_ops))
+    errors.extend(check_local_pg_dump(strict_ops=strict_ops))
+    errors.extend(check_remote_pg_dump(strict_ops=strict_ops))
     return errors
 
 
@@ -309,11 +315,17 @@ def save_state(state: dict) -> None:
             log(f"状态写入失败（{candidate}）: {exc}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="巡检站点、磁盘及 PostgreSQL 备份")
+    parser.add_argument(
+        "--strict-ops", action="store_true",
+        help="启用磁盘、本地和远端备份巡检，未设置阈值时使用 85%%、30h 和 36h",
+    )
+    args = parser.parse_args(argv)
     state = load_state()
     errors: list[str] = []
     for attempt in (1, 2):
-        errors = check_once()
+        errors = check_once(strict_ops=args.strict_ops)
         if not errors:
             break
         if attempt == 1:

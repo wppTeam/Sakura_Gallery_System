@@ -21,11 +21,13 @@
 其他高校无需修改源码即可快速定制自己的校园画廊：
 
 1. 复制 `backend/app/config/campus.default.json` 为自定义 JSON 文件（例如 `/etc/sakura/campus.json`）。
-2. 修改 `site_name`、`university_name`、`campuses`、`email_domains`、`landmarks`（可填真实地标几何锚点，供 AI 创作工坊精准还原校园建筑）、`art_styles` 与 `blooms`。
+2. 修改 `site_name`、`university_name`、`campuses`、`campus_email_domains`、`landmarks`（可填真实地标几何锚点，供 AI 创作工坊精准还原校园建筑）、`art_styles` 与 `blooms`。
 3. 启动后端时配置环境变量 `CAMPUS_CONFIG_PATH=/etc/sakura/campus.json`。
 4. 通过 `GET /api/v1/open/campus-config` 与 `GET /api/v1/aigc/studio-presets` 即可验证配置生效。
 
 ## 本地运行与测试
+
+首次参与可先运行 [v2.0 本地演示](README.md#demo)。用程序插画复现问题，无需上传真实照片。使用 Compose 适配本校时请按[挂载示例](README.md#campus)配置容器内路径。
 
 ### 后端（Python 3.12 + uv）
 
@@ -43,6 +45,10 @@ cd frontend
 npm ci
 npm run test:search
 npm run test:admin-media
+npm run test:upload
+npm run test:core
+npm run test:perf-ux
+npm run test:share
 npm run build
 ```
 
