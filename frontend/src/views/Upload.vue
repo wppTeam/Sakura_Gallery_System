@@ -17,6 +17,15 @@
           <span class="crumb-current">投稿</span>
         </nav>
 
+        <div v-if="challenge && !allUploaded" class="challenge-banner">
+          <label>
+            <input v-model="participate" type="checkbox" :disabled="uploading" />
+            本次将投稿参与主题征集 · {{ challenge }}
+          </label>
+          <RouterLink :to="`/challenges/${challenge}`">查看征集规则 →</RouterLink>
+          <p>勾选后，成功上传的作品将自动报名。未勾选时仅提交至画廊。</p>
+        </div>
+
         <header class="upload-hero">
           <div class="hero-copy">
             <p class="hero-eyebrow">
@@ -280,15 +289,27 @@
               </n-button>
             </div>
 
-            <div v-if="allUploaded" class="done-card">
+            <div v-if="successCount" class="done-card">
               <span class="done-icon" aria-hidden="true">
                 <n-icon :component="CheckmarkCircleOutline" :size="26" />
               </span>
               <div class="done-body">
-                <h2 class="done-title">上传完成</h2>
+                <h2 class="done-title">{{ allUploaded ? '上传完成' : '已上传作品' }}</h2>
                 <p class="done-note">成功上传 {{ successCount }} 张作品，审核通过后会出现在公共页面。</p>
+                <ul class="receipt-list" aria-live="polite">
+                  <li v-for="item in receipts" :key="item.id">
+                    <RouterLink :to="`/photo/${item.photoId}`">{{ item.metadata.title || item.file.name }} →</RouterLink>
+                    <span>{{ item.photoStatus === 'approved' ? '已发布' : item.photoStatus === 'rejected' ? '已驳回' : '审核中' }}</span>
+                    <template v-if="item.challengeSlug">
+                      <RouterLink :to="`/challenges/${item.challengeSlug}`">查看征集</RouterLink>
+                      <span>{{ item.challengeMessage }}</span>
+                      <button v-if="item.challengeState === 'failed'" class="link-btn" type="button"
+                        @click="uploadStore.joinChallenge(item)">仅重试参赛</button>
+                    </template>
+                  </li>
+                </ul>
               </div>
-              <div class="done-actions">
+              <div v-if="allUploaded" class="done-actions">
                 <n-button size="large" @click="clearAll">继续投稿</n-button>
                 <n-button size="large" type="primary" @click="router.push('/my-submissions')">查看我的投稿</n-button>
                 <n-button size="large" quaternary @click="router.push('/explore')">浏览广场</n-button>
@@ -335,6 +356,10 @@
                 >
                   重试预审
                 </button>
+              </div>
+              <div v-if="seasonConflict && !uploading" class="season-choice">
+                <span>{{ seasonConflict.explanation }}</span>
+                <button type="button" class="link-btn" @click="switchSeason">切换为{{ seasonConflict.name }}</button>
               </div>
               <n-alert v-if="activeRisk" type="warning" :bordered="false" class="preflight-risk">
                 {{ activeRisk }}。AI 判断仅供确认，不会替你勾选声明或授权。
@@ -636,7 +661,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useMessage, type UploadCustomRequestOptions, type UploadInst, type UploadSettledFileInfo } from 'naive-ui'
 import { storeToRefs } from 'pinia'
 import {
@@ -657,7 +682,15 @@ import { getPublicTaxonomy, type TaxonomyFacet } from '../api/taxonomy'
 import { FACET_LABELS, flattenTaxonomyOptions, sanitizeTaxonomySelection } from '../utils/taxonomy'
 import type { PhotoMetadataForm } from '../utils/uploadMetadata'
 
+const route = useRoute()
 const router = useRouter()
+const challenge = computed(() => {
+  const slug = route.query.challenge
+  return typeof slug === 'string' && /^[a-z0-9_-]{1,80}$/.test(slug) ? slug : ''
+})
+const participate = ref(false)
+watch(challenge, () => { participate.value = false })
+const submissionTarget = computed(() => participate.value && challenge.value ? challenge.value : undefined)
 const message = useMessage()
 const uploadStore = useUploadStore()
 const authStore = useAuthStore()
@@ -675,6 +708,7 @@ const {
   uploadReadyCount,
 } = storeToRefs(uploadStore)
 
+const receipts = computed(() => fileList.value.filter(item => item.status === 'success' && item.photoId))
 const publishConfirmed = ref(false)
 const uploadControl = ref<UploadInst | null>(null)
 const taxonomyFacets = ref<TaxonomyFacet[]>([])
@@ -934,6 +968,44 @@ const preflightStatusText = computed(() => {
     default: return ''
   }
 })
+const seasonNames = ['春季', '夏季', '秋季', '冬季']
+function seasonName(raw?: string | null) {
+  if (!raw) return ''
+  const index = ['spring', 'summer', 'autumn', 'winter'].indexOf(raw.toLowerCase())
+  return seasonNames[index] || seasonNames.find(name => raw === name || raw === name[0]) || ''
+}
+
+const confirmedSeasons = ref(new WeakSet<FileItem>())
+const seasonConflict = computed(() => {
+  const item = activeItem.value
+  if (!item || confirmedSeasons.value.has(item) || !['pending', 'error'].includes(item.status) || item.preflightStatus !== 'completed') return
+  const suggested = seasonName(item.preflightResponse?.suggestions?.facets?.season)
+  if (!suggested) return
+  const options = classificationOptions('season')
+  const selection = item.metadata.classifications.season
+  const selected = options.find(o => o.value === (Array.isArray(selection) ? selection[0] : selection))
+  const current = seasonName(selected?.node.name || item.metadata.season)
+  if (current && current !== suggested) {
+    return { explanation: `当前为${current}，预审建议${suggested}。`, name: suggested }
+  }
+  // 文件修改时间仅作弱提示，可能是导出日期，绝不据此自动改变投稿信息。
+  if (!item.file.lastModified) return
+  const month = new Date(item.file.lastModified).getMonth()
+  const local = seasonNames[Math.floor(((month + 10) % 12) / 3)]
+  if (local && local !== suggested) {
+    return { explanation: `预审建议${suggested}，文件修改时间在${local}，请按实际拍摄季节确认。`, name: local }
+  }
+})
+
+function switchSeason() {
+  const name = seasonConflict.value?.name
+  if (!name || uploading.value || !activeItem.value) return
+  confirmedSeasons.value.add(activeItem.value)
+  const option = classificationOptions('season').find(o => !o.disabled && seasonName(o.node.name) === name)
+  if (option) formMetadata.value.classifications.season = isMultipleFacet('season') ? [option.value] : option.value
+  formMetadata.value.season = option ? null : name
+}
+
 const activeRisk = computed(() => {
   const suggestions = activeItem.value?.preflightResponse?.suggestions
   if (!suggestions) return ''
@@ -1160,13 +1232,13 @@ function sanitizeMetadata() {
 async function startUpload() {
   if (!canSubmit.value) return
   sanitizeMetadata()
-  await uploadStore.startUpload(message)
+  await uploadStore.startUpload(message, submissionTarget.value)
 }
 
 async function retryFailedUploads() {
   if (!canSubmit.value) return
   sanitizeMetadata()
-  await uploadStore.retryFailedUploads(message)
+  await uploadStore.retryFailedUploads(message, submissionTarget.value)
 }
 
 async function submitUpload() {
@@ -1177,7 +1249,7 @@ async function submitUpload() {
 async function retryUpload(index: number) {
   if (!canSubmit.value || uploading.value) return
   sanitizeMetadata()
-  await uploadStore.retryUpload(index, message)
+  await uploadStore.retryUpload(index, message, submissionTarget.value)
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent) {
@@ -1232,6 +1304,25 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.challenge-banner, .season-choice {
+  padding: 14px 18px;
+  background: var(--sakura-mist);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  font-size: var(--fs-sm);
+  margin-block: 12px;
+}
+.challenge-banner a, .receipt-list a, .season-choice button { color: var(--sakura-deep); }
+.challenge-banner label, .season-choice span { margin-right: 10px; }
+.receipt-list { padding: 0; margin-top: 12px; font-size: var(--fs-sm); }
+.receipt-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-block: 8px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
 .upload-page {
   display: flex;
   flex-direction: column;

@@ -74,6 +74,7 @@
           v-for="band in bands"
           :key="band.key"
           :id="`band-${band.key}`"
+          v-near-band="band.key"
           class="sp-band"
           :style="{ '--band': band.hex }"
           :aria-labelledby="`band-title-${band.key}`"
@@ -89,6 +90,13 @@
               <span class="sp-count">{{ band.photoCount }} 件</span>
               <RouterLink class="sp-more" :to="`/collections/${band.slug}`">查看专题 →</RouterLink>
             </div>
+            <button
+              v-if="band.slug && !details[band.slug] && band.photoCount > band.photos.length"
+              type="button" class="btn btn--ghost" :disabled="expanding.has(band.slug)"
+              @click="expand(band.slug)"
+            >
+              {{ expanding.has(band.slug) ? '加载中…' : failed.has(band.slug) ? '加载失败，重试' : `展开该色系全部 ${band.photoCount} 件` }}
+            </button>
           </div>
 
           <div v-if="band.photos.length" class="sp-strip" role="list" tabindex="0" :aria-label="`${band.name} 的作品`">
@@ -102,7 +110,7 @@
               :style="itemStyle(photo)"
             >
               <span class="sp-item-mat">
-                <picture class="sp-item-picture">
+                <picture v-if="visibleBands.has(band.key)" class="sp-item-picture">
                   <source
                     v-if="itemWebpSrcset(photo)"
                     type="image/webp"
@@ -130,7 +138,7 @@
               </span>
             </RouterLink>
           </div>
-          <div v-else class="sp-strip-empty">
+          <div v-else-if="!band.photoCount" class="sp-strip-empty">
             这个颜色暂时没有可展示的作品。
           </div>
         </section>
@@ -144,13 +152,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, type ObjectDirective } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import EmptyState from '../components/public/EmptyState.vue'
-import { buildSrcset, type PublicPhoto } from '../api/public'
+import { fetchSpectrum, buildSrcset, type PublicPhoto } from '../api/public'
 import {
   fetchCollection,
-  fetchSpectrum,
   type CollectionDetail,
   type SpectrumPalette,
 } from '../api/collections'
@@ -162,10 +169,27 @@ interface SpectrumBand extends SpectrumPalette {
 const router = useRouter()
 const route = useRoute()
 
-const palettes = ref<SpectrumPalette[]>([])
+const palettes = ref<SpectrumBand[]>([])
 const details = ref<Record<string, CollectionDetail>>({})
 const loading = ref(false)
 const error = ref('')
+
+// 保留全部卡片和锚点的实际高度，只有临近视口的色带才挂载图片节点。
+const visibleBands = ref(new Set<string>())
+const bandObserver = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue
+    visibleBands.value.add(entry.target.id.slice('band-'.length))
+    bandObserver?.unobserve(entry.target)
+  }
+}, { rootMargin: '240px' })
+const vNearBand: ObjectDirective<HTMLElement, string> = {
+  mounted(el, { value }) {
+    if (bandObserver) bandObserver.observe(el)
+    else visibleBands.value.add(value)
+  },
+}
+onBeforeUnmount(() => bandObserver?.disconnect())
 
 const ITEM_SIZES = '(max-width: 640px) 46vw, (max-width: 1080px) 30vw, 240px'
 
@@ -174,7 +198,7 @@ const bands = computed<SpectrumBand[]>(() =>
     .filter((item) => Boolean(item.slug))
     .map((item) => ({
       ...item,
-      photos: item.slug ? details.value[item.slug]?.photos ?? [] : [],
+      photos: item.slug ? details.value[item.slug]?.photos ?? item.photos : item.photos,
     })),
 )
 
@@ -218,20 +242,27 @@ function onImageError(id: string) {
   brokenIds.value = new Set(brokenIds.value).add(id)
 }
 
+const expanding = ref(new Set<string>())
+const failed = ref(new Set<string>())
+async function expand(slug: string) {
+  if (expanding.value.has(slug)) return
+  expanding.value.add(slug)
+  failed.value.delete(slug)
+  try {
+    details.value[slug] = await fetchCollection(slug)
+  } catch {
+    failed.value.add(slug)
+  } finally {
+    expanding.value.delete(slug)
+  }
+}
+
 async function load(silent = false) {
   if (!silent) loading.value = true
   error.value = ''
   try {
-    const spectrum = await fetchSpectrum()
+    const spectrum = await fetchSpectrum({ per_band: 8 })
     palettes.value = spectrum.palettes
-    const slugs = spectrum.palettes.map((item) => item.slug).filter((slug): slug is string => Boolean(slug))
-    const results = await Promise.allSettled(slugs.map((slug) => fetchCollection(slug)))
-    const next: Record<string, CollectionDetail> = {}
-    results.forEach((result, index) => {
-      if (result.status === 'fulfilled') next[slugs[index]] = result.value
-    })
-    details.value = next
-    if (!palettes.value.length) error.value = ''
   } catch (err) {
     const status = (err as { response?: { status?: number } })?.response?.status
     error.value = status === 404 ? '光谱页暂时不可用。' : '网络连接失败，请稍后重试。'

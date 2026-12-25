@@ -65,7 +65,7 @@
               </select>
             </label>
             <a
-              v-if="detail.canViewOriginal"
+              v-if="detail.canViewOriginal && !detail.isRedacted"
               class="lightbox-btn lightbox-download"
               :href="detail.downloadUrl"
               :download="downloadName"
@@ -106,16 +106,23 @@
           @touchend.passive="onTouchEnd"
         >
           <img
-            :src="currentUrl"
+            v-if="visibleUrl"
+            :src="visibleUrl"
             :alt="detail.author ? `${detail.title} · ${detail.author}` : detail.title"
             class="lightbox-img"
-            :class="{ 'is-loaded': imgLoaded }"
+            :class="{ 'is-loaded': imageState === 'loaded' }"
             :style="{ transform: `scale(${zoom})` }"
             decoding="async"
-            @load="imgLoaded = true"
-            @error="imgLoaded = true"
             @dblclick.prevent="toggleZoom"
           />
+          <div v-if="imageState === 'loading' && showSpinner" class="lightbox-status" role="status">
+            <span class="lightbox-spinner" aria-hidden="true" />正在加载清晰图…
+          </div>
+          <div v-else-if="imageState === 'failed'" class="lightbox-status" role="alert">
+            图片加载失败
+            <button type="button" @click="retry++">重试</button>
+            <button v-if="activeSize !== 'fit'" type="button" @click="activeSize = 'fit'">切换适配图</button>
+          </div>
         </div>
 
         <footer v-if="stripItems.length > 1" class="lightbox-strip" role="list" aria-label="同序列作品">
@@ -184,7 +191,10 @@ interface SizeOption {
 
 const activeSize = ref('fit')
 const zoom = ref(1)
-const imgLoaded = ref(false)
+const visibleUrl = ref('')
+const imageState = ref<'loading' | 'loaded' | 'failed'>('loading')
+const showSpinner = ref(false)
+const retry = ref(0)
 const isEnlarged = computed(() => zoom.value > 1)
 
 const ZOOM_MAX = 3
@@ -200,7 +210,8 @@ const sizeOptions = computed<SizeOption[]>(() => {
     list.push({ key, label, url })
   }
   push('fit', '适配屏幕', props.detail.displayUrl)
-  if (props.detail.canViewOriginal) push('original', '原始尺寸', props.detail.originalUrl)
+  if (props.detail.isRedacted || !props.detail.canViewOriginal) return list
+  push('original', '原始尺寸', props.detail.originalUrl)
   for (const variant of props.detail.variants) {
     push(`v-${variant.label}`, variant.label, variant.webpUrl || variant.url)
   }
@@ -275,7 +286,7 @@ function resetZoom() {
 
 /** z 键：在「适配屏幕」与「原始尺寸」之间切换（不可看原图时无效果） */
 function toggleOriginalSize() {
-  if (!props.detail.canViewOriginal) return
+  if (props.detail.isRedacted || !props.detail.canViewOriginal) return
   activeSize.value = activeSize.value === 'original' ? 'fit' : 'original'
 }
 
@@ -387,7 +398,6 @@ watch(
       lastFocused = (document.activeElement as HTMLElement | null) ?? null
       activeSize.value = 'fit'
       zoom.value = 1
-      imgLoaded.value = false
       previousOverflow = document.body.style.overflow
       document.body.style.overflow = 'hidden'
       window.addEventListener('keydown', handleKeydown)
@@ -408,11 +418,10 @@ watch(
 )
 
 watch(
-  () => props.currentId,
+  () => props.detail.id,
   () => {
     activeSize.value = 'fit'
     zoom.value = 1
-    imgLoaded.value = false
     nextTick(scrollActiveIntoView)
   },
 )
@@ -422,6 +431,50 @@ watch(
   () => {
     if (props.show) nextTick(scrollActiveIntoView)
   },
+)
+
+// 仅复用本作品、同一权限下已解码的图片。换作品或权限变化时重新使用服务器授权的缩略图。
+watch(
+  [() => props.show, () => props.detail.id, () => props.detail.isRedacted,
+    () => props.detail.canViewOriginal, currentUrl, retry],
+  ([visible, id, redacted, original, url], previous, onCleanup) => {
+    showSpinner.value = false
+    if (!visible) {
+      visibleUrl.value = ''
+      return
+    }
+    if (!visibleUrl.value || previous[1] !== id || previous[2] !== redacted || previous[3] !== original) {
+      visibleUrl.value = props.detail.thumbUrl
+    }
+    imageState.value = 'loading'
+    const image = new Image()
+    let stale = false
+    const timer = window.setTimeout(() => { showSpinner.value = true }, 200)
+    onCleanup(() => {
+      stale = true
+      window.clearTimeout(timer)
+      image.removeAttribute('src')
+    })
+    const finish = (ok: boolean) => {
+      if (stale) return
+      window.clearTimeout(timer)
+      showSpinner.value = false
+      if (ok) visibleUrl.value = url
+      imageState.value = ok ? 'loaded' : 'failed'
+    }
+    if (!url) return finish(false)
+    image.onerror = () => finish(false)
+    image.onload = async () => {
+      try {
+        await image.decode?.()
+        finish(true)
+      } catch {
+        finish(false)
+      }
+    }
+    image.src = url
+  },
+  { immediate: true },
 )
 
 onBeforeUnmount(() => {
@@ -655,7 +708,37 @@ onBeforeUnmount(() => {
   transform-origin: center center;
   transition: transform 0.2s var(--ease-out, cubic-bezier(0.22, 0.61, 0.36, 1)), opacity 0.24s ease;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-  opacity: 0.01;
+  opacity: .78;
+}
+
+.lightbox-status {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  width: max-content;
+  max-width: 90vw;
+  padding: 12px 18px;
+  border-radius: 20px;
+  background: rgba(28, 16, 21, .88);
+  color: white;
+}
+.lightbox-status button { color: #ffc8da; padding: 10px; cursor: pointer; }
+.lightbox-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid #ffffff50;
+  border-top-color: #ffc8da;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lightbox-spinner { animation: rotate-ring .8s linear infinite; }
+  @keyframes rotate-ring { to { transform: rotate(360deg); } }
 }
 
 .lightbox-img.is-loaded {

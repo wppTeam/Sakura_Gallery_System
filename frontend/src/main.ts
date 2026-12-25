@@ -8,7 +8,6 @@
 import { createApp } from 'vue'
 
 import './assets/styles/main.css'
-import './styles/fonts.css'
 import './styles/tokens.css'
 import './styles/base.css'
 import './styles/motion.css'
