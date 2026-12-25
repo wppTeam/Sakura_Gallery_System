@@ -28,14 +28,15 @@
             >
               投稿参与本期征集
             </n-button>
-            <RouterLink v-if="detail.phase === 'active'" to="/upload">
-              <n-button secondary size="large">上传新作品</n-button>
+            <RouterLink v-if="detail.phase === 'active'" :to="`/upload?challenge=${encodeURIComponent(slug)}`">
+              <n-button secondary size="large">上传新作参与</n-button>
             </RouterLink>
           </div>
         </header>
+        <ShareActions :target="challengeTarget(detail)" />
 
         <div class="cd-toolbar">
-          <span class="cd-count">共 {{ detail.entries.length }} 件公开参赛作品</span>
+          <span class="cd-count">共 {{ detail.entry_count }} 件公开参赛作品</span>
           <div class="cd-sorts" role="group" aria-label="排序方式">
             <button
               type="button"
@@ -104,7 +105,7 @@
       </div>
       <div v-else-if="!myWorks.length" style="padding: 12px 0; font-size: 13px; color: var(--muted)">
         <p style="margin: 0 0 12px">你还没有可投稿的作品，先去上传一张校园摄影或 AI 二创吧！</p>
-        <RouterLink to="/upload"><n-button type="primary" size="small">前往投稿</n-button></RouterLink>
+        <RouterLink :to="`/upload?challenge=${encodeURIComponent(slug)}`"><n-button type="primary" size="small">前往投稿</n-button></RouterLink>
       </div>
       <div v-else class="cd-pick-list">
         <button
@@ -125,6 +126,8 @@
 </template>
 
 <script setup lang="ts">
+import ShareActions from '../components/share/ShareActions.vue'
+import { challengeTarget } from '../share/templates'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'

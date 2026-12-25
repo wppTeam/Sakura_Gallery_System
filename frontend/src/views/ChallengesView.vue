@@ -22,31 +22,29 @@
       </div>
 
       <div v-else class="ch-grid">
-        <RouterLink
-          v-for="item in items"
-          :key="item.id"
-          :to="`/challenges/${item.slug}`"
-          class="ch-card"
-        >
-          <div class="ch-cover">
-            <img
-              v-if="item.cover_thumb_url"
-              :src="resolveThumb(item.cover_thumb_url)"
-              :alt="item.title"
-              loading="lazy"
-            />
-            <div v-else class="ch-cover-placeholder">视觉百花 · 征集进行中</div>
-            <span class="ch-phase" :class="`is-${item.phase}`">{{ phaseLabel(item.phase) }}</span>
-          </div>
-          <div class="ch-body">
-            <h2 class="ch-card-title">{{ item.title }}</h2>
-            <p v-if="item.subtitle" class="ch-card-sub">{{ item.subtitle }}</p>
-            <div class="ch-card-foot">
-              <span>{{ item.entry_count }} 件参赛作品</span>
-              <span v-if="item.ends_at">截止 {{ formatDateShort(item.ends_at) }}</span>
+        <article v-for="item in items" :key="item.id" class="ch-card">
+          <RouterLink :to="`/challenges/${item.slug}`" class="ch-link">
+            <div class="ch-cover">
+              <img
+                v-if="item.cover_thumb_url"
+                :src="resolveThumb(item.cover_thumb_url)"
+                :alt="item.title"
+                loading="lazy"
+              />
+              <div v-else class="ch-cover-placeholder">视觉百花 · 征集进行中</div>
+              <span class="ch-phase" :class="`is-${item.phase}`">{{ phaseLabel(item.phase) }}</span>
             </div>
-          </div>
-        </RouterLink>
+            <div class="ch-body">
+              <h2 class="ch-card-title">{{ item.title }}</h2>
+              <p v-if="item.subtitle" class="ch-card-sub">{{ item.subtitle }}</p>
+              <div class="ch-card-foot">
+                <span>{{ item.entry_count }} 件参赛作品</span>
+                <span v-if="item.ends_at">截止 {{ formatDateShort(item.ends_at) }}</span>
+              </div>
+            </div>
+          </RouterLink>
+          <ShareActions class="ch-share" :target="challengeTarget(item)" />
+        </article>
       </div>
     </div>
 
@@ -94,6 +92,8 @@
 </template>
 
 <script setup lang="ts">
+import ShareActions from '../components/share/ShareActions.vue'
+import { challengeTarget } from '../share/templates'
 import { onMounted, reactive, ref } from 'vue'
 import { useMessage } from 'naive-ui'
 import {
@@ -255,6 +255,9 @@ onMounted(() => {
   color: inherit;
   transition: transform 0.18s ease, box-shadow 0.18s ease;
 }
+
+.ch-link { color: inherit; text-decoration: none; flex: 1; }
+.ch-share { padding: 0 16px 8px; }
 
 .ch-card:hover {
   transform: translateY(-2px);

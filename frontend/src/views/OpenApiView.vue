@@ -19,6 +19,13 @@
         <h2 class="oa-card-title">参数定制与实时预览</h2>
         <div class="oa-filters">
           <label class="oa-field">
+            <span>更新频率</span>
+            <select v-model="cadence">
+              <option value="daily">每日校园一图</option>
+              <option value="random">每次随机</option>
+            </select>
+          </label>
+          <label class="oa-field">
             <span>季节</span>
             <select v-model="season">
               <option value="">不限季节</option>
@@ -62,12 +69,12 @@
 
         <label class="oa-check">
           <input v-model="allowFallback" type="checkbox" />
-          <span>若暂无匹配 CC 作品，允许回退到站内公开非敏感作品预览</span>
+          <span>默认仅开源池。勾选后无匹配时可预览其他公开作品，仅限站内预览，复制代码仍只使用开源池。</span>
         </label>
 
         <div class="oa-preview-actions">
           <button type="button" class="btn btn--primary" :disabled="loading" @click="roll">
-            {{ loading ? '抽图中…' : '随机抽一张预览' }}
+            {{ loading ? '抽图中…' : cadence === 'daily' ? '预览今日作品' : '随机抽一张预览' }}
           </button>
         </div>
 
@@ -77,7 +84,7 @@
             <img :src="sample.thumb_url" :alt="sample.title" class="oa-sample-img" />
           </RouterLink>
           <div class="oa-sample-meta">
-            <strong>{{ sample.title }}</strong>
+            <strong>{{ sample.title }}{{ sample.is_aigc ? ' · AI 生成' : '' }}</strong>
             <span>{{ sample.author }} · {{ sample.license_name }}</span>
             <p class="oa-attr">{{ sample.attribution_text }}</p>
           </div>
@@ -115,6 +122,13 @@
           <code>{{ jsonUrl }}</code>
         </div>
 
+        <div class="oa-snippet">
+          <div class="oa-snippet-head">
+            <span>4. 个人博客背景墙 HTML 代码</span>
+            <button type="button" class="oa-copy" @click="copy(blogHtml)">复制 HTML</button>
+          </div>
+          <details><summary>查看代码</summary><code>{{ blogHtml }}</code></details>
+        </div>
         <p class="oa-tip">
           接口按 IP 限流 60 次/分钟；仅返回已审核通过、非人像敏感的公开作品。使用时请遵循作品所标注的 CC 署名协议。
         </p>
@@ -124,7 +138,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { fetchOpenRandomWork, fetchOpenStats, type OpenRandomWork, type OpenStats } from '../api/community'
 
@@ -133,7 +147,8 @@ const season = ref('')
 const period = ref('')
 const aspect = ref('landscape')
 const palette = ref('')
-const allowFallback = ref(true)
+const allowFallback = ref(false)
+const cadence = ref<'daily' | 'random'>('daily')
 
 const loading = ref(false)
 const error = ref('')
@@ -150,7 +165,9 @@ function buildUrl(format: 'json' | 'redirect' | 'svg'): string {
   if (period.value) params.set('period', period.value)
   if (aspect.value) params.set('aspect', aspect.value)
   if (palette.value) params.set('palette', palette.value)
-  if (allowFallback.value) params.set('allow_fallback', 'true')
+  params.set('cadence', cadence.value)
+  params.set('only_open', 'true')
+  params.set('allow_fallback', 'false')
   params.set('format', format)
   return `${origin.value}/api/v1/open/random?${params.toString()}`
 }
@@ -162,6 +179,28 @@ const markdownSvg = computed(
   () => `[![视觉百花 Sakura Gallery](${svgUrl.value})](${origin.value})`,
 )
 
+const blogHtml = computed(() => `<figure style="margin:auto;max-width:960px;background:#fff5f8;padding:16px">
+  <img alt="" style="width:100%;max-height:75vh;object-fit:contain">
+  <figcaption>正在加载北化校园一图…</figcaption>
+</figure>
+<script>
+(async (card) => {
+  const label = card.querySelector('figcaption')
+  try {
+    const res = await fetch('${jsonUrl.value}', {credentials:'omit',referrerPolicy:'no-referrer'})
+    const w = await res.json()
+    if (!res.ok || !['CC0','CC-BY-4.0','CC-BY-SA-4.0'].includes(w.license)) throw Error()
+    const link = document.createElement('a')
+    link.href = '${origin.value}/photo/' + encodeURIComponent(w.id)
+    link.textContent = (w.is_aigc ? 'AI 生成 · ' : '') + w.attribution_text
+    label.replaceChildren(link)
+    const image = card.querySelector('img')
+    image.alt = w.title
+    image.src = '${origin.value}/api/v1/photos/' + encodeURIComponent(w.id) + '/image/variant/1080'
+  } catch { label.textContent = '暂无匹配的校园作品' }
+})(document.currentScript.previousElementSibling)
+<\/script>`)
+
 async function copy(text: string) {
   try {
     await navigator.clipboard.writeText(text)
@@ -171,22 +210,34 @@ async function copy(text: string) {
   }
 }
 
+let revision = 0
+watch([jsonUrl, allowFallback], () => {
+  revision++
+  sample.value = null
+  loading.value = false
+  error.value = ''
+})
+
 async function roll() {
+  const request = ++revision
   loading.value = true
   error.value = ''
   try {
-    sample.value = await fetchOpenRandomWork({
+    const work = await fetchOpenRandomWork({
+      cadence: cadence.value,
       season: season.value || undefined,
       period: period.value || undefined,
       aspect: aspect.value || undefined,
       palette: palette.value || undefined,
       allow_fallback: allowFallback.value,
     })
+    if (revision === request) sample.value = work
   } catch (err: any) {
+    if (revision !== request) return
     sample.value = null
     error.value = err?.response?.data?.detail || '暂未找到符合筛选条件的公开作品'
   } finally {
-    loading.value = false
+    if (revision === request) loading.value = false
   }
 }
 
@@ -384,6 +435,7 @@ onMounted(async () => {
   cursor: pointer;
 }
 
+.oa-snippet details code { white-space: pre-wrap; max-height: 200px; overflow: auto; }
 .oa-snippet code {
   display: block;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

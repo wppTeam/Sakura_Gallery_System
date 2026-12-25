@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "北化每日一景 · 视觉百花",
+  "version": "1.0.0",
+  "description": "新标签页里的北化校园摄影，每日一张。",
+  "chrome_url_overrides": { "newtab": "newtab.html" }
+}

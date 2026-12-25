@@ -11,11 +11,13 @@
     "test:admin-media": "node --experimental-strip-types --test tests/adminMedia.test.mjs",
     "test:upload": "node --experimental-strip-types --test tests/uploadMetadata.test.mjs tests/uploadLifecycle.test.mjs",
     "test:core": "node --experimental-strip-types --test tests/launchCoreLogic.test.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:share": "node --experimental-strip-types --test tests/shareStudio.test.mjs"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.17",
     "@tailwindcss/vite": "^4.1.17",
+    "@types/qrcode": "^1.5.6",
     "autoprefixer": "^10.4.22",
     "postcss": "^8.5.6",
     "tailwindcss": "^4.1.17",
@@ -31,8 +33,10 @@
     "axios": "^1.13.2",
     "dayjs": "^1.11.19",
     "echarts": "^6.0.0",
+    "fflate": "^0.8.4",
     "naive-ui": "^2.43.2",
     "pinia": "^3.0.4",
+    "qrcode": "^1.5.4",
     "vue": "^3.5.25",
     "vue-echarts": "^8.0.1",
     "vue-router": "^4.6.3"
