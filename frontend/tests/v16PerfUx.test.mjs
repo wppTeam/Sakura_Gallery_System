@@ -1,3 +1,6 @@
+import { runInNewContext } from 'node:vm'
+import { trackShareArrival } from '../src/share/attribution.ts'
+import { channels as attributionValues } from '../src/share/links.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { after, beforeEach, test } from 'node:test'
@@ -53,10 +56,10 @@ test('SSE 跨字节分块，精排返回前已回调归一化 preview', async t 
   const send = text => {
     for (const byte of new TextEncoder().encode(text)) controller.enqueue(Uint8Array.of(byte))
   }
-  const result = streamAgentSearch({ q: '春', onPreview: payload => events.push(payload.works[0].title) })
-  send('event: preview\r\ndata: {"results":[{"photo_id":"p","title":"春季"}]}\r\n\r\n')
+  const result = streamAgentSearch({ q: '春', onPreview: payload => events.push(payload.works[0].title, payload.label) })
+  send('event: preview\r\ndata: {"results":[{"photo_id":"p","title":"春季"}],"label":"首批作品"}\r\n\r\n')
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(events, ['春季'])
+  assert.deepEqual(events, ['春季', '首批作品'])
   send('event: results\ndata: {"results":[{"id":"final"}]}')
   controller.close()
   assert.equal((await result).works[0].id, 'final')
@@ -159,7 +162,7 @@ test('游客草稿只恢复一次，30 分钟过期，损坏内容安全丢弃',
 })
 
 test('归因只保留白名单枚举，删除非法值，保留专题翻页和工坊来源', () => {
-  const { captureAttribution } = declarations('router/index.ts', ['sources', 'attributionValues', 'captureAttribution'])
+  const { captureAttribution } = declarations('router/index.ts', ['captureAttribution'], { attributionValues })
   const clean = captureAttribution('/search', {
     utm_source: 'wechat', utm_medium: 'social', utm_campaign: 'private@example.com',
     utm_content: ['poster', 'qr'], from: '<script>', q: '校园',
@@ -206,4 +209,62 @@ test('后台队列在翻页时传入服务端人工审核和隐私筛选', async
   }
   await getModerationQueue({ actionable: true, privacy_level: 'sensitive', offset: 20, limit: 20 })
   assert.deepEqual(actual, { actionable: 'true', privacy_level: 'sensitive', offset: 20, limit: 20 })
+})
+
+test('短链 replace 无 referrer 时仍仅归因一次，保留白名单且不沿用旧渠道', t => {
+  const { captureAttribution } = declarations('router/index.ts', ['captureAttribution'], { attributionValues })
+  const js = readFileSync(new URL('../public/share-entry.js', import.meta.url), 'utf8')
+  const events = []
+  t.mock.method(globalThis, 'fetch', async (_, init) => events.push(JSON.parse(init.body).events[0]))
+  const oldDocument = globalThis.document
+  globalThis.document = { referrer: '' }
+  t.after(() => { globalThis.document = oldDocument })
+  for (const [path, kind] of [['/photo/p', 'photo'], ['/collections/s', 'collection'], ['/u/user', 'creator'],
+    ['/challenges/s', 'challenge'], ['/spectrum', 'spectrum'], ['/open-api', 'open-api'], ['/challenges', 'challenges'], ['/', 'home']]) {
+    let target
+    const origin = 'https://gallery.example'
+    const search = path === '/' ? '' : '?from=wechat&entry=qr&utm_content=https://example.com&token=private'
+    const location = { origin, search, replace: value => { target = new URL(value, origin) } }
+    runInNewContext(js, { window: { location }, URL, URLSearchParams, sessionStorage,
+      document: { querySelector: () => ({ content: path }) } })
+    assert.equal(target.pathname, path)
+    assert.doesNotMatch(target.search, /example|private/)
+    captureAttribution(path, Object.fromEntries(target.searchParams))
+    const before = events.length
+    trackShareArrival(path)
+    trackShareArrival(path)
+    assert.equal(events.length, before + 1)
+    assert.deepEqual(events.at(-1), {
+      event: 'landing', content: 'share_clicks', target_kind: kind, campaign: '',
+      source: search ? 'wechat' : 'direct', medium: search ? 'qr' : 'direct',
+    })
+  }
+})
+
+test('同一缓冲区内取消检索后不再派发旧事件', async t => {
+  const controller = new AbortController()
+  const chunk = 'event: preview\ndata: {"results":[]}\n\nevent: step\ndata: {"label":"旧查询"}\n\n'
+  t.mock.method(globalThis, 'fetch', async () => new Response(chunk))
+  let steps = 0
+  await assert.rejects(streamAgentSearch({
+    q: '花', signal: controller.signal, onPreview: () => controller.abort(), onStep: () => steps++,
+  }), { name: 'AbortError' })
+  assert.equal(steps, 0)
+})
+
+test('征集请求传递偏移量，重复投稿不重复计数', async t => {
+  const { fetchChallengeDetail, submitPhotoToChallenge } = await server.ssrLoadModule('/src/api/challenges.ts')
+  t.mock.method(api.default, 'get', async (url, config) => ({ url, ...config.params }))
+  assert.deepEqual(await fetchChallengeDetail('spring', 'newest', 20), {
+    url: '/api/v1/challenges/spring', sort: 'newest', skip: 20, limit: 20,
+  })
+  const events = []
+  t.mock.method(globalThis, 'fetch', async (_, init) => events.push(JSON.parse(init.body).events[0]))
+  let added = true
+  t.mock.method(api.default, 'post', async () => ({ ok: true, added }))
+  await submitPhotoToChallenge('spring', 'private-id')
+  added = false
+  await submitPhotoToChallenge('spring', 'private-id')
+  assert.deepEqual(events, [{ event: 'challenge_submit', content: 'challenge', target_kind: 'challenge',
+    campaign: '', source: 'direct', medium: 'direct' }])
 })

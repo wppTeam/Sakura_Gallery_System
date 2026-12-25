@@ -10,6 +10,8 @@
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
+import { channels as attributionValues } from '../share/links'
+import { trackShareArrival } from '../share/attribution'
 import { useAuthStore } from '../stores/auth'
 
 const routes: RouteRecordRaw[] = [
@@ -357,24 +359,6 @@ const router = createRouter({
   },
 })
 
-const sources = [
-  'direct', 'wechat', 'weixin', 'moments', 'wechat_moments', 'qq', 'qzone', 'weibo', 'xiaohongshu', 'xhs',
-  'douyin', 'bilibili', 'telegram', 'twitter', 'github', 'blog', 'notion', 'qr', 'poster', 'copy', 'link',
-  'web', 'sakura', 'internal', 'other', 'unknown',
-]
-const attributionValues = {
-  from: sources,
-  utm_source: sources,
-  utm_medium: ['direct', 'social', 'share', 'link', 'copy', 'qr', 'qrcode', 'poster', 'card', 'image',
-    'embed', 'referral', 'native', 'web', 'other', 'unknown'],
-  utm_campaign: ['sakura', 'sakura_gallery', 'share', 'gallery', 'launch', 'challenge', 'campus',
-    'v16', 'spring', 'summer', 'autumn', 'winter', 'campus-picks', 'campus-real'],
-  utm_content: ['hero', 'card', 'poster', 'link', 'qr', 'share_intent', 'copy_ok', 'native_handoff',
-    'poster_ready', 'pack_ready', 'share_clicks', 'photo', 'collection', 'creator', 'challenge',
-    'home', 'spectrum', 'open-api', 'challenges'],
-  entry: ['qr', 'link', 'poster', 'card'],
-}
-
 function captureAttribution(path: string, original: Record<string, unknown>) {
   const query = { ...original }
   const attr: Record<string, string> = {}
@@ -435,7 +419,8 @@ router.beforeEach(async (to) => {
   return true
 })
 
-router.afterEach((to) => {
+router.afterEach((to, from, failure) => {
+  if (!failure && !from.matched.length) trackShareArrival(to.path)
   document.title = ROUTE_TITLES[String(to.name)] || DEFAULT_TITLE
 })
 

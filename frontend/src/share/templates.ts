@@ -1,3 +1,4 @@
+import { readPublic } from './assets.ts'
 import type { WorkDetail } from '../components/detail/workDetail'
 import type { PublicPhoto, CreatorProfile } from '../api/public'
 import type { ChallengeSummary, ChallengeDetail } from '../api/challenges'
@@ -100,10 +101,7 @@ export async function renderPoster(target: ShareTarget, mode: Poster, linked: bo
   }
   async function photo(work: Credit, x: number, y: number, w: number, h: number, small = false) {
     const base = '/api/v1/photos/' + encodeURIComponent(work.id) + '/image/'
-    const res = await fetch(base + (small ? 'thumbnail' : 'compressed'), {
-      signal, credentials: 'omit', referrerPolicy: 'no-referrer',
-    })
-    if (!res.ok) throw new Error('无法读取公开展示图，请刷新后重试')
+    const res = await readPublic(base + (small ? 'thumbnail' : 'compressed'), signal)
     const img = await createImageBitmap(await res.blob())
     try {
       signal.throwIfAborted()

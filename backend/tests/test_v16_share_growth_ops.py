@@ -1,5 +1,6 @@
 """v1.6 分享卡可见性、匿名归因、征集和校园初始化回归。"""
 import asyncio
+from base64 import b64decode
 from io import BytesIO
 from pathlib import Path
 import re
@@ -104,6 +105,50 @@ def card_url(client, path):
     return urlsplit(image).path.replace("/share-images/", SHARE + "/image/")
 
 
+def test_canvas_label_round_trip(env):
+    client, _, _ = env
+    path = SHARE + "/assets/photo/"
+    assert "canvas_label" not in client.get(path + "public").json()
+    assert "canvas_label" not in client.get(path + "other?canvas=true").json()
+    labels = client.get(path + "public?canvas=true").json()["canvas_label"]
+    for fmt, offset in (("jpeg", 2), ("png", 33)):
+        buf = BytesIO()
+        Image.new("RGB", (12, 18), "pink").save(buf, format=fmt)
+        raw = buf.getvalue()
+        segment = b64decode(labels[fmt])
+        assert b"<sakura:WorkID>public</sakura:WorkID>" in segment and b"private-" not in segment
+        with Image.open(BytesIO(raw[:offset] + segment + raw[offset:])) as image:
+            image.load()
+            assert image.size == (12, 18)
+            assert b"<sakura:IsAIGC>true" in image.info["xmp"]
+
+
+def test_anonymous_citation_download_and_public_identity(env):
+    client, sessions, _ = env
+
+    async def seed_download():
+        async with sessions.begin() as db:
+            db.add(photo("ai-export", status="approved", is_aigc=True, license="CC0",
+                         original_path="photo.jpg", mime_type="image/jpeg"))
+
+    asyncio.run(seed_download())
+    response = client.get(API + "/photos/ai-export/download", headers={"Origin": get_settings().ALLOWED_ORIGINS[0]})
+    assert response.status_code == 200
+    assert response.headers["X-AIGC-Implicit-Label"] == "xmp"
+    assert "hidden-name" not in response.headers["Content-Disposition"]
+    assert "x-aigc-implicit-label" in response.headers["access-control-expose-headers"].lower()
+    assert has_aigc_xmp(response.content) and b"private-" not in response.content
+    for scope in ("campus", "all", "picks"):
+        feed = client.get(API + "/photos/public", params={"scope": scope})
+        assert feed.status_code == 200
+        assert "private-" not in feed.text and "hidden-name.jpg" not in feed.text
+        assert all(item["author"] == "花瓣" and not item["original_path"] for item in feed.json()["items"])
+    for query in ("skip=-1", "limit=-1", "limit=0"):
+        assert client.get(API + "/photos/public?" + query).status_code == 422
+    bad = client.get(SHARE + "/image/missing")
+    assert bad.status_code == 404 and bad.headers["cache-control"] == "no-store"
+
+
 def test_share_entry_and_assets(env):
     client, _, _ = env
     for kind, path in (
@@ -199,6 +244,8 @@ def test_daily_open(env):
     assert data["id"] == client.get(url).json()["id"] == "public"
     assert client.get(url + "&palette=pink&aspect=portrait").json()["id"] == "public"
     assert data["is_aigc"] and data["aigc_label"] == "AI 生成"
+    assert data["palette_colors"] == ["#abcdef"]
+    assert "AI 生成" in client.get(url + "&format=svg").text
     assert "花瓣" in data["attribution_text"] and "private-" not in r.text
 
 

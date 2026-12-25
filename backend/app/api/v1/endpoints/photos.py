@@ -448,6 +448,9 @@ async def serialize_photo(
     if free_tags is None:
         free_tags = _photo_free_tags(await photo_crud.get_photo_tags(db, photo.id))
     photo_dict = _photo_common_dict(photo, redact=redact)
+    # 上传文件名与原图存储路径可能含私人信息。公开端只需稳定的作品编号。
+    photo_dict["filename"] = f"{photo.id}{_MIME_SUFFIX.get(photo.mime_type, '')}"
+    photo_dict["original_path"] = ""
     photo_dict["exif_data"] = _sanitize_public_exif(photo.exif_data)
     photo_dict["tags"] = free_tags
     photo_dict["free_tags"] = free_tags
@@ -464,10 +467,7 @@ async def serialize_photo(
         photo_dict["uploader_buct_verified"] = verified
     else:
         photo_dict["uploader_buct_verified"] = bool(uploader_buct_verified)
-    photo_dict["author"] = (
-        (photo.author or "").strip() or (uploader_display_name or "").strip()
-        or uploader_username or _parse_photo_author(photo.description)
-    )
+    photo_dict["author"] = (uploader_display_name or "").strip() or uploader_username or "视觉百花创作者"
     # AI 画面描述：脱敏视角（匿名看 sensitive 作品）不返回，避免描述泄漏人物特征
     caption = None if redact else _internal_exif(photo, "_ai_caption")
     photo_dict["ai_caption"] = caption[:300] if isinstance(caption, str) else None
@@ -608,8 +608,8 @@ async def batch_set_my_photos_license(
 @router.get("/public", response_model=PhotoListResponse)
 async def list_public_photos(
     scope: Literal["all", "campus", "picks"] = Query(default="all"),
-    skip: int = 0,
-    limit: int = 20,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1),
     season: Optional[str] = None,
     category: Optional[str] = None,
     campus: Optional[str] = None,
@@ -933,9 +933,8 @@ async def _aigc_download_response(db: AsyncSession, photo: Photo) -> Response:
     creator = None
     if creator_row is not None:
         creator = creator_row.display_name or creator_row.username
-    packet = build_xmp_packet(photo, creator=creator).encode("utf-8")
-    filename = photo.filename or f"{photo.id}"
-    stem = Path(filename).stem or photo.id
+    packet = build_xmp_packet(photo, creator=creator or "视觉百花创作者").encode("utf-8")
+    stem = photo.id
     headers: Dict[str, str] = {
         "Cache-Control": _PRIVATE_MEDIA,
         "X-AIGC-Label": "AIGC",
@@ -973,7 +972,7 @@ async def _aigc_download_response(db: AsyncSession, photo: Photo) -> Response:
         headers["X-AIGC-Implicit-Label"] = "unsupported-format"
     # 扩展名与 media_type 都按真实字节判断（上传时声明的 mime 可能是错的，
     # 例如浏览器把 PNG 报成 image/jpeg）
-    suffix = _MIME_SUFFIX.get(actual_mime or "") or Path(filename).suffix or ".jpg"
+    suffix = _MIME_SUFFIX.get(actual_mime or "") or ".jpg"
     download_name = f"{stem}{suffix}"
     ascii_name = f"{photo.id}{suffix}"
     headers["Content-Disposition"] = (
@@ -1027,7 +1026,8 @@ async def download_photo(
     if photo.is_aigc:
         return await _aigc_download_response(db, photo)
     return get_storage().build_media_response(
-        photo.original_path, download_name=photo.filename, cache_control=_PRIVATE_MEDIA
+        photo.original_path, download_name=f"{photo.id}{_MIME_SUFFIX.get(photo.mime_type, '')}",
+        cache_control=_PRIVATE_MEDIA,
     )
 
 

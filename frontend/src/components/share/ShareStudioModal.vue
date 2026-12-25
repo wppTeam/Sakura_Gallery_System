@@ -37,6 +37,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { NModal, useMessage } from 'naive-ui'
 import { fetchChallengeDetail } from '../../api/challenges'
+import { labelCanvas, verifiedAssets } from '../../share/assets'
 import { trackShare } from '../../share/attribution'
 import { downloadBlob, handoff } from '../../share/links'
 import { formats, caption, renderPoster, challengeTarget, type ShareTarget, type Poster } from '../../share/templates'
@@ -75,7 +76,11 @@ watch([mode, linked, retry, () => props.target.key], async (_, __, onCleanup) =>
       abort.signal.throwIfAborted()
     }
     if (mode.value === 'grid' && !target.works.length) throw new Error('暂无公开作品可供拼图')
-    const blob = await renderPoster(target, mode.value, linked.value, abort.signal)
+    const count = mode.value === 'grid' && target.works.length >= 9 ? 9 : 4
+    const { assets, label } = await verifiedAssets(target.works.slice(0, count), abort.signal, true)
+    target = { ...target, works: assets.map(({ id, title, author, license, is_aigc }) =>
+      ({ id, title, author, license, aigc: is_aigc })) }
+    const blob = await labelCanvas(await renderPoster(target, mode.value, linked.value, abort.signal), label)
     abort.signal.throwIfAborted()
     file.value = new File([blob], `sakura-${mode.value}.png`, { type: 'image/png' })
     preview.value = URL.createObjectURL(blob)

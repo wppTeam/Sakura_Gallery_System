@@ -18,6 +18,7 @@ def share_html(ctx: ShareContext, *, redirect: bool) -> str:
     return f"""<!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · 视觉百花</title>
 <link rel="canonical" href="{url}">

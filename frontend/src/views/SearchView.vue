@@ -330,7 +330,7 @@ async function streamWithPreview(seq: number, options: StreamAgentSearchOptions)
         showResults(preview)
       },
       onStep: step => {
-        if (seq !== searchSeq) return
+        if (seq !== searchSeq || options.signal?.aborted) return
         const next = [...liveSteps.value]
         const idx = next.findIndex(s => s.tool === step.tool && s.status === 'running')
         if (idx >= 0) next[idx] = step
@@ -505,22 +505,25 @@ function retryAgent() {
 }
 
 async function loadEmptySuggestions(query: string) {
+  const seq = searchSeq
   let list: string[] = []
   try {
     list = await getSearchSuggestions(query)
   } catch {
     list = []
   }
+  if (seq !== searchSeq) return
   const cleaned = list.filter((item) => item && item.trim()).slice(0, 6)
   // 建议接口没命中时给一组通用换词方向，保证空态始终可执行
   emptySuggestions.value = cleaned.length ? cleaned : IDLE_SUGGESTIONS
 }
 
 async function loadFacets() {
+  const seq = searchSeq
   facetsLoading.value = true
   try {
     const data = await getSearchFacets({ q: q.value || undefined })
-    if (hasFacetItems(data)) facets.value = data
+    if (seq === searchSeq && hasFacetItems(data)) facets.value = data
   } catch {
     // facet 只是辅助筛选，失败时静默降级为不显示
   } finally {
@@ -1077,7 +1080,7 @@ onBeforeUnmount(() => {
         <div v-if="!visualResult && (loading || (searched && works.length))" class="results-head">
           <div class="results-summary" role="status">
             <span class="results-count">{{ totalText }}</span>
-            <span v-if="loading && works.length" class="preview-notice">已先找到一批作品，AI 正在为你深度精排…</span>
+            <span v-if="loading && works.length" class="preview-notice">{{ result?.label || '已先找到一批作品，AI 正在为你深度精排…' }}</span>
             <span v-else-if="streamNotice && !error" class="results-meta">{{ streamNotice }}</span>
             <span v-if="result && !loading" class="results-meta">{{ resultMeta }}</span>
           </div>

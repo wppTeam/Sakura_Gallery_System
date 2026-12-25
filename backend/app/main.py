@@ -138,6 +138,8 @@ async def lifespan(app: FastAPI):
                     await task
                 except asyncio.CancelledError:
                     pass
+        from app.services.ai_client import close_http_client
+        await close_http_client()
         if worker_task is not None:
             logger.info("审核队列 worker 已停止")
         if aigc_worker_task is not None:
@@ -196,6 +198,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=True,
+    expose_headers=["X-AIGC-Label", "X-AIGC-Implicit-Label", "X-AIGC-Work-Id"],
     allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allow_headers=[
         "Authorization",
@@ -214,6 +217,9 @@ async def request_logging_middleware(request: Request, call_next):
     """记录每个请求的方法、路径、状态码和耗时。"""
     start_time = time.time()
     response = await call_next(request)
+    if request.url.path.startswith("/api/v1/share/"):
+        # 包括框架生成的 404、422，避免缓存失效短链或撤下的卡片。
+        response.headers["Cache-Control"] = "no-store"
     # 在全站 CORS 处理之后覆盖公开 JSON，禁止带凭据的跨站访问。
     if (request.method == "GET" and request.url.path.startswith("/api/v1/open/")
             and response.headers.get("content-type", "").startswith("application/json")):

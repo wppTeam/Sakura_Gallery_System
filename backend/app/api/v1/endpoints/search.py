@@ -274,7 +274,7 @@ def _to_result_item(hit: SearchHit) -> SearchPhotoResult:
         matched_fields=list(hit.matched_fields or []),
         match_reason=hit.match_reason,
         title=hit.title,
-        filename=hit.filename,
+        filename=None,
         author=hit.author,
         thumb_url=thumb_url,
         thumb_webp_url=thumb_webp_url,
@@ -346,7 +346,7 @@ def _visual_result_item(
         matched_fields=["visual"],
         match_reason="；".join(hit.reasons) or None,
         title=photo.title,
-        filename=photo.filename,
+        filename=None,
         author=photo.author,
         thumb_url=direct_media_url(photo.thumb_path, content_type="image/jpeg")
         or f"/api/v1/photos/{photo.id}/image/thumbnail",

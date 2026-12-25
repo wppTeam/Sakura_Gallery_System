@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { unzipSync, strFromU8, strToU8 } from 'fflate'
 import QRCode from 'qrcode'
 import { buildShareEntryUrl, buildCleanCanonicalUrl, handoff } from '../src/share/links.ts'
+import { labelCanvas, verifiedAssets } from '../src/share/assets.ts'
 import { trackShare } from '../src/share/attribution.ts'
 import { qrModules } from '../src/share/qr.ts'
 import { caption, formats, photoTarget, renderPoster } from '../src/share/templates.ts'
@@ -188,8 +189,8 @@ test('new tab local script uses a single daily JSON request and no extension per
   const manifest = JSON.parse(source('../../examples/new-tab/manifest.json'))
   assert.equal(manifest.manifest_version, 3)
   assert.ok(!manifest.permissions && !manifest.host_permissions)
-  const readme = source('../../examples/new-tab/README.md')
-  const js = readme.split('source -->').pop().trim().slice(5, -3).trim()
+  assert.match(source('../../examples/new-tab/newtab.html'), /<script src="newtab.js" defer><\/script>/)
+  const js = source('../../examples/new-tab/newtab.js')
   const cache = new Map()
   let calls = 0
   const element = {}
@@ -204,4 +205,44 @@ test('new tab local script uses a single daily JSON request and no extension per
   assert.equal(calls, 1)
   assert.match(element.textContent, /小花/)
   assert.match(element.href, /photo\/spring/)
+})
+
+test('poster, frame and citation assets require fresh anonymous export permission', async t => {
+  const signal = new AbortController().signal
+  const asset = { ...work, is_aigc: false, can_export: true }
+  mock(t, 'fetch', async (path, options) => {
+    assert.equal(path, '/api/v1/share/assets/photo/spring')
+    assert.equal(options.mode, 'cors')
+    assert.equal(options.credentials, 'omit')
+    assert.equal(options.cache, 'no-store')
+    assert.equal(options.signal, signal)
+    return Response.json({ items: [asset] })
+  })
+  assert.equal((await verifiedAssets([work], signal)).assets[0].author, work.author)
+  asset.can_export = false
+  await assert.rejects(verifiedAssets([work], signal), /未授权/)
+})
+
+test('canvas exports insert the server marker after JPEG SOI or PNG IHDR and fail closed without it', async t => {
+  const signal = new AbortController().signal
+  const ai = { ...work, aigc: true }
+  const response = { items: [{ ...work, is_aigc: true, can_export: true }] }
+  mock(t, 'fetch', async path => {
+    assert.equal(path, '/api/v1/share/assets/photo/spring?canvas=true')
+    return Response.json(response)
+  })
+  await assert.rejects(verifiedAssets([ai], signal, true), /隐式标识/)
+  response.canvas_label = { jpeg: btoa('APP1'), png: btoa('iTXt') }
+  const { label } = await verifiedAssets([ai], signal, true)
+  const jpg = new Blob([Uint8Array.of(255, 216, 255, 217)], { type: 'image/jpeg' })
+  const png = new Uint8Array(34)
+  png[0] = 137
+  png[11] = 13
+  png.set(strToU8('IHDR'), 12)
+  const labeled = await labelCanvas(jpg, label)
+  assert.equal(await labeled.slice(2, 6).text(), 'APP1')
+  assert.equal(labeled.type, jpg.type)
+  assert.equal(await (await labelCanvas(new Blob([png]), label)).slice(33, 37).text(), 'iTXt')
+  assert.equal(await labelCanvas(jpg), jpg)
+  await assert.rejects(labelCanvas(new Blob(['invalid']), label))
 })

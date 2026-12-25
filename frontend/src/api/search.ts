@@ -157,6 +157,7 @@ export interface SearchWork {
 }
 
 export interface AgentSearchResult {
+  label?: string
   works: SearchWork[]
   total: number
   queryTimeMs: number
@@ -417,6 +418,7 @@ export function normalizeSearchResponse(raw: unknown): AgentSearchResult {
 
   return {
     works,
+    label: firstString(root.label) || undefined,
     total: firstNumber(root.total, root.total_count) ?? works.length,
     queryTimeMs: firstNumber(root.query_time_ms, root.queryTimeMs, root.elapsed_ms, root.took_ms) ?? 0,
     searchMode: firstString(root.search_mode, root.mode, root.searchMode) || 'agent',
@@ -782,18 +784,27 @@ export async function streamAgentSearch(
     }
   }
 
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const parts = buffer.split(/\r?\n\r?\n/)
-    buffer = parts.pop() || ''
-    for (const part of parts) {
-      if (part.trim()) consumeBlock(part)
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      options.signal?.throwIfAborted()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const parts = buffer.split(/\r?\n\r?\n/)
+      buffer = parts.pop() || ''
+      for (const part of parts) {
+        options.signal?.throwIfAborted()
+        if (part.trim()) consumeBlock(part)
+      }
     }
+    buffer += decoder.decode()
+    if (buffer.trim()) consumeBlock(buffer)
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
   }
-  buffer += decoder.decode()
-  if (buffer.trim()) consumeBlock(buffer)
   if (!finalResult) {
     throw new Error('流式检索未返回结果')
   }

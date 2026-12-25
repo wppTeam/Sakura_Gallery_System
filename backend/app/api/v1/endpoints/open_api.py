@@ -168,7 +168,8 @@ async def get_random_open_work(
     lic = license_detail(photo.license)
     lic_short = lic["short_name"] if lic else "保留所有权利"
     lic_url = lic["url"] if lic else ""
-    palette_colors = list(photo.palette_colors) if isinstance(photo.palette_colors, list) else []
+    colors = photo.palette_colors if isinstance(photo.palette_colors, list) else []
+    palette_colors = [c for c in colors if isinstance(c, str) and _HEX_COLOR.fullmatch(c)][:5]
 
     if format == "redirect":
         return RedirectResponse(
@@ -181,7 +182,7 @@ async def get_random_open_work(
         svg = _build_svg_card(
             title=photo.title or "校园光影",
             author=display_name,
-            license_label=lic_short,
+            license_label=lic_short + (" · AI 生成" if photo.is_aigc else ""),
             palette_colors=palette_colors,
             site_url=site,
         )

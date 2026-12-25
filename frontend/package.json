@@ -12,6 +12,7 @@
     "test:upload": "node --experimental-strip-types --test tests/uploadMetadata.test.mjs tests/uploadLifecycle.test.mjs",
     "test:core": "node --experimental-strip-types --test tests/launchCoreLogic.test.mjs",
     "preview": "vite preview",
+    "test:perf-ux": "node --experimental-strip-types --test tests/v16PerfUx.test.mjs",
     "test:share": "node --experimental-strip-types --test tests/shareStudio.test.mjs"
   },
   "devDependencies": {

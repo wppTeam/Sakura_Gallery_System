@@ -1,3 +1,4 @@
+import { readPublic, verifiedAssets } from './assets.ts'
 import { strToU8, zipSync } from 'fflate'
 import { buildCleanCanonicalUrl, canvasBlob } from './links.ts'
 
@@ -69,17 +70,11 @@ export function labeledJpeg(jpeg: Uint8Array, original: Uint8Array, id: string) 
   return result
 }
 
-async function read(url: string, signal: AbortSignal) {
-  const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal })
-  if (!res.ok) throw new Error('作品暂不可用，请刷新页面后重试')
-  return res
-}
-
 async function displayImage(work: Credit, variants: Record<string, unknown> | null, signal: AbortSignal) {
   const base = '/api/v1/photos/' + encodeURIComponent(work.id)
   const size = ['2400', '1600'].find(key => variants?.[key])
   const path = work.aigc ? '/download' : size ? '/image/variant/' + size : '/image/compressed'
-  const response = await read(base + path, signal)
+  const response = await readPublic(base + path, signal)
   if (work.aigc && response.headers.get('X-AIGC-Implicit-Label') !== 'xmp') throw new Error('缺少 AI 隐式标识，已停止打包')
   const blob = await response.blob()
   const image = await createImageBitmap(blob)
@@ -112,14 +107,10 @@ export async function createCitationPack(works: Credit[], scene: Scenario, confi
     if (!policy.allowed) throw new Error(policy.note)
   }
   // The share endpoint batches anonymous, approved, non-sensitive work checks.
-  const ids = works.map(work => encodeURIComponent(work.id)).join(',')
-  const { items: assets } = await (await read('/api/v1/share/assets/photo/' + ids, signal)).json()
+  const { assets } = await verifiedAssets(works, signal)
   for (const [index, work] of works.entries()) {
     const policy = citationPolicy(work.license, scene, confirmed)
-    const live = assets?.[index]
-    if (live?.id !== work.id || !live.can_export || live.license !== work.license || live.is_aigc !== work.aigc) {
-      throw new Error('作品公开状态或许可已变化，请刷新页面重新选择')
-    }
+    const live = assets[index]
     const filename: string = String(items.length + 1).padStart(2, '0') + (work.aigc ? '-AI生成' : '') + '.jpg'
     const credit = citationText({ ...work, title: live.title || '未命名作品', author: live.author || '校园创作者' })
     items.push({ id: work.id, license: work.license, aigc: work.aigc, filename, verified_at: new Date().toISOString() })

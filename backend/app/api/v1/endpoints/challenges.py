@@ -196,7 +196,7 @@ async def list_challenges(db: AsyncSession = Depends(get_db)):
             func.row_number().over(
                 partition_by=cid,
                 order_by=(func.coalesce(Photo.likes_count, 0).desc(),
-                          func.coalesce(Photo.views, 0).desc(), CollectionPhoto.added_at.desc()),
+                          func.coalesce(Photo.views, 0).desc(), CollectionPhoto.added_at.desc(), Photo.id),
             ).label("rank"),
         )
         .join(Photo, Photo.id == CollectionPhoto.photo_id)

@@ -439,6 +439,15 @@ def _get_http_client() -> httpx.AsyncClient:
     return _http_client
 
 
+async def close_http_client() -> None:
+    """在所属 worker 的事件循环停止前释放共享连接池。"""
+    global _http_client, _http_loop
+    if _http_client is not None and _http_loop is asyncio.get_running_loop():
+        client = _http_client
+        _http_client = _http_loop = None
+        await client.aclose()
+
+
 async def _post_once(
     target: _Target,
     messages: list[dict[str, Any]],

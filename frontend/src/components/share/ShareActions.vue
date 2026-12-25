@@ -12,10 +12,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { buildShareEntryUrl, handoff } from '../../share/links'
-import { trackShare, trackShareArrival } from '../../share/attribution'
+import { trackShare } from '../../share/attribution'
 import type { ShareTarget } from '../../share/templates'
 
 const ShareStudioModal = defineAsyncComponent(() => import('./ShareStudioModal.vue'))
@@ -28,7 +28,6 @@ const posterTitle = computed(() => ({
   challenge: props.target.challenge?.phase === 'ended' ? '生成参赛纪念卡' : '生成招募卡',
 })[props.target.kind])
 const message = useMessage()
-onMounted(() => trackShareArrival(props.target.kind, props.target.key))
 watch(() => props.target.key, () => { active.value = null })
 
 function open(action: 'poster' | 'pack') {

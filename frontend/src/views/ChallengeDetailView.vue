@@ -89,6 +89,9 @@
             </div>
           </article>
         </div>
+        <div v-if="nextOffset < detail.entry_count" class="cd-state">
+          <n-button :loading="loadingMore" @click="load(true)">加载更多参赛作品</n-button>
+        </div>
       </template>
     </div>
 
@@ -171,18 +174,33 @@ function resolveThumb(url: string): string {
   return getImageUrl(url)
 }
 
-async function load() {
-  if (!slug.value) return
-  loading.value = true
+const loadingMore = ref(false)
+const nextOffset = ref(0)
+let requestSeq = 0
+
+async function load(append = false) {
+  if (!slug.value || (append && (loading.value || loadingMore.value))) return
+  const seq = ++requestSeq
+  loading.value = !append
+  loadingMore.value = append
   error.value = ''
+  const offset = append ? nextOffset.value : 0
   try {
-    const res = await fetchChallengeDetail(slug.value, sort.value)
+    const res = await fetchChallengeDetail(slug.value, sort.value, offset)
+    if (seq !== requestSeq) return
+    nextOffset.value = res.entries.length ? offset + res.entries.length : res.entry_count
+    if (append && detail.value) {
+      const seen = new Set(detail.value.entries.map(entry => entry.id))
+      res.entries = [...detail.value.entries, ...res.entries.filter(entry => !seen.has(entry.id))]
+    }
     detail.value = res
     document.title = `${res.title} · 主题征集 · 视觉百花`
   } catch {
-    error.value = '主题征集不存在或暂时无法加载'
+    if (seq !== requestSeq) return
+    if (append) message.error('加载参赛作品失败，请重试')
+    else error.value = '主题征集不存在或暂时无法加载'
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = loadingMore.value = false
   }
 }
 

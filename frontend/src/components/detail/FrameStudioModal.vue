@@ -76,6 +76,7 @@
 </template>
 
 <script setup lang="ts">
+import { labelCanvas, readPublic, verifiedAssets, type CanvasLabel } from '../../share/assets'
 import { photoTarget } from '../../share/templates'
 import { downloadBlob, canvasBlob } from '../../share/links'
 import ShareStudioModal from '../share/ShareStudioModal.vue'
@@ -111,6 +112,7 @@ const loadError = ref('')
 
 let loadedImage: HTMLImageElement | null = null
 let loadedSrc = ''
+let canvasLabel: CanvasLabel | undefined
 
 function exifSummary(): string {
   const parts: string[] = []
@@ -122,22 +124,24 @@ function exifSummary(): string {
   return parts.slice(0, 5).join('  ·  ')
 }
 
-function loadWorkImage(): Promise<HTMLImageElement> {
-  const src = props.detail.displayUrl || props.detail.thumbUrl
-  if (loadedImage && loadedSrc === src && loadedImage.complete && loadedImage.naturalWidth > 0) {
-    return Promise.resolve(loadedImage)
-  }
-  return new Promise((resolve, reject) => {
+async function loadWorkImage(signal: AbortSignal): Promise<HTMLImageElement> {
+  const { id } = props.detail
+  if (loadedImage && loadedSrc === id) return loadedImage
+  const { label } = await verifiedAssets(photoTarget(props.detail).works, signal, true)
+  const response = await readPublic(`/api/v1/photos/${encodeURIComponent(id)}/image/compressed`, signal)
+  const src = URL.createObjectURL(await response.blob())
+  try {
     const img = new Image()
-    img.crossOrigin = 'anonymous'
-    img.onload = () => {
-      loadedImage = img
-      loadedSrc = src
-      resolve(img)
-    }
-    img.onerror = () => reject(new Error('图片跨域或加载失败，请先下载原图后使用'))
     img.src = src
-  })
+    await img.decode()
+    signal.throwIfAborted()
+    canvasLabel = label
+    loadedImage = img
+    loadedSrc = id
+    return img
+  } finally {
+    URL.revokeObjectURL(src)
+  }
 }
 
 function markAI(ctx: CanvasRenderingContext2D) {
@@ -149,15 +153,16 @@ function markAI(ctx: CanvasRenderingContext2D) {
   ctx.fillText('AI 生成', 24, 39)
 }
 
-async function renderCanvas() {
+async function renderCanvas(signal: AbortSignal) {
   if (!props.show) return
   await nextTick()
   const canvas = canvasRef.value
-  if (!canvas) return
+  if (!canvas || signal.aborted) return
   rendering.value = true
   loadError.value = ''
   try {
-    const img = await loadWorkImage()
+    const img = await loadWorkImage(signal)
+    signal.throwIfAborted()
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
@@ -274,9 +279,12 @@ async function renderCanvas() {
     }
     markAI(ctx)
   } catch (err: any) {
-    loadError.value = err?.message || '生成失败'
+    if (!signal.aborted) {
+      canvas.width = 0
+      loadError.value = err?.message || '生成失败'
+    }
   } finally {
-    rendering.value = false
+    if (!signal.aborted) rendering.value = false
   }
 }
 
@@ -285,7 +293,9 @@ async function exportImage(mime: 'image/jpeg' | 'image/png', ext: 'jpg' | 'png')
   if (!canvas) return
   try {
     const safeTitle = (props.detail.title || 'sakura-work').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40)
-    downloadBlob(await canvasBlob(canvas, mime), `${safeTitle}-${preset.value}.${ext}`)
+    const label = canvasLabel
+    const blob = await labelCanvas(await canvasBlob(canvas, mime), label)
+    downloadBlob(blob, `${safeTitle}-${preset.value}.${ext}`)
     message.success('已导出到本地')
   } catch {
     message.error('浏览器阻止了画布导出，请尝试直接下载原图')
@@ -294,10 +304,15 @@ async function exportImage(mime: 'image/jpeg' | 'image/png', ext: 'jpg' | 'png')
 
 watch(
   [() => props.show, preset, showExif, showLicense, showPalette, () => props.detail.id],
-  () => {
-    if (props.show) void renderCanvas()
-    else {
+  (_, __, onCleanup) => {
+    if (props.show) {
+      const controller = new AbortController()
+      onCleanup(() => controller.abort())
+      void renderCanvas(controller.signal)
+    } else {
+      rendering.value = false
       studio.value = false
+      canvasLabel = undefined
       loadedImage = null
       loadedSrc = ''
     }

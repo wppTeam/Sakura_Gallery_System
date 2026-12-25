@@ -222,6 +222,7 @@ def test_preview_sse_public_cards_and_skip_context(env, monkeypatch):
     assert preview["label"] and preview["query_time_ms"] < 1000
     assert preview["results"][0]["author"] == env["bob"].display_name
     assert preview["results"][0]["thumb_url"]
+    assert preview["results"][0]["filename"] is None
     assert ids(preview["results"]) == ids(events[-2][1]["results"])
     assert model.await_args.kwargs["timeout"] == 5.5
     assert "preview" not in dict(stream("东操场", history=["上次"]))
@@ -272,6 +273,12 @@ def test_http_pool_reuses_only_in_same_loop(monkeypatch):
     asyncio.run(run())
     asyncio.run(run())
     assert len(created) == 2
+    async def shutdown():
+        client = ai_client._get_http_client()
+        await ai_client.close_http_client()
+        assert client.is_closed and ai_client._http_client is None
+
+    asyncio.run(shutdown())
     for client in created:
         asyncio.run(client.aclose())
 
