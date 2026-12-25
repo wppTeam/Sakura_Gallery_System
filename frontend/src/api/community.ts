@@ -45,6 +45,8 @@ export interface FollowState {
 }
 
 export interface OpenRandomWork {
+  is_aigc?: boolean
+  aigc_label?: string | null
   id: string
   title: string
   author: string
@@ -173,11 +175,16 @@ export async function fetchOpenRandomWork(params?: {
   period?: string
   aspect?: string
   palette?: string
+  cadence?: 'daily' | 'random'
   only_open?: boolean
   allow_fallback?: boolean
 }): Promise<OpenRandomWork> {
   return (await request.get('/api/v1/open/random', {
-    params: { ...params, format: 'json' },
+    // Each random draw needs its own cache key. The shared HTTP client caches anonymous GETs for 60s.
+    params: {
+      only_open: true, allow_fallback: false, cadence: 'random', ...params, format: 'json',
+      ...(params?.cadence === 'daily' ? {} : { _: Date.now() }),
+    },
   })) as unknown as OpenRandomWork
 }
 
