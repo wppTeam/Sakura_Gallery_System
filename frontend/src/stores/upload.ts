@@ -9,7 +9,7 @@ import {
   createMetadata,
   type PhotoMetadataForm,
 } from '../utils/uploadMetadata'
-import { createPreflightPreview } from '../utils/uploadPreflight'
+import { createPreflightPreview, readCaptureMonth } from '../utils/uploadPreflight'
 import { canStartUpload, createPreviewUrl, isAbortError, releasePreviewUrl } from '../utils/uploadLifecycle'
 
 /** 投稿时的 AIGC 声明（法定要求，未选不允许提交） */
@@ -57,6 +57,7 @@ export interface FileItem {
     tags: string[]
     preflightId: string | null
     preflightStatus: PreflightStatus
+    captureMonth?: number | null
     preflightResponse: UploadPreflightResponse | null
     preflightError: string | null
 }
@@ -165,7 +166,12 @@ export const useUploadStore = defineStore('upload', () => {
         item.preflightStatus = 'running'
         item.preflightError = null
         try {
-            const preview = await createPreflightPreview(item.file, controller.signal)
+            const [preview, month] = await Promise.all([
+                createPreflightPreview(item.file, controller.signal),
+                readCaptureMonth(item.file),
+            ])
+            if (!isCurrentPreflight(item, version)) return
+            item.captureMonth = month
             const response = await preflightPhoto(preview, controller.signal)
             if (!isCurrentPreflight(item, version)) return
             item.preflightResponse = response

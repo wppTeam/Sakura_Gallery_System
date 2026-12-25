@@ -13,7 +13,8 @@
     "test:core": "node --experimental-strip-types --test tests/launchCoreLogic.test.mjs",
     "preview": "vite preview",
     "test:perf-ux": "node --experimental-strip-types --test tests/v16PerfUx.test.mjs",
-    "test:share": "node --experimental-strip-types --test tests/shareStudio.test.mjs"
+    "test:share": "node --experimental-strip-types --test tests/shareStudio.test.mjs",
+    "test:v20": "node --experimental-strip-types --test tests/v20Features.test.mjs"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.17",

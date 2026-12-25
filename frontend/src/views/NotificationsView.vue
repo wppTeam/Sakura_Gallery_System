@@ -109,8 +109,8 @@
                   <span v-if="item.content" class="notif-content">{{ item.content }}</span>
                   <span class="notif-foot">
                     <span class="notif-abs">{{ formatAbsoluteTime(item.created_at) }}</span>
-                    <span v-if="item.related_id" class="notif-go">
-                      查看作品
+                    <span v-if="notificationPath(item.related_id, item.type)" class="notif-go">
+                      {{ item.type === 'user_followed' ? '查看主页' : item.type === 'buct_verified' ? '个人中心' : '查看作品' }}
                       <span aria-hidden="true">→</span>
                     </span>
                   </span>
@@ -279,7 +279,7 @@ async function handleOpen(item: NotificationItem) {
     notifyChanged()
   }
 
-  const target = notificationPath(item.related_id)
+  const target = notificationPath(item.related_id, item.type)
   if (target) await router.push(target)
 }
 

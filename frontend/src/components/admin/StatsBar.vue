@@ -31,7 +31,7 @@
       <div class="stats-grid">
         <article class="stat stat-accent">
           <span class="stat-label"><n-icon :size="14"><PeopleOutline /></n-icon>待人工处理</span>
-          <strong class="stat-value">{{ formatInteger(stats.pendingHuman) }}</strong>
+          <strong class="stat-value">{{ formatInteger(stats.pendingActionable) }}</strong>
           <span class="stat-hint">AI 已完成、未终判</span>
         </article>
 
@@ -92,7 +92,7 @@
           <li><i class="dot is-l1" />L1 人工精选 <strong>{{ formatInteger(stats.byTier.L1) }}</strong></li>
           <li><i class="dot is-l2" />L2 强制前审 <strong>{{ formatInteger(stats.byTier.L2) }}</strong></li>
           <li v-if="failedCount > 0" class="is-failed">
-            <n-icon :size="12"><AlertCircleOutline /></n-icon>AI 失败 <strong>{{ formatInteger(failedCount) }}</strong>
+            <n-icon :size="12"><AlertCircleOutline /></n-icon>近 {{ stats.days }} 天失败记录（含历史） <strong>{{ formatInteger(failedCount) }}</strong>
           </li>
         </ul>
       </div>

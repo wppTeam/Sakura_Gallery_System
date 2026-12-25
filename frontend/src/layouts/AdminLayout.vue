@@ -334,6 +334,7 @@ function onSearchKeydown(event: KeyboardEvent) {
 const PAGE_TITLES: Record<string, string> = {
   Dashboard: '仪表盘',
   PhotoLibrary: '照片库',
+  ShareAnalytics: '分享渠道归因',
   PhotoReview: '照片审核',
   Reports: '举报处理',
   Appeals: '复核申诉',
@@ -437,6 +438,7 @@ async function loadAppealPendingCount() {
 
 const contentMenuOptions: MenuOption[] = [
   { label: '仪表盘', key: 'Dashboard', icon: renderMenuIcon(BarChartOutline) },
+  { label: '分享渠道归因', key: 'ShareAnalytics', icon: renderMenuIcon(GitNetworkOutline) },
   { label: '照片库', key: 'PhotoLibrary', icon: renderMenuIcon(ImagesOutline) },
   { label: '照片审核', key: 'PhotoReview', icon: renderMenuIcon(CheckmarkCircleOutline) },
   { label: renderReportsLabel, key: 'Reports', icon: renderMenuIcon(FlagOutline) },
