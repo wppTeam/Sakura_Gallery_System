@@ -31,10 +31,12 @@ ENV PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai \
     LANG=C.UTF-8
 
-# 不装 apt 包：python:3.12-slim 已内置 ca-certificates（HTTPS 出站必需）与 tzdata，
-# healthcheck / 迁移等待都用 python 标准库（urllib / psycopg2），不需要 curl。
-# 少一层 apt 还带来两个好处：构建在受限网络下不会被 deb.debian.org 卡住；镜像更小。
-RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+# 仅安装极轻中文字体包（fonts-wqy-zenhei）供 1200×630 动态 OG 分享卡渲染中文，
+# 其余健康检查与迁移等待仍用 Python 标准库，保持镜像精简。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-wqy-zenhei \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
     && echo "Asia/Shanghai" > /etc/timezone
 
 WORKDIR /app
