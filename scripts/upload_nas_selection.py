@@ -194,7 +194,7 @@ def select(per_year: int) -> None:
 
 
 def _month_num(month_dir: str) -> int:
-    m = re.search(r"(\d{1,2})", month_dir)
+    m = re.search(r"(?<!\d)(0?[1-9]|1[0-2])(?!\d)", month_dir)
     return int(m.group(1)) if m else 9
 
 
