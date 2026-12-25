@@ -55,6 +55,9 @@ const FILTER_VALUE_LABELS: Record<string, string> = {
 }
 
 const FALLBACK_MESSAGES: Record<string, string> = {
+  timeout: '深度检索耗时较长，已为你保留当前最相关的匹配结果。',
+  tool_agent_timeout: '深度检索耗时较长，已切回快速检索并展示匹配结果。',
+  tool_agent_fallback: '已切回快速检索，继续为你呈现匹配结果。',
   fast_mode: '当前为快速检索，直接匹配关键词与语义。',
   direct_query: '',
   filters_relaxed: '',

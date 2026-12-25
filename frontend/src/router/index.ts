@@ -90,6 +90,12 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: false },
       },
       {
+        path: 'landmarks',
+        name: 'Landmarks',
+        component: () => import('../views/LandmarksView.vue'),
+        meta: { requiresAuth: false },
+      },
+      {
         path: 'spectrum',
         name: 'Spectrum',
         component: () => import('../views/SpectrumView.vue'),
@@ -212,6 +218,12 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, requiresAuditor: true },
       },
       {
+        path: 'share-analytics',
+        name: 'ShareAnalytics',
+        component: () => import('../views/admin/ShareAnalytics.vue'),
+        meta: { requiresAuth: true, requiresAuditor: true },
+      },
+      {
         path: 'review',
         name: 'PhotoReview',
         component: () => import('../views/admin/PhotoReview.vue'),
@@ -310,6 +322,7 @@ const ROUTE_TITLES: Record<string, string> = {
   CollectionDetail: '策展专题 · 视觉百花',
   Search: '检索 · 视觉百花',
   Creators: '发现创作者 · 视觉百花',
+  Landmarks: '北化八景 · 视觉百花',
   Spectrum: '樱色光谱 · 视觉百花',
   OpenApi: '开源 API · 视觉百花',
   Challenges: '主题征集 · 视觉百花',
@@ -329,6 +342,7 @@ const ROUTE_TITLES: Record<string, string> = {
   TaggingWorkspace: '标注工作台 · 视觉百花后台',
   Dashboard: '仪表盘 · 视觉百花后台',
   PhotoLibrary: '照片库 · 视觉百花后台',
+  ShareAnalytics: '分享渠道归因 · 视觉百花后台',
   PhotoReview: '审核队列 · 视觉百花后台',
   AiUsage: 'AI 成本 · 视觉百花后台',
   AigcManagement: 'AI 生图管理 · 视觉百花后台',

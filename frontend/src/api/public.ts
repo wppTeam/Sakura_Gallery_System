@@ -1,3 +1,4 @@
+import { normalizeLandmarks } from '../utils/landmarks'
 import { resolveAuthorName } from '../utils/author'
 import { getAccessToken } from '../utils/authToken'
 /**
@@ -50,7 +51,7 @@ function sharedGet<T>(key: string, send: (signal?: AbortSignal) => Promise<T>, s
   })
 }
 
-function publicGet<T>(url: string, config: { params?: object; signal?: AbortSignal; silentNotFound?: boolean } = {}) {
+function publicGet<T>(url: string, config: { params?: object; signal?: AbortSignal; silentNotFound?: boolean; forceRefresh?: boolean } = {}) {
   const key = JSON.stringify([url, Object.entries(encodeQueryParams(config.params || {})).sort()])
   return sharedGet(key, signal => request.get<T>(url, { ...config, signal }), config.signal)
 }
@@ -688,6 +689,7 @@ export interface CreatorProfile {
   avatarUrl: string | null
   joinedAt: string | null
   buctVerified: boolean
+  firstPublishBadge: boolean
   worksCount: number
   viewsTotal: number
   favoritesTotal: number
@@ -739,6 +741,7 @@ function normalizeCreatorProfile(raw: Record<string, unknown>): CreatorProfile |
     avatarUrl: textOrNull(raw.avatar_url),
     joinedAt: textOrNull(raw.joined_at),
     buctVerified: raw.buct_verified === true,
+    firstPublishBadge: raw.first_publish_badge === true,
     worksCount: countOf(raw.works_count),
     viewsTotal: countOf(raw.views_total),
     favoritesTotal: countOf(raw.favorites_total),
@@ -972,4 +975,9 @@ export async function fetchPublicPhotoRaw(photoId: string): Promise<Photo> {
     if ((error as { response?: { status?: number } }).response?.status !== 404 || !getAccessToken()) throw error
     return request.get<Photo>(`/api/v1/photos/${id}`)
   }
+}
+
+export async function fetchLandmarks(forceRefresh = false) {
+  const data = await publicGet<unknown>('/api/v1/collections/landmarks', { forceRefresh })
+  return normalizeLandmarks(data, toPublicPhoto)
 }

@@ -1745,6 +1745,12 @@ async function hydrateFromRouteQuery() {
     return
   }
 
+  const landmark = route.query.landmark
+  if (typeof landmark === 'string' && landmarks.value.some(item => item.key === landmark)) {
+    mode.value = 'inspire'
+    selectedLandmark.value = landmark
+  }
+
   if (fromId) {
     mode.value = 'inspire'
     try {
@@ -1856,7 +1862,7 @@ onMounted(async () => {
   const draft = takeDraft()
   await Promise.all([
     loadHistory(),
-    draft && !route.query.from && !route.query.remix && !route.query.challenge
+    draft && !route.query.from && !route.query.remix && !route.query.challenge && !route.query.landmark
       ? restoreStudioDraft(draft)
       : hydrateFromRouteQuery(),
   ])

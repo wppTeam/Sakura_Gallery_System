@@ -165,14 +165,14 @@ async function expireSession() {
 
 // 请求拦截器
 _axiosInstance.interceptors.request.use(
-  (config: InternalAxiosRequestConfig & { _refreshGeneration?: number }) => {
+  (config: InternalAxiosRequestConfig & { _refreshGeneration?: number; forceRefresh?: boolean }) => {
     config._refreshGeneration ??= refreshGeneration
     const token = getAccessToken()
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`
     }
     // 匿名公开 GET 命中缓存：用 adapter 短路，不发网络请求（重访瞬时复用）。
-    if (isAnonymousGet(config)) {
+    if (!config.forceRefresh && isAnonymousGet(config)) {
       const cached = readPublicGetCache(publicGetCacheKey(config))
       if (cached !== undefined) {
         ;(config as any).__fromCache = true

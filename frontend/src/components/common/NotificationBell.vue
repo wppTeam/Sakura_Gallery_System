@@ -165,7 +165,7 @@ function onOpenChange(show: boolean) {
 }
 
 async function handleOpenItem(item: NotificationItem) {
-  const target = notificationPath(item.related_id)
+  const target = notificationPath(item.related_id, item.type)
   if (!item.is_read) {
     item.is_read = true
     unreadCount.value = Math.max(0, unreadCount.value - 1)

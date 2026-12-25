@@ -48,6 +48,8 @@
             <span>四时</span>
             <span class="hero-stat-sep" aria-hidden="true">·</span>
             <span>一日四光</span>
+            <span class="hero-stat-sep" aria-hidden="true">·</span>
+            <RouterLink class="hero-stat-link" to="/landmarks">探索北化八景 →</RouterLink>
           </p>
         </div>
 

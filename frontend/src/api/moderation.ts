@@ -90,6 +90,8 @@ export interface ModerationPhoto {
   height: number
   thumbUrl: string
   isRedacted: boolean
+  privacyLevel: string
+  isAigc: boolean | null
   /** 管理端可见的上传者展示名（公开身份，非真实姓名/学号） */
   displayName: string
   username: string
@@ -236,6 +238,10 @@ export interface ModerationStats {
   byTier: Record<ModerationTier, number>
   byStatus: Record<string, number>
   pendingHuman: number
+  pendingTotal: number | null
+  pendingActionable: number
+  pendingLatestFailed: number | null
+  l0SafeCount: number | null
   avgLatencyMs: number
   promptTokens: number
   completionTokens: number
@@ -282,6 +288,9 @@ function normalizePhoto(raw: unknown): ModerationPhoto | null {
     // pending 照片的缩略图端点需要鉴权，统一走 getPhotoUrl 拼 access_token
     thumbUrl: getPhotoUrl(id, 'thumbnail') || resolveThumbUrl(firstString(raw.thumb_url, raw.thumbUrl, raw.thumb_path)),
     isRedacted: toBoolean(raw.is_redacted ?? raw.isRedacted),
+    privacyLevel: firstString(raw.privacy_level, raw.privacyLevel),
+    isAigc: raw.kind === 'aigc' || raw.aigc_label || toBoolean(raw.is_aigc ?? raw.isAigc)
+      ? true : raw.is_aigc === false || raw.isAigc === false || raw.kind === 'photo' ? false : null,
     displayName: firstString(uploader.display_name, uploader.displayName),
     username: firstString(uploader.username),
     createdAt: firstString(raw.created_at, raw.createdAt),
@@ -530,6 +539,7 @@ export async function getModerationStats(days = 7): Promise<ModerationStats> {
   for (const [key, value] of Object.entries(byStatusRaw)) {
     byStatus[String(key)] = toNumber(value)
   }
+  const optionalCount = (value: unknown) => value == null ? null : toNumber(value)
   const remainingRaw = root.remaining_calls ?? root.remainingCalls
   const agrRaw = isRecord(root.agreement) ? root.agreement : {}
   const agreement: ModerationAgreement = {
@@ -547,6 +557,10 @@ export async function getModerationStats(days = 7): Promise<ModerationStats> {
     byTier,
     byStatus,
     pendingHuman: toNumber(root.pending_human ?? root.pendingHuman),
+    pendingTotal: optionalCount(root.pending_total),
+    pendingActionable: toNumber(root.pending_actionable ?? root.pending_human ?? root.pendingHuman),
+    pendingLatestFailed: optionalCount(root.pending_latest_failed),
+    l0SafeCount: optionalCount(root.l0_safe_count),
     avgLatencyMs: toNumber(root.avg_latency_ms ?? root.avgLatencyMs),
     promptTokens: toNumber(root.prompt_tokens ?? root.promptTokens),
     completionTokens: toNumber(root.completion_tokens ?? root.completionTokens),
@@ -719,4 +733,18 @@ export async function submitBatchRerun(payload: BatchRerunPayload): Promise<Batc
     failed: toNumber(raw.failed, items.filter((item) => !item.ok).length),
     items,
   }
+}
+
+export async function submitBatchApproveSafe(photoIds: string[]) {
+  const raw = await request.post<UnknownRecord>('/api/v1/admin/moderation/batch-approve-safe', {
+    photo_ids: photoIds,
+  }, { timeout: 60000 })
+  const items = extractList(raw).filter(isRecord).map(item => ({
+    photoId: firstString(item.photo_id, item.photoId),
+    approved: !item.skipped && item.status !== 'skipped' && item.approved !== false
+      && (item.approved === true || item.status === 'approved' || item.ok === true),
+    reason: firstString(item.reason, item.skip_reason, item.error, item.detail, item.message),
+  }))
+  const approved = toNumber(raw.approved ?? raw.succeeded, items.filter(item => item.approved).length)
+  return { approved, skipped: toNumber(raw.skipped, photoIds.length - approved), items }
 }
