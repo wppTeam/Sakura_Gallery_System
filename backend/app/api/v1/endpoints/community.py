@@ -179,7 +179,7 @@ async def like_photo(
                     user_id=photo.uploader_id,
                     title="收到新的点赞",
                     content=f"{actor} 赞了你的作品《{photo.title or '未命名作品'}》",
-                    type="system",
+                    type="photo_liked",
                     related_id=photo.id,
                 )
             await db.commit()
@@ -349,7 +349,7 @@ async def create_photo_comment(
             user_id=parent.user_id,
             title="收到评论回复",
             content=f"{actor} 回复了你在《{photo.title or '未命名作品'}》下的评论：{content[:60]}",
-            type="system",
+            type="comment_replied",
             related_id=photo.id,
         )
         notified.add(parent.user_id)
@@ -359,7 +359,7 @@ async def create_photo_comment(
             user_id=photo.uploader_id,
             title="作品收到新评论",
             content=f"{actor} 评论了《{photo.title or '未命名作品'}》：{content[:60]}",
-            type="system",
+            type="photo_commented",
             related_id=photo.id,
         )
 
@@ -500,7 +500,8 @@ async def follow_creator(
                 user_id=creator_id,
                 title="新增一位关注者",
                 content=f"{actor} 关注了你的主页",
-                type="system",
+                type="user_followed",
+                related_id=current_user.username or None,
             )
             await db.commit()
         except IntegrityError:

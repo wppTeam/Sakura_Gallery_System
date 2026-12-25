@@ -17,6 +17,7 @@ class CreatorProfile(BaseModel):
     bio: Optional[str] = None
     avatar_url: Optional[str] = None
     buct_verified: bool = False
+    first_publish_badge: bool = False
     joined_at: Optional[datetime] = None
     works_count: int = 0
     views_total: int = 0

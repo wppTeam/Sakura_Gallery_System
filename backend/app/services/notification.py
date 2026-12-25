@@ -3,9 +3,14 @@
 
 提供便捷方法在业务逻辑中发送通知。
 """
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.crud.notification import create_notification
+from app.models.notification import Notification
 
 
 async def notify_user(
@@ -24,6 +29,19 @@ async def notify_user(
         await notify_user(db, user_id=uploader_id, type="photo_approved",
                           title="您的照片已通过审核", related_id=photo_id)
     """
+    if type == "photo_liked" and related_id:
+        # 点赞计数先由原子 UPDATE 串行化；取消后重新点赞不在 24 小时内重复打扰作者。
+        recent = await db.scalar(
+            select(Notification.id).where(
+                Notification.user_id == user_id,
+                Notification.related_id == related_id,
+                Notification.type == type,
+                Notification.content == content,
+                Notification.created_at >= datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24),
+            ).limit(1)
+        )
+        if recent:
+            return
     await create_notification(
         db,
         user_id=user_id,
@@ -41,7 +59,6 @@ async def notify_followers_on_photo_approved(db: AsyncSession, photo) -> int:
     if (getattr(photo, "privacy_level", None) or "normal") == "sensitive":
         return 0
     try:
-        from sqlalchemy import select
         from app.models.community import UserFollow
         from app.models.user import User
 
