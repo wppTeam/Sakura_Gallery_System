@@ -25,6 +25,7 @@ from app.models.user import User
 from app.schemas.aigc_generation import AigcQuotaResponse
 from app.services import aigc_quota
 from app.services.audit import log_audit
+from app.services.first_publish_reward import REWARD_REASON
 from app.services.notification import notify_user
 
 router = APIRouter(prefix="/aigc", tags=["AI 生图管理"])
@@ -512,6 +513,8 @@ async def create_grant(
         raise HTTPException(status_code=404, detail="用户不存在")
 
     reason = (payload.reason or "").strip() or None
+    if reason == REWARD_REASON:
+        raise HTTPException(status_code=400, detail="首作奖励为系统保留理由")
     grant = AigcQuotaGrant(
         user_id=user_id, amount=int(payload.amount), reason=reason, granted_by=admin.id
     )
@@ -553,6 +556,8 @@ async def revoke_grant(
     grant = await db.get(AigcQuotaGrant, grant_id)
     if grant is None:
         raise HTTPException(status_code=404, detail="赠送记录不存在")
+    if grant.reason == REWARD_REASON:
+        raise HTTPException(status_code=409, detail="首作奖励台账不可删除")
     user = await db.get(User, grant.user_id)
     target = (user.username or user.email) if user else grant.user_id
     await log_audit(

@@ -16,13 +16,14 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status as http_status
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import lazyload
+from sqlalchemy.orm import lazyload, load_only
 
 from app.api.v1.endpoints.photos import serialize_photos
 from app.core.deps import get_current_active_user, get_db
 from app.core.rate_limit import limiter
 from app.crud.photo import CAMPUS_SLUGS, _classification_relations
 from app.models import Collection, CollectionPhoto, Photo, User
+from app.models.tag import PhotoTag, Tag
 from app.schemas.collection import (
     CollectionCreate,
     CollectionDetail,
@@ -35,12 +36,15 @@ from app.schemas.collection import (
     CuratorAssistResponse,
     CuratorAssistRequest,
     CuratorPickItem,
+    Landmark,
+    LandmarksResponse,
     LightPeriodResponse,
     LightPeriodsResponse,
     SpectrumResponse,
     SpectrumSwatch,
 )
 from app.schemas.photo import PhotoResponse
+from app.services import campus_config
 from app.services.ai_client import AIError
 from app.services.audit import log_audit
 from app.services.curation_assistant import propose_collection
@@ -277,6 +281,78 @@ async def list_public_collections(
             )
         )
     return CollectionListResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+# ── 北化八景 ─────────────────────────────────────────────
+
+
+# 首项也是探索页使用的查询词。避免以「花」「湖」「晚霞」等泛词单独归类。
+_LANDMARK_TERMS = {
+    "changping_library": ("图书馆", "昌平图书馆", "曲面图书馆", "昌图"),
+    "sakura_avenue": ("樱花大道", "樱花路", "樱花长廊", "樱花道"),
+    "mirror_lake": ("柳湖", "镜湖", "静心亭", "镜湖书柳"),
+    "yuping_mountain": ("玉屏山", "烟雨玉屏", "燕山余脉", "玉屏峰"),
+    "bell_tower": ("钟楼", "二教钟塔", "第二教学楼钟塔", "二教大钟"),
+    "chaoyang_main": ("朝阳主楼", "朝阳校区主楼", "红砖主楼", "东校区主楼", "红砖主教学楼"),
+    "dorm_blossom": ("百花苑", "樱花苑", "玉兰苑", "宿舍林荫", "海棠苑"),
+    "playground_sunset": ("操场", "田径场", "塑胶跑道", "操场晚霞"),
+}
+
+
+@router.get("/landmarks", response_model=LandmarksResponse)
+async def list_landmarks(db: AsyncSession = Depends(get_db)) -> LandmarksResponse:
+    """北化八景。一次流式归类，按实景池优先、发布时间倒序取各景前四张。"""
+    places = [
+        item for item in campus_config.get_campus_config().get("landmarks", [])
+        if item["key"] != "free_campus"
+    ]
+    terms = {p["key"]: _LANDMARK_TERMS.get(p["key"], (p["name"],)) for p in places}
+    real = (
+        select(CollectionPhoto.photo_id)
+        .join(Collection, Collection.id == CollectionPhoto.collection_id)
+        .where(Collection.slug == "campus-real", Collection.status == "published",
+               Collection.visibility == "public")
+        .subquery()
+    )
+    tags = (
+        select(PhotoTag.photo_id, func.aggregate_strings(Tag.name, " ").label("names"))
+        .join(Tag, Tag.id == PhotoTag.tag_id)
+        .group_by(PhotoTag.photo_id)
+        .subquery()
+    )
+    stmt = (
+        select(Photo, tags.c.names)
+        .options(load_only(Photo.id, Photo.title, Photo.description, Photo.search_document, Photo.campus))
+        .outerjoin(tags, tags.c.photo_id == Photo.id)
+        .outerjoin(real, real.c.photo_id == Photo.id)
+        .where(Photo.status == "approved", Photo.privacy_level == "normal")
+        .order_by(real.c.photo_id.is_not(None).desc(), Photo.published_at.desc().nulls_last(), Photo.id)
+        .execution_options(yield_per=250)
+    )
+    counts: dict[str, int] = defaultdict(int)
+    picks: dict[str, list[str]] = defaultdict(list)
+    async for photo, names in await db.stream(stmt):
+        text = " ".join(filter(None, (photo.title, photo.description, names, photo.search_document)))
+        for key, aliases in terms.items():
+            if key == "changping_library" and photo.campus in ("朝阳校区", "海淀校区"):
+                continue
+            if any(term in text for term in aliases):
+                counts[key] += 1
+                if len(picks[key]) < 4:
+                    picks[key].append(photo.id)
+
+    # 仅对选中的卡片批量读取作者、分类和标签，复用专题的公开白名单。
+    cards = await _cards_by_id(db, [pid for ids in picks.values() for pid in ids])
+    landmarks = []
+    for place in places:
+        key = place["key"]
+        photos = [cards[pid] for pid in picks[key] if pid in cards]
+        landmarks.append(Landmark(
+            **{k: place[k] for k in ("key", "name", "campus", "tag", "accent", "tint", "desc") if k in place},
+            query=terms[key][0], photo_count=counts[key],
+            cover_photo=photos[0] if photos else None, photos=photos,
+        ))
+    return LandmarksResponse(landmarks=landmarks, total=len(landmarks))
 
 
 # ── 樱色光谱（按主色自动策展）────────────────────────────────────────

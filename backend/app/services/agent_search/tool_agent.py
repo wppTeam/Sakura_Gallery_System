@@ -40,8 +40,8 @@ settings = get_settings()
 
 MAX_TOOL_ITERATIONS = 3
 TOOL_AGENT_OPERATION = "agent_search.tool_loop"
-TOOL_AGENT_TOTAL_BUDGET_SECONDS = 8.0
-TOOL_AGENT_TIMEOUT_SECONDS = 5.5
+TOOL_AGENT_TOTAL_BUDGET_SECONDS = 18.0
+TOOL_AGENT_TIMEOUT_SECONDS = 10.0
 
 _REF_PATTERN = re.compile(r"#(\d{1,2})")
 _RAW_TOOL_MARKUP_PATTERNS = (
@@ -789,7 +789,12 @@ async def stream_tool_agent_search(
                 )
     except Exception as exc:
         logger.warning("tool_agent degraded: %s", type(exc).__name__)
-        fallback_reason = "tool_agent_fallback"
+        if bucket:
+            # 总结超时不影响已完成的召回，不重跑检索或丢弃任何命中。
+            fallback_reason = "explainer_failed"
+            final_explanation = f"已找到 {len(bucket)} 件相关作品，按相关度排序。"
+        else:
+            fallback_reason = "tool_agent_timeout" if isinstance(exc, TimeoutError) else "tool_agent_fallback"
 
     # 超时或后续工具失败时保留已有命中。
     if bucket:

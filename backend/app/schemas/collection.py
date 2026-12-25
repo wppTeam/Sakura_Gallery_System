@@ -98,6 +98,49 @@ class SpectrumSwatch(BaseModel):
     cover: PhotoResponse | None = None
 
 
+class LandmarkPhoto(BaseModel):
+    """地标预览卡只投影公开身份、媒体和展示字段。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    title: str | None = None
+    author: str | None = None
+    uploader_username: str | None = None
+    uploader_buct_verified: bool
+    width: int | None = None
+    height: int | None = None
+    thumb_url: str | None = None
+    thumb_path: str | None = None
+    compressed_url: str | None = None
+    compressed_path: str | None = None
+    lqip_color: str | None = None
+    kind: str
+    is_aigc: bool
+    aigc_label: str | None = None
+    license: str | None = None
+    likes_count: int
+
+
+class Landmark(BaseModel):
+    key: str
+    name: str
+    campus: str = ""
+    tag: str = ""
+    accent: str = ""
+    tint: str = ""
+    desc: str = ""
+    query: str
+    photo_count: int
+    cover_photo: LandmarkPhoto | None = None
+    photos: list[LandmarkPhoto]
+
+
+class LandmarksResponse(BaseModel):
+    landmarks: list[Landmark]
+    total: int
+
+
 class SpectrumResponse(BaseModel):
     palettes: list[SpectrumSwatch]
     total: int

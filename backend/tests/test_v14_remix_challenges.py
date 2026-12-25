@@ -243,7 +243,10 @@ def test_c6_remix_license_enforcement_direct_publish_and_lineage(env):
                     select(Notification).where(Notification.user_id == env["alice"].id)
                 )
             ).scalars().all()
-            assert any("二创" in n.title for n in notifs)
+            assert any(
+                n.type == "photo_remixed" and n.related_id == env["p_sa"].id and "二创" in n.title
+                for n in notifs
+            )
 
     asyncio.run(_approve_and_check_notif())
 

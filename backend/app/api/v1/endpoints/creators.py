@@ -247,6 +247,7 @@ async def _build_profile(
             f"/api/v1/user/avatar/{user.id}" if user.avatar_path else None
         ),
         buct_verified=bool(user.buct_verified),
+        first_publish_badge=works_count > 0,
         joined_at=user.created_at,
         works_count=int(works_count),
         views_total=int(views_total),

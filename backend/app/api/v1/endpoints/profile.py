@@ -307,7 +307,8 @@ async def confirm_buct_verify(
         user_id=current_user.id,
         title="已点亮「北化创作者」认证徽章",
         content="你的北化校园邮箱已通过验证，公开主页与作品详情将展示北化创作者认证徽章。",
-        type="system",
+        type="buct_verified",
+        related_id=None,
     )
     await db.commit()
     await db.refresh(current_user)
