@@ -160,7 +160,9 @@ def _release_memory() -> None:
 
 def _json_safe(value: Any) -> Any:
     """把 EXIF 中的 bytes / IFDRational / tuple 转成 JSON 可序列化值。"""
-    if value is None or isinstance(value, (str, bool, int)):
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, float):
         # 大疆等机型 EXIF 会写 NaN/Inf；PG jsonb 拒绝非有限浮点
@@ -185,10 +187,10 @@ def _json_safe(value: Any) -> Any:
         for key, item in value.items():
             safe_item = _json_safe(item)
             if safe_item is not None:
-                cleaned[str(key)] = safe_item
+                cleaned[str(key).replace("\x00", "")] = safe_item
         return cleaned
     try:
-        return str(value)
+        return str(value).replace("\x00", "")
     except Exception:  # pragma: no cover - 防御性兜底
         return None
 

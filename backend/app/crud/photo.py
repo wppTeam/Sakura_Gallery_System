@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.ai_analysis import AIAnalysisTask
+from app.models.collection import Collection, CollectionPhoto
 from app.models.photo import Photo
 from app.models.tag import PhotoTag, Tag
 from app.models.tagging_task import TaggingTaskItem
@@ -31,13 +32,19 @@ _SEASON_ALIASES = {
 }
 
 
-def _photo_with_relations():
+def _classification_relations():
     return (
-        selectinload(Photo.uploader),
         selectinload(Photo.classifications).selectinload(PhotoClassification.facet),
         selectinload(Photo.classifications)
         .selectinload(PhotoClassification.node)
         .selectinload(TaxonomyNode.parent),
+    )
+
+
+def _photo_with_relations():
+    return (
+        *_classification_relations(),
+        selectinload(Photo.uploader),
         selectinload(Photo.tags),
     )
 
@@ -66,6 +73,37 @@ async def get_photo_with_tags(db: AsyncSession, photo_id: str) -> Optional[Photo
         .where(Photo.id == photo_id)
     )
     return result.scalar_one_or_none()
+
+
+CAMPUS_SLUGS = ("campus-picks", "campus-real")
+
+
+async def _campus_collections(db: AsyncSession, scope: str, excluded: list[str]) -> list[str]:
+    """先判断专题是否有可见作品，避免把分页末尾或用户筛选无结果误判为专题为空。"""
+    visible = (
+        select(CollectionPhoto.photo_id)
+        .join(Photo, Photo.id == CollectionPhoto.photo_id)
+        .where(
+            CollectionPhoto.collection_id == Collection.id,
+            Photo.status == "approved",
+            Photo.privacy_level.is_distinct_from("sensitive"),
+        )
+    )
+    if scope == "picks":
+        visible = visible.where(Photo.is_aigc.is_not(True))
+    for category in excluded:
+        visible = visible.where(Photo.category.is_distinct_from(category))
+    rows = await db.execute(
+        select(Collection.slug, Collection.id).where(
+            Collection.slug.in_(CAMPUS_SLUGS),
+            Collection.status == "published",
+            Collection.visibility == "public",
+            visible.exists(),
+        )
+    )
+    by_slug = dict(rows.all())
+    ids = [by_slug[slug] for slug in CAMPUS_SLUGS if slug in by_slug]
+    return ids[:1] if scope == "picks" else ids
 
 
 async def get_photos(
@@ -103,9 +141,28 @@ async def get_photos(
     open_only: bool = False,
     interpretation: Optional["SearchInterpretation"] = None,
     kind: Optional[str] = None,
+    scope: str = "all",
 ) -> tuple[List[Photo], int]:
     query = select(Photo)
     count_query = select(func.count(Photo.id))
+
+    if scope in ("campus", "picks"):
+        exclude_sensitive = True
+        status = "approved"
+        collection_ids = await _campus_collections(db, scope, exclude_categories or [])
+        if scope == "picks":
+            kind = "photo"
+        if collection_ids:
+            membership = select(CollectionPhoto.position).where(
+                CollectionPhoto.collection_id.in_(collection_ids),
+                CollectionPhoto.photo_id == Photo.id,
+            )
+            condition = membership.exists()
+            query = query.where(condition)
+            count_query = count_query.where(condition)
+            if scope == "picks":
+                # picks 只选一个专题，(collection_id, photo_id) 唯一。
+                query = query.order_by(membership.scalar_subquery())
 
     if uploader_id:
         query = query.where(Photo.uploader_id == uploader_id)
@@ -330,6 +387,8 @@ async def get_photos(
 
     sort_column = getattr(Photo, sort_by, Photo.created_at)
     query = query.order_by(sort_column.asc() if sort_order == "asc" else sort_column.desc())
+    if scope in ("campus", "picks"):
+        query = query.order_by(Photo.id)
     query = query.offset(skip).limit(limit)
 
     result = await db.execute(query.options(*_photo_with_relations()))

@@ -25,7 +25,6 @@ from app.core.rate_limit import limiter
 from app.models.collection import Collection, CollectionPhoto
 from app.models.photo import Photo
 from app.models.photo_cluster import PhotoCluster
-from app.models.tag import PhotoTag, Tag
 from app.models.user import User
 from app.services.ai_client import AIError, chat_json
 from app.services.curation_assistant import (
@@ -85,53 +84,42 @@ async def list_clusters(
 ):
     rows = (
         await db.execute(
-            select(PhotoCluster, Photo)
+            select(PhotoCluster.cluster_id, PhotoCluster.photo_id, PhotoCluster.model)
             .join(Photo, Photo.id == PhotoCluster.photo_id)
             .where(
                 Photo.status == "approved",
                 func.coalesce(Photo.privacy_level, "normal") != "sensitive",
             )
-            .options(*photo_crud._photo_with_relations())
-            .order_by(PhotoCluster.cluster_id, PhotoCluster.distance)
+            .order_by(PhotoCluster.cluster_id, PhotoCluster.distance, PhotoCluster.photo_id)
         )
     ).all()
     if not rows:
         return {"clusters": [], "total_photos": 0, "model": None}
 
-    groups: dict[int, list[tuple[PhotoCluster, Photo]]] = {}
-    for assignment, photo in rows:
-        groups.setdefault(assignment.cluster_id, []).append((assignment, photo))
+    groups: dict[int, list[str]] = {}
+    for cluster_id, photo_id, _ in rows:
+        groups.setdefault(cluster_id, []).append(photo_id)
 
-    all_ids = [str(photo.id) for _, photo in rows]
-    tag_rows = (
-        await db.execute(
-            select(PhotoTag.photo_id, Tag.name)
-            .join(Tag, Tag.id == PhotoTag.tag_id)
-            .where(PhotoTag.photo_id.in_(all_ids))
-        )
-    ).all()
-    tags_by_photo: dict[str, list[str]] = {}
-    for photo_id, name in tag_rows:
-        if name:
-            tags_by_photo.setdefault(str(photo_id), []).append(name)
-
+    tags_by_photo = await photo_crud.get_tags_for_photos(db, [row.photo_id for row in rows])
+    cover_ids = [pid for members in groups.values() for pid in members[:4]]
+    covers = await photo_crud.get_photos_by_ids(db, cover_ids)
+    cards = {
+        card.id: card
+        for card in await serialize_photos_admin(db, covers, tags_map=tags_by_photo)
+    }
     clusters = []
-    for cluster_id in sorted(groups):
-        members = groups[cluster_id]
-        covers = [photo for _, photo in members[:4]]
-        tag_counter: Counter = Counter()
-        for _, photo in members:
-            tag_counter.update(tags_by_photo.get(str(photo.id), []))
+    for cluster_id, members in groups.items():
+        tag_counter = Counter(tag for pid in members for tag in tags_by_photo.get(pid, []))
         clusters.append({
             "cluster_id": cluster_id,
             "size": len(members),
-            "covers": await serialize_photos_admin(db, covers),
+            "covers": [cards[pid] for pid in members[:4] if pid in cards],
             "top_tags": [name for name, _ in tag_counter.most_common(4)],
         })
     return {
         "clusters": clusters,
         "total_photos": len(rows),
-        "model": rows[0][0].model,
+        "model": rows[0].model,
     }
 
 
