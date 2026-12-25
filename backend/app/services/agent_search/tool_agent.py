@@ -9,7 +9,7 @@
    时能直接解析 ``#2`` 调用 ``visual_similar`` + 过滤；
 3. **图 + 文混合检索**：支持同时上传一张参考图 ``probe_bytes`` 与自然语言约束 ``q``，
    先做视觉相似召回，再按文本与筛选条件融合重排；
-4. **SSE 流式事件**：实时 yield ``step`` / ``results`` / ``done``，用户不再面对 4 秒干等；
+4. **SSE 流式事件**：实时 yield ``step`` / ``preview`` / ``results`` / ``done``，用户不再面对 4 秒干等；
 5. **稳健降级**：若模型渠道不支持 function calling、超预算或超时，无缝退回既有
    ``run_agent_search``，绝不返回 500。
 """
@@ -40,7 +40,8 @@ settings = get_settings()
 
 MAX_TOOL_ITERATIONS = 3
 TOOL_AGENT_OPERATION = "agent_search.tool_loop"
-TOOL_AGENT_TIMEOUT_SECONDS = 12.0
+TOOL_AGENT_TOTAL_BUDGET_SECONDS = 8.0
+TOOL_AGENT_TIMEOUT_SECONDS = 5.5
 
 _REF_PATTERN = re.compile(r"#(\d{1,2})")
 _RAW_TOOL_MARKUP_PATTERNS = (
@@ -411,15 +412,25 @@ async def stream_tool_agent_search(
     limit: int = 20,
     offset: int = 0,
 ) -> AsyncIterator[dict[str, Any]]:
-    """流式执行 Tool-Use 检索，按序产出 SSE 事件字典（step / results / done）。"""
-    async def invoke(operation_fn, *args, **kwargs):
-        # Never hold a transaction across a yield or between tool calls.
-        async with session_factory() as session:
-            result = await operation_fn(session, *args, **kwargs)
-            await session.commit()
-            return result
-
+    """流式执行 Tool-Use 检索（step / preview / results / done）。"""
     started = time.perf_counter()
+    deadline = started + TOOL_AGENT_TOTAL_BUDGET_SECONDS
+
+    def remaining(reserve: float = 0.0) -> float:
+        seconds = deadline - time.perf_counter() - reserve
+        if seconds <= 0:
+            raise TimeoutError("tool agent budget exhausted")
+        return seconds
+
+    async def invoke(operation_fn, *args, **kwargs):
+        # 各次工具不跨 yield 持有事务，也不挤占最后一秒的词法兜底。
+        reserve = 0.0 if operation_fn is run_agent_search else 1.0
+        async with asyncio.timeout(remaining(reserve)):
+            async with session_factory() as session:
+                result = await operation_fn(session, *args, **kwargs)
+                await session.commit()
+                return result
+
     clean_query = (query or "").strip()
     explicit_filters = dict(filters or {})
     prev_results = list(previous_results or [])
@@ -428,6 +439,33 @@ async def stream_tool_agent_search(
 
     steps_log: list[dict[str, Any]] = []
     bucket: dict[str, tuple[float, SearchHit]] = {}
+
+    preview_hits: list[SearchHit] = []
+
+    async def fast_results(reason: str | None = None):
+        try:
+            result = await invoke(
+                run_agent_search, clean_query, filters=explicit_filters or None,
+                limit=limit, offset=offset, mode="fast", history=history,
+            )
+        except TimeoutError:
+            # 数据库也慢时不再重试，至少保留已送出的卡片。
+            return {
+                "hits": preview_hits, "total": len(preview_hits),
+                "steps": steps_log, "search_mode": "fast", "fallback_reason": "timeout",
+                "query_time_ms": round((time.perf_counter() - started) * 1000, 2),
+            }
+        return {
+            "hits": result.results,
+            "total": result.total,
+            "explanation": result.explanation,
+            "steps": steps_log + [s.to_dict() for s in result.steps],
+            "search_mode": result.search_mode,
+            "fallback_reason": reason or result.fallback_reason,
+            "facets": result.facets,
+            "intent": result.intent,
+            "query_time_ms": round((time.perf_counter() - started) * 1000, 2),
+        }
 
     # 1) 图 + 文混合检索：带参考图时先跑视觉+文本融合召回
     if probe_bytes:
@@ -474,6 +512,10 @@ async def stream_tool_agent_search(
             }
             yield {"event": "done", "data": {"ok": True}}
             return
+        except TimeoutError:
+            yield {"event": "results", "data": await fast_results("timeout")}
+            yield {"event": "done", "data": {"ok": True}}
+            return
         except ProbeError as exc:
             yield {
                 "event": "step",
@@ -482,31 +524,33 @@ async def stream_tool_agent_search(
 
     # 2) Agent 未启用或空查询 → 直接走确定性检索
     if not settings.AGENT_SEARCH_ENABLED or not clean_query:
-        fallback_res = await invoke(
-            run_agent_search,
-            clean_query,
-            filters=explicit_filters or None,
-            limit=limit,
-            offset=offset,
-            mode="fast" if not settings.AGENT_SEARCH_ENABLED else "agent",
-            history=history,
-        )
-        yield {
-            "event": "results",
-            "data": {
-                "hits": fallback_res.results,
-                "total": fallback_res.total,
-                "explanation": fallback_res.explanation,
-                "steps": [s.to_dict() for s in fallback_res.steps],
-                "search_mode": fallback_res.search_mode,
-                "fallback_reason": fallback_res.fallback_reason,
-                "facets": fallback_res.facets,
-                "intent": fallback_res.intent,
-                "query_time_ms": round((time.perf_counter() - started) * 1000, 2),
-            },
-        }
+        yield {"event": "results", "data": await fast_results()}
         yield {"event": "done", "data": {"ok": True}}
         return
+
+    # 预览不参与精排，避免把推断过滤前的结果混入最终列表。
+    if not probe_bytes and not history and not _REF_PATTERN.search(clean_query) and re.search(
+        r"[a-zA-Z\u3400-\u9fff]", clean_query
+    ):
+        try:
+            async with asyncio.timeout(0.75):
+                preview_hits = await invoke(
+                    lexical_search.search_photos, clean_query, filters=explicit_filters,
+                    limit=min(limit, 12), offset=offset,
+                )
+        except Exception as exc:
+            logger.info("tool_agent preview skipped: %s", type(exc).__name__)
+        if preview_hits:
+            yield {
+                "event": "preview",
+                "data": {
+                    "hits": preview_hits,
+                    "total": len(preview_hits),
+                    "search_mode": "preview_lexical",
+                    "label": "已先为你找到一批相关作品，AI 正在深入精排…",
+                    "query_time_ms": round((time.perf_counter() - started) * 1000, 2),
+                },
+            }
 
     # 3) 真正的 Function Calling Tool-Use 循环（最多 MAX_TOOL_ITERATIONS 轮）
     yield {
@@ -541,17 +585,19 @@ async def stream_tool_agent_search(
 
     try:
         for iteration in range(MAX_TOOL_ITERATIONS):
-            turn = await chat_with_tools(
-                _ModelUsageStore(session_factory),
-                operation=TOOL_AGENT_OPERATION,
-                messages=messages,
-                tools=SEARCH_TOOLS,
-                tool_choice="auto" if iteration < MAX_TOOL_ITERATIONS - 1 else "none",
-                model=settings.AGENT_SEARCH_MODEL or settings.AI_TEXT_MODEL or None,
-                max_tokens=900,
-                temperature=0.1,
-                timeout=TOOL_AGENT_TIMEOUT_SECONDS,
-            )
+            timeout = min(remaining(1.0), TOOL_AGENT_TIMEOUT_SECONDS)
+            async with asyncio.timeout(timeout):
+                turn = await chat_with_tools(
+                    _ModelUsageStore(session_factory),
+                    operation=TOOL_AGENT_OPERATION,
+                    messages=messages,
+                    tools=SEARCH_TOOLS,
+                    tool_choice="auto" if iteration < MAX_TOOL_ITERATIONS - 1 else "none",
+                    model=settings.AGENT_SEARCH_MODEL or settings.AI_TEXT_MODEL or None,
+                    max_tokens=900,
+                    temperature=0.1,
+                    timeout=timeout,
+                )
             messages.append(turn.assistant_message)
             if not turn.tool_calls:
                 final_explanation = _sanitize_model_explanation(turn.content)
@@ -626,11 +672,12 @@ async def stream_tool_agent_search(
                     status = "skipped"
                     if embedding_client.embedding_enabled():
                         try:
+                            vector_timeout = min(remaining(1.0), 3.5)
                             qvec = await asyncio.wait_for(
                                 embedding_client.embed_text(
                                     _ModelUsageStore(session_factory), text=sq, ref_type="tool_agent"
                                 ),
-                                timeout=3.5,
+                                timeout=vector_timeout,
                             )
                             if qvec is not None:
                                 cands = await invoke(
@@ -748,7 +795,7 @@ async def stream_tool_agent_search(
     if bucket:
         ranked = _rank_bucket(bucket, offset + limit)[offset : offset + limit]
         total = len(bucket)
-        if last_facets is None:
+        if last_facets is None and not fallback_reason:
             try:
                 last_facets = await invoke(
                     lexical_search.compute_facets, clean_query, keywords=None, filters=explicit_filters or None
@@ -779,27 +826,5 @@ async def stream_tool_agent_search(
         return
 
     # 无命中时回退确定性检索，避免再次调用模型。
-    fallback_res = await invoke(
-        run_agent_search,
-        clean_query,
-        filters=explicit_filters or None,
-        limit=limit,
-        offset=offset,
-        mode="fast",
-        history=history,
-    )
-    yield {
-        "event": "results",
-        "data": {
-            "hits": fallback_res.results,
-            "total": fallback_res.total,
-            "explanation": fallback_res.explanation,
-            "steps": steps_log + [s.to_dict() for s in fallback_res.steps],
-            "search_mode": fallback_res.search_mode,
-            "fallback_reason": fallback_reason or fallback_res.fallback_reason,
-            "facets": fallback_res.facets,
-            "intent": fallback_res.intent,
-            "query_time_ms": round((time.perf_counter() - started) * 1000, 2),
-        },
-    }
+    yield {"event": "results", "data": await fast_results(fallback_reason)}
     yield {"event": "done", "data": {"ok": True}}

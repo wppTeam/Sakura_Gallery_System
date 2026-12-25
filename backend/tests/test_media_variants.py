@@ -3,7 +3,7 @@
 覆盖：
 1. 本地存储后端把上传期生成的变体落盘到 ``uploads/variants/{id}_{size}.{ext}``；
 2. 真实上传端点生成变体，公开响应 ``variants`` 给出各档 URL；
-3. ``GET /photos/{id}/image/variant/{size}`` 返回变体并带长缓存头；
+3. ``GET /photos/{id}/image/variant/{size}`` 按审核与鉴权状态设置缓存头；
 4. 老图（无 ``_variants`` 元信息）走 thumbnail 兜底，不 404；
 5. 登录支持 ``users.username``（AIGC 演示账号 jackwpp 之类）。
 """
@@ -164,15 +164,31 @@ def test_upload_creates_variants_and_exposes_urls(variants_client):
     assert variants["320"]["width"] == 320
     assert variants["320"]["webp"].startswith(f"/api/v1/photos/{photo_id}/image/variant/320")
 
-    # 变体端点返回真实 WebP，并保留长缓存头
+    # 投稿者带凭据查看变体时禁止缓存
     media = client.get(variants["320"]["webp"], headers=_auth(token))
     assert media.status_code == 200
-    assert media.headers.get("cache-control") == "public, max-age=31536000, immutable"
+    assert media.headers.get("cache-control") == "private, no-store"
     assert media.headers.get("content-type", "").startswith("image/webp")
 
     jpeg_media = client.get(variants["320"]["jpeg"], headers=_auth(token))
     assert jpeg_media.status_code == 200
     assert jpeg_media.headers.get("content-type", "").startswith("image/jpeg")
+    assert jpeg_media.headers["cache-control"] == "private, no-store"
+
+    async def approve():
+        from app.models import Photo
+
+        async with data["session_factory"]() as session:
+            photo = await session.get(Photo, photo_id)
+            photo.status = "approved"
+            await session.commit()
+
+    asyncio.run(approve())
+    public = client.get(variants["320"]["webp"])
+    assert public.status_code == 200
+    assert public.headers["cache-control"] == "public, max-age=31536000, immutable"
+    authenticated = client.get(variants["320"]["webp"], headers=_auth(token))
+    assert authenticated.headers["cache-control"] == "private, no-store"
 
 
 def test_variant_endpoint_falls_back_for_legacy_photo(variants_client):

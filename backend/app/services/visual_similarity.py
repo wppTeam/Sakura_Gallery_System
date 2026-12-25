@@ -287,33 +287,34 @@ def rank_similar(
     return hits[: max(0, limit)]
 
 
-async def _load_candidates_and_tags(
-    db: AsyncSession,
-    *,
-    exclude_id: str | None = None,
-) -> tuple[list[Photo], dict[str, list[str]]]:
-    """加载候选作品与其自由标签（视觉相似 / 以图搜图共用）。"""
+def _candidate_query(column, exclude_id: str | None):
     stmt = (
-        select(Photo)
-        # 序列化要读 taxonomy 分类（serialize_classifications），预先 selectin
-        # 加载，避免 async session 里触发懒加载导致 MissingGreenlet。
-        .options(
-            selectinload(Photo.classifications).selectinload(
-                PhotoClassification.facet
-            ),
-            selectinload(Photo.classifications).selectinload(
-                PhotoClassification.node
-            ),
-        )
+        select(column)
         .where(
             Photo.status == "approved",
             func.coalesce(Photo.privacy_level, PRIVACY_NORMAL) == PRIVACY_NORMAL,
         )
-        .order_by(Photo.published_at.desc().nullslast(), Photo.created_at.desc())
+        .order_by(Photo.published_at.desc().nullslast(), Photo.created_at.desc(), Photo.id)
         .limit(MAX_CANDIDATES)
     )
-    if exclude_id is not None:
-        stmt = stmt.where(Photo.id != exclude_id)
+    return stmt.where(Photo.id != exclude_id) if exclude_id is not None else stmt
+
+
+async def _load_candidates_and_tags(
+    db: AsyncSession,
+    *,
+    exclude_id: str | None = None,
+    photo_ids: list[str] | None = None,
+) -> tuple[list[Photo], dict[str, list[str]]]:
+    """仅向量不可用时才加载整个签名打分窗口。"""
+    stmt = _candidate_query(Photo, exclude_id).options(
+        selectinload(Photo.classifications).selectinload(PhotoClassification.facet),
+        selectinload(Photo.classifications).selectinload(PhotoClassification.node),
+    )
+    if photo_ids is not None:
+        if not photo_ids:
+            return [], {}
+        stmt = stmt.where(Photo.id.in_(photo_ids))
     candidate_rows = list((await db.execute(stmt)).scalars().all())
     if not candidate_rows:
         return [], {}
@@ -336,8 +337,6 @@ async def _load_candidates_and_tags(
 async def _vector_hits(
     db: AsyncSession,
     query_vector: Sequence[float],
-    candidate_rows: list[Photo],
-    tags_by_photo: Mapping[str, Sequence[str]],
     target: VisualTarget,
     target_tags: Sequence[str],
     *,
@@ -346,15 +345,20 @@ async def _vector_hits(
     """向量余弦路径；候选都没有向量时返回 None，由调用方降级签名打分。"""
     from app.services.vector_search import cosine_top_k, load_matrix
 
-    ids = [str(photo.id) for photo in candidate_rows]
+    ids = list(await db.scalars(_candidate_query(Photo.id, str(target.id))))
+    if not ids:
+        return []
     vector_ids, matrix = await load_matrix(db, ids)
     if matrix is None:
         return None
-    by_id = {str(photo.id): photo for photo in candidate_rows}
     top = cosine_top_k(
         query_vector, vector_ids, matrix,
         limit=limit * 3, min_score=MIN_VECTOR_SCORE, exclude_id=str(target.id),
     )
+    candidate_rows, tags_by_photo = await _load_candidates_and_tags(
+        db, exclude_id=str(target.id), photo_ids=[pid for pid, _ in top]
+    )
+    by_id = {str(photo.id): photo for photo in candidate_rows}
     target_dhash = photo_dhash(target)
     hits: list[SimilarityHit] = []
     seen_dhash: set[str] = set()
@@ -399,12 +403,6 @@ async def find_similar_photos(
 
     优先走向量余弦（目标作品已回填 embedding 时），否则降级签名打分。
     """
-    candidate_rows, tags_by_photo = await _load_candidates_and_tags(
-        db, exclude_id=str(target.id)
-    )
-    if not candidate_rows:
-        return []
-
     target_tag_rows = (
         await db.execute(
             select(Tag.name)
@@ -419,11 +417,14 @@ async def find_similar_photos(
     query_vector = await get_photo_embedding(db, str(target.id))
     if query_vector is not None:
         hits = await _vector_hits(
-            db, query_vector, candidate_rows, tags_by_photo, target, target_tags, limit=limit
+            db, query_vector, target, target_tags, limit=limit
         )
         if hits is not None:
             return hits
 
+    candidate_rows, tags_by_photo = await _load_candidates_and_tags(
+        db, exclude_id=str(target.id)
+    )
     return rank_similar(
         target,
         candidate_rows,
@@ -447,15 +448,13 @@ async def search_visual(
     与 probe dhash 汉明 ≤ NEAR_DUPLICATE_HAMMING 的作品会被当作近重复排除
     （上传的往往就是站内已发布的那张图，不应该再推荐给它自己）。
     """
-    candidate_rows, tags_by_photo = await _load_candidates_and_tags(db)
-    if not candidate_rows:
-        return []
     if query_vector is not None:
         hits = await _vector_hits(
-            db, query_vector, candidate_rows, tags_by_photo, probe, [], limit=limit
+            db, query_vector, probe, [], limit=limit
         )
         if hits is not None:
             return hits
+    candidate_rows, tags_by_photo = await _load_candidates_and_tags(db)
     return rank_similar(
         probe,
         candidate_rows,
