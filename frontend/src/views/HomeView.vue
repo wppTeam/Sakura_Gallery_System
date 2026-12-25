@@ -428,7 +428,7 @@ const PETALS = Array.from({ length: window.innerWidth <= 720 ? 6 : 10 }, (_, ind
 const heroKeyword = ref('')
 const total = ref(0)
 
-const totalText = computed(() => (total.value ? `已收录 ${total.value} 件作品` : '正在收录校园的四季'))
+const totalText = computed(() => (total.value ? `北化精选 ${total.value} 件` : '正在收录校园的四季'))
 
 function goSearch(keyword: string) {
   router.push(keyword ? { path: '/search', query: { q: keyword } } : { path: '/search' })
@@ -453,7 +453,7 @@ async function loadFeed() {
   feedError.value = ''
   try {
     const page = await fetchPublicPhotos({
-      scope: 'picks',
+      scope: activeSeason.value ? 'campus' : 'picks',
       limit: 12,
       season: activeSeason.value?.label,
       sort_by: 'published_at',
