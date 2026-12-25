@@ -238,15 +238,16 @@ async def retrieve(
     if max_search_calls is None:
         max_search_calls = max(1, configured_steps - 1)
 
-    # offset 之后还要够一页，一次性多取一点；LIMIT_MAX 兜底
-    fetch_limit = min(offset + limit, lexical_search.LIMIT_MAX)
+    # 只有向量融合需要从榜首取候选；fast 直接在 SQL 中翻页。
+    fetch_limit = min(offset + limit, lexical_search.LIMIT_MAX) if use_vector else limit
+    fetch_offset = 0 if use_vector else offset
 
     steps: list[SearchStep] = []
     fallback_reason: Optional[str] = None
 
     started = time.perf_counter()
     hits = await _lexical(
-        db, query=query, terms=terms, filters=filters, limit=fetch_limit, offset=0
+        db, query=query, terms=terms, filters=filters, limit=fetch_limit, offset=fetch_offset
     )
     used_filters = dict(filters)
     steps.append(
@@ -257,7 +258,7 @@ async def retrieve(
                 "keywords": terms,
                 "filters": used_filters,
                 "limit": fetch_limit,
-                "offset": 0,
+                "offset": fetch_offset,
             },
             result_count=len(hits),
             latency_ms=(time.perf_counter() - started) * 1000,
@@ -278,7 +279,7 @@ async def retrieve(
             break
         started = time.perf_counter()
         hits = await _lexical(
-            db, query=query, terms=terms, filters=candidate, limit=fetch_limit, offset=0
+            db, query=query, terms=terms, filters=candidate, limit=fetch_limit, offset=fetch_offset
         )
         used_filters = candidate
         attempts += 1
@@ -290,7 +291,7 @@ async def retrieve(
                     "keywords": terms,
                     "filters": used_filters,
                     "limit": fetch_limit,
-                    "offset": 0,
+                    "offset": fetch_offset,
                     "relaxed": True,
                 },
                 result_count=len(hits),
@@ -408,7 +409,8 @@ async def retrieve(
         vector_step.args["vector_only"] = vector_only
         vector_step.args["fusion"] = "weighted_rrf"
         vector_step.args["rrf_k"] = RRF_RANK_CONSTANT
-    fused_hits = fused_hits[offset : offset + limit]
+    if use_vector:
+        fused_hits = fused_hits[offset : offset + limit]
 
     # 总数
     if facets is not None:

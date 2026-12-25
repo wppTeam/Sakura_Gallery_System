@@ -2,23 +2,18 @@
   <div class="explore">
     <!-- 页头 -->
     <section class="explore-head wrap" aria-labelledby="explore-title">
-      <p class="eyebrow">EXPLORE · 全部作品</p>
       <div class="head-row">
         <h1 id="explore-title" class="explore-title">探索</h1>
+        <div class="scope-switch" role="group" aria-label="作品范围">
+          <button type="button" :aria-pressed="scope === 'campus'" @click="setScope('campus')">北化校园</button>
+          <button type="button" :aria-pressed="scope === 'all'" @click="setScope('all')">全部作品</button>
+        </div>
         <p class="head-count" aria-live="polite">
           <template v-if="initialLoading">正在索引…</template>
           <template v-else-if="total">{{ total }} 件作品</template>
           <template v-else>暂无作品</template>
         </p>
       </div>
-      <p class="explore-desc">
-        按季节、校区与取景地筛选。每一张都保留原始构图与作者署名，十二番花信与一日四光是这套索引的坐标。
-      </p>
-      <p class="explore-now">
-        <span class="now-dot" aria-hidden="true" />
-        此刻 {{ nowTerm.name }} · {{ nowSeason.label }} ·
-        下一番花信 {{ nextBloomInfo.text }}
-      </p>
     </section>
 
     <!-- 筛选栏 -->
@@ -36,59 +31,7 @@
           />
         </div>
 
-        <div class="filter-periods" role="group" aria-label="按光线时段筛选">
-          <span class="filter-periods-label">光</span>
-          <div class="period-chips">
-            <button
-              type="button"
-              class="period-chip period-chip--all"
-              :class="{ 'is-active': !period }"
-              :aria-pressed="!period"
-              @click="setPeriod('')"
-            >
-              全部
-            </button>
-            <button
-              v-for="option in PERIOD_OPTIONS"
-              :key="option.key"
-              type="button"
-              class="period-chip"
-              :class="[`period-chip--${option.key}`, { 'is-active': period === option.key }]"
-              :aria-pressed="period === option.key"
-              :aria-label="`${option.label} ${option.range}`"
-              @click="setPeriod(option.key)"
-            >
-              <span class="period-dot" aria-hidden="true" />
-              {{ option.label }}
-            </button>
-          </div>
-        </div>
-
-        <div class="filter-selects">
-          <label class="select-wrap">
-            <span class="sr-only">校区</span>
-            <select v-model="campus" class="filter-select" @change="applyFilters">
-              <option value="">全部校区</option>
-              <option v-for="item in CAMPUSES" :key="item" :value="item">{{ item }}</option>
-            </select>
-            <svg class="select-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </label>
-
-          <label class="select-wrap">
-            <span class="sr-only">分类</span>
-            <select v-model="category" class="filter-select" @change="applyFilters">
-              <option value="">全部分类</option>
-              <option v-for="item in CATEGORY_OPTIONS" :key="item.value" :value="item.value">
-                {{ item.label }}
-              </option>
-            </select>
-            <svg class="select-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </label>
-
+        <div class="quick-tools">
           <label class="select-wrap">
             <span class="sr-only">排序</span>
             <select v-model="sort" class="filter-select" @change="applyFilters">
@@ -101,60 +44,107 @@
             </svg>
           </label>
 
-          <button
-            v-if="landscapeName"
-            class="active-pill"
-            type="button"
-            :aria-label="`清除取景地筛选：${landscapeName}`"
-            @click="clearLandscape"
-          >
-            取景 · {{ landscapeName }} <span aria-hidden="true">×</span>
-          </button>
-
-          <button v-if="filtersActive" class="filter-reset" type="button" @click="resetFilters">
-            清除筛选
+          <button type="button" class="btn btn--ghost" :aria-expanded="moreOpen" aria-controls="more-filters" @click="moreOpen = !moreOpen">
+            {{ moreOpen ? '收起筛选' : '更多筛选' }} ({{ extraFilters.length }})
           </button>
         </div>
+        <div v-if="filtersActive" class="applied">
+          <button v-for="chip in appliedFilters" :key="chip.key" class="active-pill" type="button" @click="chip.clear(); applyFilters()">
+            {{ chip.label }} ×
+          </button>
+          <button class="filter-reset" type="button" @click="resetFilters">清除筛选</button>
+        </div>
+        <div v-show="moreOpen" id="more-filters" class="extra-panel">
+          <div class="filter-periods" role="group" aria-label="按光线时段筛选">
+            <span class="filter-periods-label">光</span>
+            <div class="period-chips">
+              <button
+                type="button"
+                class="period-chip period-chip--all"
+                :class="{ 'is-active': !period }"
+                :aria-pressed="!period"
+                @click="setPeriod('')"
+              >
+                全部
+              </button>
+              <button
+                v-for="option in PERIOD_OPTIONS"
+                :key="option.key"
+                type="button"
+                class="period-chip"
+                :class="[`period-chip--${option.key}`, { 'is-active': period === option.key }]"
+                :aria-pressed="period === option.key"
+                :aria-label="`${option.label} ${option.range}`"
+                @click="setPeriod(option.key)"
+              >
+                <span class="period-dot" aria-hidden="true" />
+                {{ option.label }}
+              </button>
+            </div>
+          </div>
 
-        <div class="privacy-row">
-          <label class="privacy-switch">
-            <input
-              type="checkbox"
-              role="switch"
-              class="privacy-input"
-              :checked="openOnly"
-              :aria-checked="openOnly"
-              aria-label="仅看开源 CC 许可作品"
-              @change="onToggleOpenOnly"
-            />
-            <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
-            <span class="switch-text">仅看开源 CC 作品</span>
-          </label>
-          <label class="privacy-switch" :class="{ 'is-locked': !isAuthed }">
-            <input
-              type="checkbox"
-              role="switch"
-              class="privacy-input"
-              :checked="includeSensitive"
-              :aria-checked="includeSensitive"
-              aria-label="显示人像作品（已脱敏）"
-              @change="onToggleSensitive"
-            />
-            <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
-            <span class="switch-text">显示人像作品（已脱敏）</span>
-            <svg v-if="authReady && !isAuthed" class="lock" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <rect x="5" y="10.5" width="14" height="9" rx="2" stroke="currentColor" stroke-width="1.8" />
-              <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" stroke="currentColor" stroke-width="1.8" />
-            </svg>
-          </label>
-          <p class="privacy-hint">人像作品默认隐藏，展示的是脱敏图；原图仅作者与管理员可见。</p>
+          <div class="filter-selects">
+            <label class="select-wrap">
+              <span class="sr-only">校区</span>
+              <select v-model="campus" class="filter-select" @change="applyFilters">
+                <option value="">全部校区</option>
+                <option v-for="item in CAMPUSES" :key="item" :value="item">{{ item }}</option>
+              </select>
+              <svg class="select-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </label>
+
+            <label class="select-wrap">
+              <span class="sr-only">分类</span>
+              <select v-model="category" class="filter-select" @change="applyFilters">
+                <option value="">全部分类</option>
+                <option v-for="item in CATEGORY_OPTIONS" :key="item.value" :value="item.value">
+                  {{ item.label }}
+                </option>
+              </select>
+              <svg class="select-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </label>
+          </div>
+
+          <div class="privacy-row">
+            <label class="privacy-switch">
+              <input
+                type="checkbox"
+                role="switch"
+                class="privacy-input"
+                :checked="openOnly"
+                :aria-checked="openOnly"
+                aria-label="仅看开源 CC 许可作品"
+                @change="onToggleOpenOnly"
+              />
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
+              <span class="switch-text">仅看开源 CC 作品</span>
+            </label>
+            <label class="privacy-switch" :class="{ 'is-locked': !isAuthed }">
+              <input
+                type="checkbox"
+                role="switch"
+                class="privacy-input"
+                :checked="includeSensitive"
+                :aria-checked="includeSensitive"
+                aria-label="显示人像作品（已脱敏）"
+                @change="onToggleSensitive"
+              />
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
+              <span class="switch-text">显示人像作品（已脱敏）</span>
+              <svg v-if="authReady && !isAuthed" class="lock" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="5" y="10.5" width="14" height="9" rx="2" stroke="currentColor" stroke-width="1.8" />
+                <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" stroke="currentColor" stroke-width="1.8" />
+              </svg>
+            </label>
+            <p class="privacy-hint">开启后将在全部作品中展示人像，是否脱敏取决于你的查看权限。</p>
+          </div>
+          <PictureKeywordsRail v-if="moreOpen" />
         </div>
       </div>
-    </div>
-
-    <!-- 画面关键词：来自公开热门标签，点击跳到检索页（失败/为空时静默隐藏） -->
-    <div class="wrap keywords-wrap">
-      <PictureKeywordsRail />
     </div>
 
     <!-- 结果 -->
@@ -192,7 +182,7 @@
 
       <div v-if="error && items.length > 0" class="more-error" role="status">
         <span>加载更多失败，请稍后重试。</span>
-        <button class="btn btn--ghost" type="button" @click="loadMore">重试</button>
+        <button class="btn btn--ghost" type="button" @click="loadPage()">重试</button>
       </div>
 
       <div v-if="!initialLoading && done && items.length > 0" class="results-end">
@@ -200,6 +190,7 @@
         <button class="btn btn--ghost" type="button" @click="backToTop">回到顶部 ↑</button>
       </div>
 
+      <button v-if="manualPaging && !done && !loading && !error" class="btn btn--ghost" @click="loadMore">加载更多</button>
       <div ref="sentinel" class="sentinel" aria-hidden="true" />
     </section>
   </div>
@@ -211,13 +202,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { fetchPublicPhotos, type PublicPhoto } from '../api/public'
 import { useAuthStore } from '../stores/auth'
-import {
-  EIGHT_VIEWS,
-  SEASONS,
-  currentSeason,
-  currentTerm,
-  nextBloom,
-} from '../constants/public'
+import { EIGHT_VIEWS, SEASONS } from '../constants/public'
 import EmptyState from '../components/public/EmptyState.vue'
 import PictureKeywordsRail from '../components/explore/PictureKeywordsRail.vue'
 import MasonryGrid from '../components/public/MasonryGrid.vue'
@@ -251,13 +236,8 @@ const PERIOD_OPTIONS = [
 ] as const
 type PeriodKey = (typeof PERIOD_OPTIONS)[number]['key']
 
-/* ---------- 「此刻」来自真实节气 ---------- */
-const nowTerm = currentTerm()
-const nowSeason = currentSeason()
-const upcomingBloom = nextBloom()
-const nextBloomInfo = { text: `${upcomingBloom.month}月${upcomingBloom.ten}的${upcomingBloom.name}` }
-
-/* ---------- 筛选状态 ---------- */
+const moreOpen = ref(false)
+const scope = ref<'campus' | 'all'>('campus')
 const season = ref('')
 const campus = ref('')
 const category = ref('')
@@ -281,9 +261,23 @@ const landscapeName = computed(
   () => EIGHT_VIEWS.find((view) => view.node === landscape.value)?.name || landscape.value,
 )
 
-const filtersActive = computed(() =>
-  Boolean(season.value || campus.value || category.value || landscape.value || period.value || openOnly.value),
-)
+function clearSensitive() {
+  includeSensitive.value = false
+  storeSensitive(false)
+}
+
+const extraFilters = computed(() => [
+  { key: 'campus', label: campus.value, clear: () => { campus.value = '' } },
+  { key: 'category', label: CATEGORY_OPTIONS.find(c => c.value === category.value)?.label, clear: () => { category.value = '' } },
+  { key: 'landscape', label: landscapeName.value, clear: () => { landscape.value = '' } },
+  { key: 'period', label: PERIOD_OPTIONS.find(p => p.key === period.value)?.label, clear: () => { period.value = '' } },
+  { key: 'open', label: openOnly.value && '开源 CC', clear: () => { openOnly.value = false } },
+  { key: 'portrait', label: includeSensitive.value && '含人像', clear: clearSensitive },
+].filter(chip => chip.label))
+const appliedFilters = computed(() => season.value
+  ? [{ key: 'season', label: season.value, clear: () => { season.value = '' } }, ...extraFilters.value]
+  : extraFilters.value)
+const filtersActive = computed(() => appliedFilters.value.length > 0)
 
 /** 只选了光线时段或时段组合结果为空时，给更贴切的解释文案 */
 const periodEmpty = computed(() => Boolean(period.value))
@@ -309,6 +303,7 @@ function sortParams(): { sort_by: 'created_at' | 'views' | 'published_at'; sort_
 function baseQuery() {
   const { sort_by, sort_order } = sortParams()
   return {
+    scope: scope.value,
     season: season.value || undefined,
     campus: campus.value || undefined,
     category: category.value || undefined,
@@ -321,12 +316,13 @@ function baseQuery() {
   }
 }
 
+const manualPaging = typeof IntersectionObserver === 'undefined'
 const sentinel = ref<HTMLElement | null>(null)
 let observer: IntersectionObserver | null = null
 
 function observeSentinel() {
   observer?.disconnect()
-  if (!sentinel.value) return
+  if (!sentinel.value || typeof IntersectionObserver === 'undefined') return
   observer = new IntersectionObserver(
     (entries) => {
       if (entries.some((entry) => entry.isIntersecting)) void loadMore()
@@ -336,9 +332,15 @@ function observeSentinel() {
   observer.observe(sentinel.value)
 }
 
+let requestSeq = 0
+let activeRequest: AbortController | undefined
+
 async function loadPage(reset = false) {
-  if (loading.value) return
-  if (!reset && (done.value || Boolean(error.value))) return
+  if (!reset && (loading.value || done.value)) return
+  const seq = ++requestSeq
+  activeRequest?.abort()
+  const controller = new AbortController()
+  activeRequest = controller
 
   loading.value = true
   if (reset) {
@@ -353,18 +355,22 @@ async function loadPage(reset = false) {
       ...baseQuery(),
       skip: reset ? 0 : items.value.length,
       limit: PAGE_SIZE,
-    })
+    }, controller.signal)
+    if (seq !== requestSeq) return
     items.value = reset ? page.items : [...items.value, ...page.items]
     total.value = page.total
     error.value = ''
     await nextTick()
-    observeSentinel()
+    if (seq === requestSeq) observeSentinel()
   } catch (cause) {
+    if (seq !== requestSeq || controller.signal.aborted) return
     error.value = '网络或服务暂时不可用，请稍后再试。'
     console.warn('[explore] 作品加载失败', cause)
   } finally {
-    loading.value = false
-    initialLoading.value = false
+    if (seq === requestSeq) {
+      loading.value = false
+      initialLoading.value = false
+    }
   }
 }
 
@@ -378,7 +384,8 @@ function reload() {
 
 /* ---------- URL 同步：筛选变化写回 query，支持分享/回退 ---------- */
 function syncQuery() {
-  const query: Record<string, string> = {}
+  const query: Record<string, string> = { scope: scope.value }
+  if (openOnly.value) query.open_only = 'true'
   if (season.value) query.season = season.value
   if (campus.value) query.campus = campus.value
   if (category.value) query.category = category.value
@@ -388,8 +395,10 @@ function syncQuery() {
   void router.replace({ path: '/explore', query })
 }
 
-function clearLandscape() {
-  landscape.value = ''
+function setScope(next: 'campus' | 'all') {
+  if (next === scope.value) return
+  scope.value = next
+  if (next === 'campus') clearSensitive()
   applyFilters()
 }
 
@@ -423,6 +432,7 @@ function resetFilters() {
   landscape.value = ''
   period.value = ''
   openOnly.value = false
+  clearSensitive()
   sort.value = 'new'
   applyFilters()
 }
@@ -447,7 +457,11 @@ function applyQuery(): boolean {
     ? nextSortRaw
     : 'new') as SortKey
 
+  const nextScope = includeSensitive.value || route.query.scope === 'all' ? 'all' : 'campus'
+  const nextOpen = route.query.open_only === 'true'
   const same =
+    scope.value === nextScope &&
+    openOnly.value === nextOpen &&
     season.value === nextSeason &&
     campus.value === nextCampus &&
     category.value === nextCategory &&
@@ -455,6 +469,8 @@ function applyQuery(): boolean {
     period.value === nextPeriod &&
     sort.value === nextSort
 
+  scope.value = nextScope
+  openOnly.value = nextOpen
   season.value = SEASONS.some((item) => item.label === nextSeason) ? nextSeason : ''
   campus.value = CAMPUSES.includes(nextCampus) ? nextCampus : ''
   category.value = CATEGORY_OPTIONS.some((item) => item.value === nextCategory)
@@ -513,6 +529,7 @@ function onToggleSensitive(event: Event) {
     return
   }
   includeSensitive.value = true
+  scope.value = 'all'
   storeSensitive(true)
   applyFilters()
 }
@@ -537,10 +554,14 @@ function syncSensitiveWithAuth() {
   if (pending) {
     includeSensitive.value = true
     storeSensitive(true)
-    void loadPage(true)
+    scope.value = 'all'
+    applyFilters()
   } else if (!includeSensitive.value) {
     includeSensitive.value = readStoredSensitive()
-    if (includeSensitive.value) void loadPage(true)
+    if (includeSensitive.value) {
+      scope.value = 'all'
+      applyFilters()
+    }
   }
 }
 
@@ -611,11 +632,14 @@ onMounted(async () => {
     }
   }
   applyQuery()
+  if (includeSensitive.value && route.query.scope !== 'all') syncQuery()
   await loadPage(true)
   restoreScrollAfterLoad()
 })
 
 onBeforeUnmount(() => {
+  requestSeq++
+  activeRequest?.abort()
   saveScroll()
   observer?.disconnect()
   observer = null
@@ -625,19 +649,18 @@ onBeforeUnmount(() => {
 <style scoped>
 /* ---------- 页头 ---------- */
 .explore-head {
-  padding-block: clamp(36px, 4.6vw, 64px) clamp(24px, 3vw, 36px);
+  padding-block: 20px 16px;
 }
 
 .head-row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 18px;
-  margin-top: 10px;
 }
 
 .explore-title {
   font-family: var(--display);
-  font-size: clamp(56px, 7vw, 84px);
+  font-size: clamp(36px, 4vw, 52px);
   letter-spacing: 0.02em;
   line-height: 1;
 }
@@ -648,31 +671,28 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.explore-desc {
-  max-width: 36em;
-  margin-top: 14px;
-  color: var(--muted);
-  font-size: var(--fs-sm);
-  line-height: 1.85;
-}
-
-.explore-now {
+.scope-switch, .quick-tools, .applied, .extra-panel {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-  color: var(--faint);
-  font-size: var(--fs-xs);
+  gap: 10px;
 }
-
-.now-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--sakura);
-  box-shadow: 0 0 0 4px rgba(232, 98, 140, 0.14);
+.scope-switch {
+  border-radius: var(--r-pill);
+  padding: 4px;
+  background: var(--sakura-mist);
+  gap: 0;
 }
+.scope-switch button {
+  border-radius: inherit;
+  padding: 10px 14px;
+  color: var(--muted);
+  font-weight: 600;
+  cursor: pointer;
+}
+.scope-switch [aria-pressed="true"] { background: var(--sakura-deep); color: white; }
+.applied, .extra-panel { flex-basis: 100%; }
+.extra-panel { gap: 14px 20px; border-top: 1px solid var(--line); padding-top: 10px; }
 
 /* ---------- 筛选栏：吸顶 + 不透明底，避免花哨玻璃 ---------- */
 .filter-bar {
@@ -882,7 +902,7 @@ onBeforeUnmount(() => {
 
 /* ---------- 结果 ---------- */
 .results {
-  padding-block: clamp(24px, 3.4vw, 44px) var(--section-gap);
+  padding-block: 20px var(--section-gap);
 }
 
 .results-state {
@@ -996,6 +1016,7 @@ onBeforeUnmount(() => {
 }
 
 .privacy-switch {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 9px;

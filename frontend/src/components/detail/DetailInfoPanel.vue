@@ -209,6 +209,7 @@
         <button
           type="button"
           class="btn-tool"
+          v-if="detail.status === 'approved' && detail.privacyLevel === 'normal'"
           title="生成摄影边框 / 北化明信片"
           aria-label="生成摄影边框或明信片"
           @click="$emit('open-frame-studio')"
@@ -226,15 +227,12 @@
           <n-icon :component="AlbumsOutline" :size="16" />
           <span>收入专辑</span>
         </button>
-        <button type="button" class="btn-tool" title="分享作品" aria-label="分享作品" @click="share">
-          <n-icon :component="ShareSocialOutline" :size="16" />
-          <span>分享作品</span>
-        </button>
         <button type="button" class="btn-tool" title="复制作品信息" aria-label="复制作品信息" @click="copyCitation">
           <n-icon :component="CopyOutline" :size="16" />
           <span>复制信息</span>
         </button>
       </div>
+      <ShareActions v-if="detail.status === 'approved' && detail.privacyLevel === 'normal'" :target="photoTarget(detail)" />
     </div>
 
     <PaletteKitCard
@@ -364,6 +362,9 @@
 </template>
 
 <script setup lang="ts">
+import ShareActions from '../share/ShareActions.vue'
+import { photoTarget } from '../../share/templates'
+import { buildCleanCanonicalUrl } from '../../share/links'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NIcon, useMessage } from 'naive-ui'
 import { onClickOutside } from '@vueuse/core'
@@ -383,7 +384,6 @@ import {
   LockClosedOutline,
   OpenOutline,
   PersonCircleOutline,
-  ShareSocialOutline,
   ShieldCheckmarkOutline,
   SparklesOutline,
   ThumbsUp,
@@ -562,7 +562,7 @@ const downloadOptions = computed<DownloadOption[]>(() => {
 
 // ── 分享 / 复制 ─────────────────────────────────────────
 function pageUrl(): string {
-  return window.location.href
+  return buildCleanCanonicalUrl('photo', props.detail.id)
 }
 
 async function writeClipboard(text: string): Promise<boolean> {
@@ -589,28 +589,13 @@ async function writeClipboard(text: string): Promise<boolean> {
   }
 }
 
-async function share() {
-  const shareData = { title: props.detail.title, text: `${props.detail.title} — ${props.detail.author}`, url: pageUrl() }
-  if (typeof navigator.share === 'function') {
-    try {
-      await navigator.share(shareData)
-      return
-    } catch {
-      // 用户取消分享，继续降级到复制链接
-    }
-  }
-  const ok = await writeClipboard(pageUrl())
-  if (ok) message.success('作品链接已复制')
-  else message.warning('复制失败，请手动复制地址栏链接')
-}
-
 async function copyCitation() {
   const lic = props.detail.license
   const licPart = lic ? ` · 协议：${lic.shortName}${lic.url ? ` (${lic.url})` : ''}` : ''
   const citation = `《${props.detail.title}》 作者：${props.detail.author}${licPart} · ${pageUrl()}`
   const ok = await writeClipboard(citation)
   if (ok) message.success('作品引用信息已复制')
-  else message.warning('复制失败，请手动复制地址栏链接')
+  else message.info(pageUrl())
 }
 
 onBeforeUnmount(() => {

@@ -421,6 +421,33 @@ def _request_payload(
     return f"{base}/chat/completions", body
 
 
+_http_client: httpx.AsyncClient | None = None
+_http_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    """每个 worker 复用连接，跨事件循环时不再操作旧 loop 的 socket。"""
+    global _http_client, _http_loop
+    loop = asyncio.get_running_loop()
+    if _http_loop is not loop or _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(
+            limits=httpx.Limits(
+                max_connections=16, max_keepalive_connections=6, keepalive_expiry=30
+            )
+        )
+        _http_loop = loop
+    return _http_client
+
+
+async def close_http_client() -> None:
+    """在所属 worker 的事件循环停止前释放共享连接池。"""
+    global _http_client, _http_loop
+    if _http_client is not None and _http_loop is asyncio.get_running_loop():
+        client = _http_client
+        _http_client = _http_loop = None
+        await client.aclose()
+
+
 async def _post_once(
     target: _Target,
     messages: list[dict[str, Any]],
@@ -437,10 +464,11 @@ async def _post_once(
         headers.setdefault("Authorization", f"Bearer {target.api_key}")
 
     try:
-        # HTTPX 负责真实 socket 超时；外层硬截止同时约束自定义 transport 与客户端关闭。
+        # HTTPX 负责真实 socket 超时；外层硬截止同时约束自定义 transport 和连接池等待。
         async with asyncio.timeout(timeout_seconds):
-            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds)) as client:
-                response = await client.post(url, json=payload, headers=headers)
+            response = await _get_http_client().post(
+                url, json=payload, headers=headers, timeout=timeout_seconds
+            )
     except (httpx.TimeoutException, httpx.TransportError, TimeoutError) as exc:
         raise _RetryableError(f"transport error: {exc.__class__.__name__}") from None
 

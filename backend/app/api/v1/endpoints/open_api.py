@@ -3,14 +3,16 @@
 - 公开只读、无需登录、按 IP 限流；
 - 仅返回 ``status=approved`` 且非人像敏感（``privacy_level != 'sensitive'``）的作品；
 - 默认仅返回开源 CC 协议作品（``CC0 / CC-BY-4.0 / CC-BY-SA-4.0``），如库内尚无标注 CC 的
-  作品且调用方传 ``allow_unlicensed_fallback=true``，可回退公开非敏感作品便于初期预览；
+  作品且调用方传 ``allow_fallback=true``，可回退公开非敏感作品便于初期预览；
 - 绝不暴露学号、真实姓名、完整 EXIF 或 GPS。
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import random
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -25,7 +27,7 @@ from app.models.photo import Photo
 from app.models.user import User
 from app.services.licenses import OPEN_LICENSE_CODES, license_detail
 from app.services.light_of_day import PERIOD_HOUR_RANGES, normalize_period
-from app.services.spectrum import PALETTE_BY_KEY, spectrum_meta
+from app.services.spectrum import PALETTE_BY_KEY
 
 router = APIRouter()
 settings = get_settings()
@@ -36,26 +38,6 @@ _HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 def _site_base() -> str:
     return (settings.SITE_BASE_URL or "https://buct-sakura.cn").rstrip("/")
-
-
-def _matches_aspect(photo: Photo, aspect: Optional[str]) -> bool:
-    if not aspect or not photo.width or not photo.height:
-        return True
-    ratio = photo.width / photo.height
-    if aspect == "landscape":
-        return ratio >= 1.15
-    if aspect == "portrait":
-        return ratio <= 0.88
-    if aspect == "square":
-        return 0.88 < ratio < 1.15
-    return True
-
-
-def _matches_palette(photo: Photo, palette: Optional[str]) -> bool:
-    if not palette:
-        return True
-    meta = spectrum_meta(photo)
-    return bool(meta and meta.get("palette") == palette)
 
 
 def _build_svg_card(
@@ -105,6 +87,7 @@ async def get_random_open_work(
     aspect: Optional[Literal["landscape", "portrait", "square"]] = Query(None, description="构图比例"),
     palette: Optional[str] = Query(None, description="主色调：pink/gold/green/blue/ink"),
     format: Literal["json", "redirect", "svg"] = Query("json", description="返回格式"),
+    cadence: Literal["random", "daily"] = "random",
     only_open: bool = Query(True, description="仅选取开源 CC 协议作品（CC0 / CC-BY / CC-BY-SA）"),
     allow_fallback: bool = Query(False, description="无开源标注作品时是否允许回退普通公开非敏感作品"),
     db: AsyncSession = Depends(get_db),
@@ -133,26 +116,40 @@ async def get_random_open_work(
                 base_filters.append(Photo.captured_at.is_not(None))
                 base_filters.append(or_(hour_expr >= start, hour_expr < end))
 
-    async def _fetch_candidates(require_open: bool) -> list[Photo]:
-        stmt = select(Photo).where(*base_filters)
-        if require_open:
-            stmt = stmt.where(Photo.license.in_(list(OPEN_LICENSE_CODES)))
-        stmt = stmt.order_by(Photo.created_at.desc()).limit(300)
-        rows = list((await db.execute(stmt)).scalars().all())
-        return [
-            p for p in rows if _matches_aspect(p, aspect) and _matches_palette(p, palette)
-        ]
+    if palette:
+        base_filters.append(Photo.exif_data["_spectrum"]["palette"].as_string() == palette)
+    if aspect:
+        ratio = Photo.width / func.nullif(Photo.height, 0)
+        base_filters.append({
+            "landscape": ratio >= 1.15,
+            "portrait": ratio <= 0.88,
+            "square": (ratio > 0.88) & (ratio < 1.15),
+        }[aspect])
 
-    candidates = await _fetch_candidates(require_open=only_open)
-    if not candidates and only_open and allow_fallback:
-        candidates = await _fetch_candidates(require_open=False)
-    if not candidates:
+    # 先在 SQL 中筛选，仅传回候选 ID。选定后再次检查公开性与协议。
+    filters = list(base_filters)
+    if only_open:
+        filters.append(Photo.license.in_(OPEN_LICENSE_CODES))
+    candidates = select(Photo.id).order_by(Photo.created_at.desc(), Photo.id).limit(300)
+    ids = list(await db.scalars(candidates.where(*filters)))
+    if not ids and only_open and allow_fallback:
+        filters = base_filters
+        ids = list(await db.scalars(candidates.where(*filters)))
+    if not ids:
         raise HTTPException(
             status_code=404,
             detail="暂无符合条件的开源作品，可尝试放宽筛选或使用 allow_fallback=true",
         )
 
-    photo = random.choice(candidates)
+    if cadence == "daily":
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        # 按日期和 ID 排名，新作加入不会让整个候选序列移位。
+        chosen = max(ids, key=lambda pid: hashlib.sha256(f"{today}:{pid}".encode()).digest())
+    else:
+        chosen = random.choice(ids)
+    photo = await db.scalar(select(Photo).where(Photo.id == chosen, *filters))
+    if photo is None:
+        raise HTTPException(404, "作品已不可用")
     user_row = (
         await db.execute(
             select(User.username, User.display_name, User.buct_verified).where(
@@ -161,7 +158,7 @@ async def get_random_open_work(
         )
     ).first()
     username = user_row[0] if user_row else None
-    display_name = (user_row[1] if user_row else None) or photo.author or username or "北化创作者"
+    display_name = (user_row[1] if user_row else None) or username or "北化创作者"
     buct_verified = bool(user_row[2]) if user_row else False
 
     site = _site_base()
@@ -171,7 +168,8 @@ async def get_random_open_work(
     lic = license_detail(photo.license)
     lic_short = lic["short_name"] if lic else "保留所有权利"
     lic_url = lic["url"] if lic else ""
-    palette_colors = list(photo.palette_colors) if isinstance(photo.palette_colors, list) else []
+    colors = photo.palette_colors if isinstance(photo.palette_colors, list) else []
+    palette_colors = [c for c in colors if isinstance(c, str) and _HEX_COLOR.fullmatch(c)][:5]
 
     if format == "redirect":
         return RedirectResponse(
@@ -184,7 +182,7 @@ async def get_random_open_work(
         svg = _build_svg_card(
             title=photo.title or "校园光影",
             author=display_name,
-            license_label=lic_short,
+            license_label=lic_short + (" · AI 生成" if photo.is_aigc else ""),
             palette_colors=palette_colors,
             site_url=site,
         )
@@ -205,14 +203,17 @@ async def get_random_open_work(
         else None
     )
     attribution = (
-        f"《{photo.title or '未命名作品'}》 by {display_name} · {lic_short}"
+        f"《{photo.title or '未命名作品'}》 · 作者：{display_name} · {lic_short}"
         + (f" ({lic_url})" if lic_url else "")
+        + (" · AI 生成" if photo.is_aigc else "")
         + f" · 视觉百花 {page_url}"
     )
     return {
         "id": photo.id,
         "title": photo.title or "未命名作品",
         "author": display_name,
+        "is_aigc": bool(photo.is_aigc),
+        "aigc_label": (photo.aigc_label or "AI 生成") if photo.is_aigc else None,
         "author_username": username,
         "author_buct_verified": buct_verified,
         "license": photo.license,

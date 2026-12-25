@@ -57,6 +57,7 @@
             </span>
           </p>
           <p v-if="detail.description" class="cl-desc">{{ detail.description }}</p>
+          <ShareActions :target="collectionTarget(detail)" />
         </header>
 
         <figure v-if="cover" class="cl-cover" :style="coverStyle">
@@ -126,6 +127,8 @@
 </template>
 
 <script setup lang="ts">
+import ShareActions from '../components/share/ShareActions.vue'
+import { collectionTarget } from '../share/templates'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NIcon } from 'naive-ui'

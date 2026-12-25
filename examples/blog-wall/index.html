@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>北化每日一景 · 视觉百花</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; min-height: 100svh; display: grid; place-items: center; color: #382c31;
+      background: linear-gradient(140deg,#fcf7f0,var(--wash,#fce1ec)); font: 15px/1.6 system-ui }
+    figure { margin: 4vw; width: min(92vw,1024px); background: #fff; padding: clamp(14px,3vw,36px);
+      box-shadow: 0 20px 60px #5926381c; border-radius: 12px }
+    header,footer { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px }
+    header { margin-bottom: 18px; color: #974157; font-size: 13px; letter-spacing: .14em }
+    img { width: 100%; max-height: 63vh; object-fit: contain; vertical-align: middle }
+    h1 { margin: 16px 0 6px; font-size: clamp(22px,3vw,34px); font-family: serif }
+    a { color: inherit; text-underline-offset: 4px }
+    #colors { display: flex; overflow: hidden; border-radius: 6px }
+    i { width: clamp(32px,5vw,62px); height: 26px }
+  </style>
+</head>
+<body>
+  <figure>
+    <header><b>北化每日一景</b><a href="https://buct-sakura.cn/">视觉百花 · SAKURA GALLERY</a></header>
+    <img hidden alt="">
+    <figcaption>
+      <h1><a id="work">正在加载今日校园…</a></h1>
+      <footer>
+        <div><span id="author"></span> <a id="license"></a></div>
+        <div id="colors" aria-label="作品色板"></div>
+      </footer>
+    </figcaption>
+  </figure>
+  <script type="module">
+    const title = document.getElementById('work')
+    const photo = document.querySelector('img')
+    const api = 'https://buct-sakura.cn/api/v1/open/random?format=json&cadence=daily'
+    try {
+      const response = await fetch(api, { credentials: 'omit' })
+      const data = await response.json()
+      if (!response.ok || !['CC0', 'CC-BY-4.0', 'CC-BY-SA-4.0'].includes(data.license)) throw Error()
+      const source = new URL(data.image_url, api)
+      if (source.origin !== new URL(api).origin) throw Error()
+      title.href = 'https://buct-sakura.cn/photo/' + encodeURIComponent(data.id)
+      title.textContent = (data.is_aigc ? 'AI 生成 · ' : '') + data.title
+      document.getElementById('author').textContent = data.author + '  /  '
+      const license = document.getElementById('license')
+      license.textContent = data.license_name
+      if (data.license_url?.startsWith('https://creativecommons.org/')) license.href = data.license_url
+      photo.src = source.href
+      photo.alt = data.title
+      await photo.decode()
+      photo.hidden = false
+      const colors = (data.palette_colors || []).filter(c => /^#[a-f0-9]{6}$/i.test(c)).slice(0, 5)
+      if (colors.length < 5) colors.push(...['#e39fb4','#f7dbe1','#eed5cb','#bdcdd6','#596978'].slice(colors.length))
+      document.body.style.setProperty('--wash', colors[0] + '70')
+      for (const color of colors) {
+        const chip = document.createElement('i')
+        chip.style.backgroundColor = color
+        chip.title = color
+        document.getElementById('colors').append(chip)
+      }
+    } catch {
+      title.textContent = '今日作品暂不可用，去视觉百花看看'
+      title.href = 'https://buct-sakura.cn/'
+    }
+  </script>
+</body>
+</html>

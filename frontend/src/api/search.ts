@@ -157,6 +157,7 @@ export interface SearchWork {
 }
 
 export interface AgentSearchResult {
+  label?: string
   works: SearchWork[]
   total: number
   queryTimeMs: number
@@ -417,6 +418,7 @@ export function normalizeSearchResponse(raw: unknown): AgentSearchResult {
 
   return {
     works,
+    label: firstString(root.label) || undefined,
     total: firstNumber(root.total, root.total_count) ?? works.length,
     queryTimeMs: firstNumber(root.query_time_ms, root.queryTimeMs, root.elapsed_ms, root.took_ms) ?? 0,
     searchMode: firstString(root.search_mode, root.mode, root.searchMode) || 'agent',
@@ -467,8 +469,9 @@ function buildSearchParams(params: Record<string, unknown>, history?: readonly s
  * Agent / 快速检索。
  * 不吞错误：调用方需要区分超时、网络、5xx 等状态并展示降级提示。
  */
-export async function searchWorks(params: WorkSearchParams): Promise<AgentSearchResult> {
+export async function searchWorks(params: WorkSearchParams, signal?: AbortSignal): Promise<AgentSearchResult> {
   const raw = await request.get<unknown>('/api/v1/search', {
+    signal,
     timeout: 60000,
     params: buildSearchParams(
       {
@@ -688,6 +691,7 @@ export interface StreamAgentSearchOptions {
   limit?: number
   offset?: number
   signal?: AbortSignal
+  onPreview?: (payload: AgentSearchResult) => void
   onStep?: (step: StreamSearchStep) => void
 }
 
@@ -773,22 +777,34 @@ export async function streamAgentSearch(
         resultCount: firstNumber(parsed.result_count),
         latencyMs: firstNumber(parsed.latency_ms),
       })
+    } else if (eventName === 'preview' && !finalResult) {
+      options.onPreview?.(normalizeSearchResponse(parsed))
     } else if (eventName === 'results') {
       finalResult = normalizeSearchResponse(parsed)
     }
   }
 
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const parts = buffer.split(/\r?\n\r?\n/)
-    buffer = parts.pop() || ''
-    for (const part of parts) {
-      if (part.trim()) consumeBlock(part)
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      options.signal?.throwIfAborted()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const parts = buffer.split(/\r?\n\r?\n/)
+      buffer = parts.pop() || ''
+      for (const part of parts) {
+        options.signal?.throwIfAborted()
+        if (part.trim()) consumeBlock(part)
+      }
     }
+    buffer += decoder.decode()
+    if (buffer.trim()) consumeBlock(buffer)
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
   }
-  if (buffer.trim()) consumeBlock(buffer)
   if (!finalResult) {
     throw new Error('流式检索未返回结果')
   }

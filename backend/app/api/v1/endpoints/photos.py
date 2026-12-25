@@ -448,6 +448,9 @@ async def serialize_photo(
     if free_tags is None:
         free_tags = _photo_free_tags(await photo_crud.get_photo_tags(db, photo.id))
     photo_dict = _photo_common_dict(photo, redact=redact)
+    # 上传文件名与原图存储路径可能含私人信息。公开端只需稳定的作品编号。
+    photo_dict["filename"] = f"{photo.id}{_MIME_SUFFIX.get(photo.mime_type, '')}"
+    photo_dict["original_path"] = ""
     photo_dict["exif_data"] = _sanitize_public_exif(photo.exif_data)
     photo_dict["tags"] = free_tags
     photo_dict["free_tags"] = free_tags
@@ -464,10 +467,7 @@ async def serialize_photo(
         photo_dict["uploader_buct_verified"] = verified
     else:
         photo_dict["uploader_buct_verified"] = bool(uploader_buct_verified)
-    photo_dict["author"] = (
-        (photo.author or "").strip() or (uploader_display_name or "").strip()
-        or uploader_username or _parse_photo_author(photo.description)
-    )
+    photo_dict["author"] = (uploader_display_name or "").strip() or uploader_username or "视觉百花创作者"
     # AI 画面描述：脱敏视角（匿名看 sensitive 作品）不返回，避免描述泄漏人物特征
     caption = None if redact else _internal_exif(photo, "_ai_caption")
     photo_dict["ai_caption"] = caption[:300] if isinstance(caption, str) else None
@@ -522,8 +522,11 @@ async def serialize_photo_admin(
     return PhotoResponse(**photo_dict)
 
 
-async def serialize_photos_admin(db: AsyncSession, photos: List[Photo]) -> List[PhotoResponse]:
-    tags_map = await photo_crud.get_tags_for_photos(db, [photo.id for photo in photos])
+async def serialize_photos_admin(
+    db: AsyncSession, photos: List[Photo], *, tags_map: dict[str, list[str]] | None = None
+) -> List[PhotoResponse]:
+    if tags_map is None:
+        tags_map = await photo_crud.get_tags_for_photos(db, [photo.id for photo in photos])
     return [
         await serialize_photo_admin(db, photo, free_tags=tags_map.get(str(photo.id), []))
         for photo in photos
@@ -604,8 +607,9 @@ async def batch_set_my_photos_license(
 
 @router.get("/public", response_model=PhotoListResponse)
 async def list_public_photos(
-    skip: int = 0,
-    limit: int = 20,
+    scope: Literal["all", "campus", "picks"] = Query(default="all"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1),
     season: Optional[str] = None,
     category: Optional[str] = None,
     campus: Optional[str] = None,
@@ -715,6 +719,7 @@ async def list_public_photos(
         search=search,
         tag=tag,
         kind=kind,
+        scope=scope,
         exclude_categories=["Portrait"] if should_filter_portrait else None,
         exclude_sensitive=kind == "aigc" or not show_sensitive,
         require_redacted_sensitive=(
@@ -778,15 +783,28 @@ async def get_public_photo(
     return await serialize_photo(db, photo)
 
 
-def _media_cache_control(photo: Photo) -> str:
-    """含人像隐私分级作品绝不标 public，防任何中间层误缓存。"""
-    if photo.privacy_level == "sensitive":
-        return "private, max-age=0, must-revalidate"
-    return "public, max-age=31536000, immutable"
+_PRIVATE_MEDIA = "private, no-store"
+
+
+def _media_response(request: Request, photo: Photo, path: str) -> Response:
+    # 默认私有；只有实际返回本地公开衍生图时才允许长缓存。
+    # hybrid 下同一端点可能回退到冷存储，不能仅凭 URL 猜测是否签名跳转。
+    response = get_storage().build_media_response(path, cache_control=_PRIVATE_MEDIA)
+    if (
+        response.status_code == 200
+        and path != photo.original_path
+        and photo.status == "approved"
+        and photo.privacy_level == "normal"
+        and "authorization" not in request.headers
+        and "access_token" not in request.query_params
+    ):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return response
 
 
 @router.get("/{photo_id}/image/original")
 async def get_photo_image(
+    request: Request,
     photo_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user_for_media),
@@ -802,13 +820,12 @@ async def get_photo_image(
             status_code=403,
             detail="该作品含可识别人像，原图仅作者本人与管理员可查看",
         )
-    return get_storage().build_media_response(
-        photo.original_path, cache_control=_media_cache_control(photo)
-    )
+    return _media_response(request, photo, photo.original_path)
 
 
 @router.get("/{photo_id}/image/thumbnail")
 async def get_photo_thumbnail(
+    request: Request,
     photo_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user_for_media),
@@ -819,20 +836,20 @@ async def get_photo_thumbnail(
         raise HTTPException(status_code=404, detail="Photo not found")
     await _assert_photo_access(db, photo, current_user, portrait_visibility)
     _assert_sensitive_viewer(photo, current_user)
-    cc = _media_cache_control(photo)
     # 人像隐私：非作者/非审核员只给脱敏缩略图（缺脱敏图则拒绝，不泄露原图）
     if privacy.should_redact_for_viewer(photo, current_user):
         redacted = photo.redacted_thumb_path or photo.redacted_path
         if not redacted:
             raise HTTPException(status_code=404, detail="该作品的脱敏图暂不可用")
-        return get_storage().build_media_response(redacted, cache_control=cc)
+        return _media_response(request, photo, redacted)
     # Fall back to original if no thumbnail exists
     path = photo.thumb_path or photo.original_path
-    return get_storage().build_media_response(path, cache_control=cc)
+    return _media_response(request, photo, path)
 
 
 @router.get("/{photo_id}/image/compressed")
 async def get_photo_compressed(
+    request: Request,
     photo_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user_for_media),
@@ -843,19 +860,19 @@ async def get_photo_compressed(
         raise HTTPException(status_code=404, detail="Photo not found")
     await _assert_photo_access(db, photo, current_user, portrait_visibility)
     _assert_sensitive_viewer(photo, current_user)
-    cc = _media_cache_control(photo)
     if privacy.should_redact_for_viewer(photo, current_user):
         redacted = photo.redacted_path
         if not redacted:
             raise HTTPException(status_code=404, detail="该作品的脱敏图暂不可用")
-        return get_storage().build_media_response(redacted, cache_control=cc)
+        return _media_response(request, photo, redacted)
     # Fall back to original if no compressed version exists
     path = photo.compressed_path or photo.original_path
-    return get_storage().build_media_response(path, cache_control=cc)
+    return _media_response(request, photo, path)
 
 
 @router.get("/{photo_id}/image/variant/{size}")
 async def get_photo_variant(
+    request: Request,
     photo_id: str,
     size: str,
     fmt: str = Query("webp", alias="format", pattern="^(webp|jpeg|jpg)$"),
@@ -874,22 +891,20 @@ async def get_photo_variant(
     await _assert_photo_access(db, photo, current_user, portrait_visibility)
     _assert_sensitive_viewer(photo, current_user)
 
-    storage = get_storage()
-    cc = _media_cache_control(photo)
     if privacy.should_redact_for_viewer(photo, current_user):
         redacted = photo.redacted_path
         if not redacted:
             raise HTTPException(status_code=404, detail="该作品的脱敏图暂不可用")
-        return storage.build_media_response(redacted, cache_control=cc)
+        return _media_response(request, photo, redacted)
     meta = _variant_meta(photo)
     if size.isdigit() and size in meta:
         ext = "webp" if fmt == "webp" else "jpg"
-        return storage.build_media_response(f"variants/{photo.id}_{size}.{ext}", cache_control=cc)
+        return _media_response(request, photo, f"variants/{photo.id}_{size}.{ext}")
 
     # 老图兜底链：保证 200，不 404 打断页面渲染
     for fallback in (photo.thumb_path, photo.compressed_path, photo.original_path):
         if fallback:
-            return storage.build_media_response(fallback, cache_control=cc)
+            return _media_response(request, photo, fallback)
     raise HTTPException(status_code=404, detail="Media file not found")
 
 
@@ -918,11 +933,10 @@ async def _aigc_download_response(db: AsyncSession, photo: Photo) -> Response:
     creator = None
     if creator_row is not None:
         creator = creator_row.display_name or creator_row.username
-    packet = build_xmp_packet(photo, creator=creator).encode("utf-8")
-    filename = photo.filename or f"{photo.id}"
-    stem = Path(filename).stem or photo.id
+    packet = build_xmp_packet(photo, creator=creator or "视觉百花创作者").encode("utf-8")
+    stem = photo.id
     headers: Dict[str, str] = {
-        "Cache-Control": "private, max-age=0, must-revalidate",
+        "Cache-Control": _PRIVATE_MEDIA,
         "X-AIGC-Label": "AIGC",
         "X-AIGC-Work-Id": str(photo.id),
     }
@@ -958,7 +972,7 @@ async def _aigc_download_response(db: AsyncSession, photo: Photo) -> Response:
         headers["X-AIGC-Implicit-Label"] = "unsupported-format"
     # 扩展名与 media_type 都按真实字节判断（上传时声明的 mime 可能是错的，
     # 例如浏览器把 PNG 报成 image/jpeg）
-    suffix = _MIME_SUFFIX.get(actual_mime or "") or Path(filename).suffix or ".jpg"
+    suffix = _MIME_SUFFIX.get(actual_mime or "") or ".jpg"
     download_name = f"{stem}{suffix}"
     ascii_name = f"{photo.id}{suffix}"
     headers["Content-Disposition"] = (
@@ -1011,7 +1025,10 @@ async def download_photo(
         logger.warning("downloads increment failed for photo=%s", photo.id)
     if photo.is_aigc:
         return await _aigc_download_response(db, photo)
-    return get_storage().build_media_response(photo.original_path, download_name=photo.filename)
+    return get_storage().build_media_response(
+        photo.original_path, download_name=f"{photo.id}{_MIME_SUFFIX.get(photo.mime_type, '')}",
+        cache_control=_PRIVATE_MEDIA,
+    )
 
 
 @router.post("/preflight", response_model=UploadPreflightResponse)

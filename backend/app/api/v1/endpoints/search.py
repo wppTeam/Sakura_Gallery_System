@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -35,7 +36,7 @@ from app.models.search_trace import AgentSearchTrace
 from app.models.user import User
 from app.models.tag import PhotoTag, Tag
 from app.services import lexical_search
-from app.services.agent_search import run_agent_search
+from app.services.agent_search import run_agent_search, tool_agent
 from app.services.agent_search.tool_agent import stream_tool_agent_search
 from app.services.agent_search.types import AgentSearchResult
 from app.services.lexical_search import FacetResult, SearchHit
@@ -273,7 +274,7 @@ def _to_result_item(hit: SearchHit) -> SearchPhotoResult:
         matched_fields=list(hit.matched_fields or []),
         match_reason=hit.match_reason,
         title=hit.title,
-        filename=hit.filename,
+        filename=None,
         author=hit.author,
         thumb_url=thumb_url,
         thumb_webp_url=thumb_webp_url,
@@ -345,7 +346,7 @@ def _visual_result_item(
         matched_fields=["visual"],
         match_reason="；".join(hit.reasons) or None,
         title=photo.title,
-        filename=photo.filename,
+        filename=None,
         author=photo.author,
         thumb_url=direct_media_url(photo.thumb_path, content_type="image/jpeg")
         or f"/api/v1/photos/{photo.id}/image/thumbnail",
@@ -570,6 +571,7 @@ async def search_agent_stream(
 
     SSE 事件流：
     - ``event: step``    —— 工具调用进度（planner / lexical_search / vector_search / visual_similar / visual_hybrid）
+    - ``event: preview`` —— 首批词法命中（可选）
     - ``event: results`` —— 完整检索响应（结构与 GET /api/v1/search 同构）
     - ``event: done``    —— 流结束标记
     """
@@ -649,6 +651,7 @@ async def search_agent_stream(
     session_factory = asynccontextmanager(request.app.dependency_overrides.get(get_db, get_db))
 
     async def event_generator():
+        started = time.perf_counter()
         try:
             async for ev in stream_tool_agent_search(
                 session_factory,
@@ -660,11 +663,18 @@ async def search_agent_stream(
                 limit=limit,
                 offset=offset,
             ):
-                if ev["event"] == "results":
+                if ev["event"] in ("preview", "results"):
                     d = ev["data"]
                     hits = d.get("hits") or []
-                    async with session_factory() as db:
-                        await _fill_authors(db, hits)
+                    # 作者补全也计入预览及总预算；慢查询时保留已经命中的作品。
+                    budget = 0.95 if ev["event"] == "preview" else tool_agent.TOOL_AGENT_TOTAL_BUDGET_SECONDS
+                    remaining = started + budget - time.perf_counter()
+                    if hits and remaining > 0:
+                        try:
+                            async with asyncio.timeout(remaining), session_factory() as db:
+                                await _fill_authors(db, hits)
+                        except TimeoutError:
+                            logger.info("search author lookup timed out")
                     facets_obj = d.get("facets")
                     intent_obj = d.get("intent")
                     resp_payload = SearchResponse(
@@ -685,7 +695,9 @@ async def search_agent_stream(
                         ),
                         facets=_facets_model(facets_obj) if facets_obj is not None else None,
                     ).model_dump(mode="json")
-                    yield _sse("results", resp_payload)
+                    if ev["event"] == "preview":
+                        resp_payload["label"] = d["label"]
+                    yield _sse(ev["event"], resp_payload)
                 else:
                     yield _sse(ev["event"], ev["data"])
         except Exception as exc:  # noqa: BLE001

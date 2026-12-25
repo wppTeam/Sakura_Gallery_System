@@ -62,10 +62,7 @@
 
         <div class="cr-toolbar">
           <p class="cr-toolbar-note">共 {{ worksTotal.toLocaleString('zh-CN') }} 件公开作品</p>
-          <button type="button" class="cr-share" @click="shareProfile">
-            <n-icon :component="ShareSocialOutline" :size="14" />
-            分享主页
-          </button>
+          <ShareActions :target="creatorTarget(profile, works)" />
         </div>
 
         <section class="cr-works" aria-labelledby="cr-works-title">
@@ -165,10 +162,13 @@
 </template>
 
 <script setup lang="ts">
+import ShareActions from '../components/share/ShareActions.vue'
+import { creatorTarget } from '../share/templates'
+import { buildCleanCanonicalUrl } from '../share/links'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NIcon, useMessage } from 'naive-ui'
-import { ArrowBackOutline, ShareSocialOutline } from '@vicons/ionicons5'
+import { ArrowBackOutline } from '@vicons/ionicons5'
 import {
   CreatorRequestError,
   fetchCreator,
@@ -431,16 +431,6 @@ function clearFilters() {
   void reloadWorks()
 }
 
-async function shareProfile() {
-  const url = window.location.href
-  try {
-    await navigator.clipboard.writeText(url)
-    message.success('主页链接已复制，去分享吧')
-  } catch {
-    message.info(url)
-  }
-}
-
 function setMeta(property: string, content: string) {
   let tag = document.head.querySelector<HTMLMetaElement>(`meta[property="${property}"]`)
   if (!tag) {
@@ -457,7 +447,7 @@ function applyOpenGraph(profile: CreatorProfile) {
   setMeta('og:title', title)
   setMeta('og:description', description)
   setMeta('og:type', 'profile')
-  setMeta('og:url', window.location.href)
+  setMeta('og:url', buildCleanCanonicalUrl('creator', profile.username))
   if (profile.avatarUrl) setMeta('og:image', new URL(profile.avatarUrl, window.location.origin).href)
 }
 
@@ -557,31 +547,6 @@ watch(
   font-size: var(--fs-sm);
 }
 
-.cr-share {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 16px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  color: var(--sakura-deep);
-  font: inherit;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.cr-share:hover {
-  border-color: var(--sakura-deep);
-}
-
-.cr-share:focus-visible {
-  outline: 3px solid var(--sakura-deep);
-  outline-offset: 2px;
-}
-
 .cr-filters {
   display: flex;
   flex-direction: column;
@@ -638,10 +603,6 @@ watch(
 
 @media (pointer: coarse) {
   .cr-chip {
-    min-height: 44px;
-  }
-
-  .cr-share {
     min-height: 44px;
   }
 }

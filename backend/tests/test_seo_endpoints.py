@@ -152,7 +152,7 @@ def test_share_photo_page_has_og_tags(seo_env: TestClient):
     assert '<meta property="og:title" content="公开作品">' in body
     assert (
         '<meta property="og:image" '
-        'content="https://example.test/api/v1/photos/11111111-1111-1111-1111-111111111111/image/compressed">'
+        'content="https://example.test/share-images/photo/11111111-1111-1111-1111-111111111111/'
     ) in body
     assert '<meta property="og:url" content="https://example.test/photo/11111111-1111-1111-1111-111111111111">' in body
     assert '<meta name="twitter:card" content="summary_large_image">' in body
@@ -177,7 +177,7 @@ def test_share_collection_page(seo_env: TestClient):
     assert '<meta property="og:title" content="公开专题">' in body
     assert (
         '<meta property="og:image" '
-        'content="https://example.test/api/v1/photos/11111111-1111-1111-1111-111111111111/image/compressed">'
+        'content="https://example.test/share-images/collection/seo-published/'
     ) in body
     assert "/collections/seo-published" in body
 

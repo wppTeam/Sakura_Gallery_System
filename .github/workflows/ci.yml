@@ -86,4 +86,8 @@ jobs:
           npm run test:admin-media
           npm run test:upload
           npm run test:core
+          npm run test:perf-ux
+          npm run test:share
           npm run build
+          test -s dist/fonts/zcool.css
+          test -s dist/share-entry.js

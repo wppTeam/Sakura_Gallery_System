@@ -19,6 +19,7 @@ import {
   type SearchFacets,
   type SearchMode,
   type SearchWork,
+  type StreamAgentSearchOptions,
   type StreamSearchStep,
   type VisualSearchResponse,
 } from '../api/search'
@@ -303,6 +304,58 @@ function describeError(raw: unknown): { message: string; kind: 'error' | 'timeou
   return { message: '检索失败，请稍后重试。', kind: 'error' }
 }
 
+const detailsOpen = ref(false)
+const streamNotice = ref('')
+
+function showResults(response: AgentSearchResult) {
+  // ResultMasonry 以作品 ID 为 key，保留预览中命中的卡片，按最终顺序更新。
+  const existing = new Map(works.value.map(work => [work.id, work]))
+  const next = new Map<string, SearchWork>()
+  for (const work of response.works) {
+    const previous = existing.get(work.id)
+    next.set(work.id, previous ? Object.assign(previous, work) : work)
+  }
+  result.value = response
+  works.value = [...next.values()]
+  total.value = response.total
+  if (hasFacetItems(response.facets)) facets.value = response.facets
+}
+
+async function streamWithPreview(seq: number, options: StreamAgentSearchOptions) {
+  try {
+    return await streamAgentSearch({
+      ...options,
+      onPreview: preview => {
+        if (seq !== searchSeq || options.signal?.aborted || !preview.works.length) return
+        showResults(preview)
+      },
+      onStep: step => {
+        if (seq !== searchSeq || options.signal?.aborted) return
+        const next = [...liveSteps.value]
+        const idx = next.findIndex(s => s.tool === step.tool && s.status === 'running')
+        if (idx >= 0) next[idx] = step
+        else next.push(step)
+        liveSteps.value = next.slice(-6)
+      },
+    })
+  } catch (error) {
+    if (seq !== searchSeq || options.signal?.aborted || (error as Error)?.name === 'AbortError') return
+    if (works.value.length) {
+      streamNotice.value = 'AI 精排暂时不可用，已保留首批作品。'
+      return
+    }
+    if (!options.q.trim()) throw error
+    streamNotice.value = options.image ? '图文检索暂时不可用，以下为文字快速检索结果。' : '已切换至快速检索。'
+    return searchWorks({
+      ...options.filters,
+      q: options.q,
+      mode: 'fast',
+      limit: PAGE_SIZE,
+      offset: 0,
+    }, options.signal)
+  }
+}
+
 async function performSearch() {
   const query = q.value.trim()
   if (!query) {
@@ -325,6 +378,8 @@ async function performSearch() {
   loadingMore.value = false
   error.value = ''
   fallbackDismissed.value = false
+  detailsOpen.value = false
+  streamNotice.value = ''
   liveSteps.value = []
   works.value = []
   total.value = 0
@@ -335,7 +390,7 @@ async function performSearch() {
   closeSuggestions()
 
   try {
-    let response: AgentSearchResult
+    let response: AgentSearchResult | undefined
     if (mode.value === 'agent' && !ignoreInferredFilters.value) {
       const controller = new AbortController()
       streamAbortController = controller
@@ -344,36 +399,15 @@ async function performSearch() {
       for (const [k, v] of Object.entries(rawFilters)) {
         if (typeof v === 'string' && v) cleanFilters[k] = v
       }
-      try {
-        response = await streamAgentSearch({
-          q: query,
-          filters: cleanFilters,
-          history: agentHistory(),
-          previousResults: previousSnapshot,
-          limit: PAGE_SIZE,
-          offset: 0,
-          signal: controller.signal,
-          onStep: (step) => {
-            if (seq !== searchSeq) return
-            const next = [...liveSteps.value]
-            const idx = next.findIndex((s) => s.tool === step.tool && s.status === 'running')
-            if (idx >= 0) next[idx] = step
-            else next.push(step)
-            liveSteps.value = next.slice(-6)
-          },
-        })
-      } catch (streamErr) {
-        if (controller.signal.aborted || seq !== searchSeq) return
-        // SSE 流失败时无缝回退 GET /api/v1/search
-        response = await searchWorks({
-          q: query,
-          mode: mode.value,
-          limit: PAGE_SIZE,
-          offset: 0,
-          ...facetParams(),
-          history: agentHistory(),
-        })
-      }
+      response = await streamWithPreview(seq, {
+        q: query,
+        filters: cleanFilters,
+        history: agentHistory(),
+        previousResults: previousSnapshot,
+        limit: PAGE_SIZE,
+        offset: 0,
+        signal: controller.signal,
+      })
     } else {
       response = await searchWorks({
         q: query,
@@ -384,11 +418,8 @@ async function performSearch() {
         history: agentHistory(),
       })
     }
-    if (seq !== searchSeq) return
-    result.value = response
-    works.value = response.works
-    total.value = response.total
-    if (hasFacetItems(response.facets)) facets.value = response.facets
+    if (seq !== searchSeq || !response) return
+    showResults(response)
     if (!response.works.length && !response.total) void loadEmptySuggestions(query)
   } catch (raw) {
     if (seq !== searchSeq) return
@@ -405,6 +436,8 @@ async function performSearch() {
 
 function resetToIdle() {
   searchSeq += 1
+  streamAbortController?.abort()
+  streamAbortController = null
   contextHistory.value = []
   ignoreInferredFilters.value = false
   visualResult.value = null
@@ -472,22 +505,25 @@ function retryAgent() {
 }
 
 async function loadEmptySuggestions(query: string) {
+  const seq = searchSeq
   let list: string[] = []
   try {
     list = await getSearchSuggestions(query)
   } catch {
     list = []
   }
+  if (seq !== searchSeq) return
   const cleaned = list.filter((item) => item && item.trim()).slice(0, 6)
   // 建议接口没命中时给一组通用换词方向，保证空态始终可执行
   emptySuggestions.value = cleaned.length ? cleaned : IDLE_SUGGESTIONS
 }
 
 async function loadFacets() {
+  const seq = searchSeq
   facetsLoading.value = true
   try {
     const data = await getSearchFacets({ q: q.value || undefined })
-    if (hasFacetItems(data)) facets.value = data
+    if (seq === searchSeq && hasFacetItems(data)) facets.value = data
   } catch {
     // facet 只是辅助筛选，失败时静默降级为不显示
   } finally {
@@ -758,6 +794,10 @@ function openImageSearch() {
 }
 
 function onImageResult(response: VisualSearchResponse) {
+  searchSeq++
+  streamAbortController?.abort()
+  loading.value = false
+  loadingMore.value = false
   hybridImageSummary.value = null
   visualResult.value = response
   imagePanelOpen.value = false
@@ -786,6 +826,8 @@ async function onHybridImageSearch(payload: HybridImageSearchPayload) {
   loadingMore.value = false
   error.value = ''
   fallbackDismissed.value = false
+  detailsOpen.value = false
+  streamNotice.value = ''
   liveSteps.value = []
   works.value = []
   total.value = 0
@@ -794,26 +836,15 @@ async function onHybridImageSearch(payload: HybridImageSearchPayload) {
   searched.value = true
 
   try {
-    const response = await streamAgentSearch({
+    const response = await streamWithPreview(seq, {
       q: payload.query,
       image: payload.file,
       limit: PAGE_SIZE,
       offset: 0,
       signal: controller.signal,
-      onStep: (step) => {
-        if (seq !== searchSeq) return
-        const next = [...liveSteps.value]
-        const idx = next.findIndex((s) => s.tool === step.tool && s.status === 'running')
-        if (idx >= 0) next[idx] = step
-        else next.push(step)
-        liveSteps.value = next.slice(-6)
-      },
     })
-    if (seq !== searchSeq) return
-    result.value = response
-    works.value = response.works
-    total.value = response.total
-    if (hasFacetItems(response.facets)) facets.value = response.facets
+    if (seq !== searchSeq || !response) return
+    showResults(response)
   } catch (raw) {
     if (controller.signal.aborted || seq !== searchSeq) return
     const described = describeError(raw)
@@ -848,6 +879,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  searchSeq++
+  streamAbortController?.abort()
   window.removeEventListener('keydown', onGlobalKeydown)
 })
 </script>
@@ -855,7 +888,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="search-page">
     <div class="search-shell">
-      <header class="search-hero">
+      <header class="search-hero" :class="{ compact: works.length || visualResult }">
         <p class="search-eyebrow">
           <n-icon :component="SparklesOutline" :size="13" />
           Agent 检索 · 视觉百花
@@ -971,8 +1004,12 @@ onBeforeUnmount(() => {
         @clear="clearFilters"
       />
 
+      <button v-if="result && !loading && !visualResult && works.length" type="button" class="explain-toggle"
+        :aria-expanded="detailsOpen" @click="detailsOpen = !detailsOpen">
+        {{ detailsOpen ? '收起检索说明 ↑' : '查看检索说明 ↓' }}
+      </button>
       <SearchStepsTimeline
-        v-if="result && !loading && !visualResult"
+        v-if="result && !loading && !visualResult && (detailsOpen || !works.length)"
         :result="result"
         :can-retry-agent="canRetryAgent"
         :can-clear-filters="canClearSearchFilters"
@@ -1043,6 +1080,8 @@ onBeforeUnmount(() => {
         <div v-if="!visualResult && (loading || (searched && works.length))" class="results-head">
           <div class="results-summary" role="status">
             <span class="results-count">{{ totalText }}</span>
+            <span v-if="loading && works.length" class="preview-notice">{{ result?.label || '已先找到一批作品，AI 正在为你深度精排…' }}</span>
+            <span v-else-if="streamNotice && !error" class="results-meta">{{ streamNotice }}</span>
             <span v-if="result && !loading" class="results-meta">{{ resultMeta }}</span>
           </div>
           <button v-if="canClearSearchFilters" type="button" class="results-clear" @click="clearFilters">
@@ -1050,7 +1089,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div v-if="loading && mode === 'agent' && liveSteps.length && !visualResult" class="live-steps-bar" role="status">
+        <div v-if="loading && !works.length && mode === 'agent' && liveSteps.length && !visualResult" class="live-steps-bar" role="status">
           <div class="live-steps-list">
             <span
               v-for="(step, idx) in liveSteps"
@@ -1168,6 +1207,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.compact .search-eyebrow, .compact .search-lead, .compact .mode-option small { display: none; }
+.search-hero.compact { padding-block: 12px; gap: 10px; }
+.compact .search-title { font-size: 24px; margin: 0; }
+.explain-toggle, .preview-notice { color: var(--sakura-deep); font-size: var(--fs-sm); }
+.explain-toggle { cursor: pointer; padding: 8px 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .preview-notice { animation: breathe 1.7s ease-in-out infinite alternate; }
+  @keyframes breathe { to { opacity: .6; } }
+}
 /* 智能总结文案铺满卡片宽度，避免被 SearchStepsTimeline 的 --measure(24em) 挤在左侧窄栏 */
 :deep(.agent-process) {
   width: 100%;

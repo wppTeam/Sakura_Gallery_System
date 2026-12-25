@@ -31,6 +31,8 @@ from app.api.v1.endpoints import (
     creators,
     profile,
     search,
+    share,
+    share_stats,
     stats,
     tagging_tasks,
     tags,
@@ -89,6 +91,8 @@ api_router.include_router(community.creator_community_router, prefix="/creators"
 
 # 开源随机一图 API & 公开统计
 api_router.include_router(open_api.router, prefix="/open", tags=["Open API"])
+api_router.include_router(share.router, prefix="/share", tags=["分享"])
+api_router.include_router(share_stats.router, tags=["分享统计"])
 
 # AI 摄影小助教（按需点评 + 缓存）
 api_router.include_router(photo_coach.router, prefix="", tags=["AI 摄影小助教"])

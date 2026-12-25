@@ -45,6 +45,7 @@ from app.services.moderation_worker import (
     process_pending_reviews,
 )
 from app.services.notification import notify_user
+from app.services.search_index import refresh_search_document
 
 logger = logging.getLogger(__name__)
 
@@ -336,6 +337,8 @@ async def get_moderation_queue(
         None, alias="status", description="review 状态筛选：queued/running/completed/failed"
     ),
     tier: Optional[str] = Query(None, description="建议级别筛选：L0/L1/L2"),
+    actionable: bool = False,
+    privacy_level: Optional[Literal["normal", "sensitive"]] = None,
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
@@ -343,6 +346,12 @@ async def get_moderation_queue(
 ):
     """按 review.created_at 倒序返回每张照片的最新审核记录。"""
     base = _queue_base()
+    if actionable or privacy_level:
+        base = base.join(Photo, Photo.id == ModerationReview.photo_id)
+    if actionable:
+        base = base.where(ModerationReview.final_decision.is_(None), Photo.status == "pending")
+    if privacy_level:
+        base = base.where(func.coalesce(Photo.privacy_level, "normal") == privacy_level)
     if status_filter:
         base = base.where(ModerationReview.status == status_filter)
     if tier:
@@ -352,7 +361,7 @@ async def get_moderation_queue(
         await db.execute(select(func.count()).select_from(base.subquery()))
     ).scalar_one()
     stmt = (
-        base.order_by(ModerationReview.created_at.desc())
+        base.order_by(ModerationReview.created_at.desc(), ModerationReview.id.desc())
         .offset(offset)
         .limit(min(limit, 100))
     )
@@ -761,6 +770,7 @@ async def _apply_decision(
     if decision == "approve":
         photo.status = "approved"
         photo.published_at = photo.published_at or datetime.utcnow()
+        await refresh_search_document(db, photo)
     elif decision == "reject":
         photo.status = "rejected"
     # hold：照片保持 pending，等待上传者补充材料或下一轮复审

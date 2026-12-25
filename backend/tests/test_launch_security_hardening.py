@@ -178,6 +178,10 @@ def test_challenge_membership_audit_visibility_and_promotion(env):
     def submit():
         return client.post(public + "/submit", headers=headers(env), json={"photo_id": pid})
     assert submit().is_success
+    assert client.post(url, headers=admin).status_code == 400
+    assert transaction(env, lambda db: db.get(Photo, pid)).status == "pending"
+    assert client.post(f"/api/v1/admin/moderation/{pid}/decision", headers=admin,
+                       json={"decision": "approve"}).is_success
     assert client.post(url, headers=admin).is_success
     async def hide(db):
         p = await db.get(Photo, pid)

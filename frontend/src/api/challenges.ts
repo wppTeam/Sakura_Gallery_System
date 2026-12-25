@@ -2,6 +2,7 @@
  * v1.4 B5：主题征集与社区精选评审 API 客户端。
  */
 import request from './index'
+import { trackShare } from '../share/attribution'
 
 export type ChallengePhase = 'upcoming' | 'active' | 'ended'
 
@@ -49,9 +50,10 @@ export async function fetchChallenges(): Promise<{ items: ChallengeSummary[]; to
 export async function fetchChallengeDetail(
   slug: string,
   sort: 'popular' | 'newest' = 'popular',
+  skip = 0,
 ): Promise<ChallengeDetail> {
   return await request.get<ChallengeDetail>(`/api/v1/challenges/${encodeURIComponent(slug)}`, {
-    params: { sort },
+    params: { sort, skip, limit: 20 },
   })
 }
 
@@ -59,9 +61,11 @@ export async function submitPhotoToChallenge(
   slug: string,
   photoId: string,
 ): Promise<{ ok: boolean; added: boolean; message: string }> {
-  return await request.post(`/api/v1/challenges/${encodeURIComponent(slug)}/submit`, {
+  const result = await request.post<{ ok: boolean; added: boolean; message: string }>(`/api/v1/challenges/${encodeURIComponent(slug)}/submit`, {
     photo_id: photoId,
   })
+  if (result.added) trackShare('challenge_submit', 'challenge')
+  return result
 }
 
 export async function createAdminChallenge(payload: {

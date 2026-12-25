@@ -1043,7 +1043,7 @@ WITH scored AS (
 paged AS (
     SELECT id, raw_score, published_at, created_at
     FROM scored
-    ORDER BY raw_score DESC, published_at DESC NULLS LAST, created_at DESC
+    ORDER BY raw_score DESC, published_at DESC NULLS LAST, created_at DESC, id ASC
     LIMIT :limit OFFSET :offset
 )
 SELECT p.id, p.filename, p.title, p.author, p.width, p.height,
@@ -1051,7 +1051,7 @@ SELECT p.id, p.filename, p.title, p.author, p.width, p.height,
        p.is_aigc, p.aigc_label, paged.raw_score{detail_columns}
 FROM paged
 JOIN photos p ON p.id = paged.id
-ORDER BY paged.raw_score DESC, paged.published_at DESC NULLS LAST, paged.created_at DESC
+ORDER BY paged.raw_score DESC, paged.published_at DESC NULLS LAST, paged.created_at DESC, paged.id ASC
 """
 
 
@@ -1078,7 +1078,7 @@ WITH scored AS (
 paged AS (
     SELECT id, raw_score, published_at, created_at
     FROM scored
-    ORDER BY raw_score DESC, COALESCE(published_at, created_at) DESC
+    ORDER BY raw_score DESC, COALESCE(published_at, created_at) DESC, id ASC
     LIMIT :limit OFFSET :offset
 )
 SELECT p.id, p.filename, p.title, p.author, p.width, p.height,
@@ -1086,7 +1086,7 @@ SELECT p.id, p.filename, p.title, p.author, p.width, p.height,
        p.is_aigc, p.aigc_label, paged.raw_score{detail_columns}
 FROM paged
 JOIN photos p ON p.id = paged.id
-ORDER BY paged.raw_score DESC, COALESCE(paged.published_at, paged.created_at) DESC
+ORDER BY paged.raw_score DESC, COALESCE(paged.published_at, paged.created_at) DESC, paged.id ASC
 """
 
 

@@ -14,6 +14,7 @@
       </div>
 
       <div class="fs-controls">
+        <button class="btn btn--ghost" type="button" @click="studio = true">切换至宣传图工坊</button>
         <div class="fs-group">
           <span class="fs-label">画框风格</span>
           <div class="fs-presets">
@@ -47,7 +48,7 @@
         </div>
 
         <p class="fs-note">
-          纯浏览器 Canvas 本地合成，不消耗服务器带宽；不会裁切原始摄影构图（壁纸模式除外）。
+          浏览器本地合成，所有预设均保留完整构图。
         </p>
 
         <div class="fs-actions">
@@ -71,9 +72,14 @@
       </div>
     </div>
   </n-modal>
+  <ShareStudioModal v-if="show && studio" :key="detail.id" :target="photoTarget(detail)" @close="studio = false" />
 </template>
 
 <script setup lang="ts">
+import { labelCanvas, readPublic, verifiedAssets, type CanvasLabel } from '../../share/assets'
+import { photoTarget } from '../../share/templates'
+import { downloadBlob, canvasBlob } from '../../share/links'
+import ShareStudioModal from '../share/ShareStudioModal.vue'
 import { nextTick, ref, watch } from 'vue'
 import { NModal, useMessage } from 'naive-ui'
 import type { WorkDetail } from './workDetail'
@@ -101,10 +107,12 @@ const showExif = ref(true)
 const showLicense = ref(true)
 const showPalette = ref(true)
 const rendering = ref(false)
+const studio = ref(false)
 const loadError = ref('')
 
 let loadedImage: HTMLImageElement | null = null
 let loadedSrc = ''
+let canvasLabel: CanvasLabel | undefined
 
 function exifSummary(): string {
   const parts: string[] = []
@@ -116,33 +124,45 @@ function exifSummary(): string {
   return parts.slice(0, 5).join('  ·  ')
 }
 
-function loadWorkImage(): Promise<HTMLImageElement> {
-  const src = props.detail.displayUrl || props.detail.thumbUrl
-  if (loadedImage && loadedSrc === src && loadedImage.complete && loadedImage.naturalWidth > 0) {
-    return Promise.resolve(loadedImage)
-  }
-  return new Promise((resolve, reject) => {
+async function loadWorkImage(signal: AbortSignal): Promise<HTMLImageElement> {
+  const { id } = props.detail
+  if (loadedImage && loadedSrc === id) return loadedImage
+  const { label } = await verifiedAssets(photoTarget(props.detail).works, signal, true)
+  const response = await readPublic(`/api/v1/photos/${encodeURIComponent(id)}/image/compressed`, signal)
+  const src = URL.createObjectURL(await response.blob())
+  try {
     const img = new Image()
-    img.crossOrigin = 'anonymous'
-    img.onload = () => {
-      loadedImage = img
-      loadedSrc = src
-      resolve(img)
-    }
-    img.onerror = () => reject(new Error('图片跨域或加载失败，请先下载原图后使用'))
     img.src = src
-  })
+    await img.decode()
+    signal.throwIfAborted()
+    canvasLabel = label
+    loadedImage = img
+    loadedSrc = id
+    return img
+  } finally {
+    URL.revokeObjectURL(src)
+  }
 }
 
-async function renderCanvas() {
+function markAI(ctx: CanvasRenderingContext2D) {
+  if (!props.detail.aigc && props.detail.kind !== 'aigc') return
+  ctx.fillStyle = '#ae2e55'
+  ctx.fillRect(10, 10, 118, 40)
+  ctx.fillStyle = '#fff'
+  ctx.font = '700 24px system-ui'
+  ctx.fillText('AI 生成', 24, 39)
+}
+
+async function renderCanvas(signal: AbortSignal) {
   if (!props.show) return
   await nextTick()
   const canvas = canvasRef.value
-  if (!canvas) return
+  if (!canvas || signal.aborted) return
   rendering.value = true
   loadError.value = ''
   try {
-    const img = await loadWorkImage()
+    const img = await loadWorkImage(signal)
+    signal.throwIfAborted()
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
@@ -160,8 +180,8 @@ async function renderCanvas() {
       canvas.height = h
       ctx.fillStyle = '#18151a'
       ctx.fillRect(0, 0, w, h)
-      // Cover crop centered for wallpaper
-      const coverScale = Math.max(w / nw, h / nh)
+      // Preserve the complete composition behind the desktop frame.
+      const coverScale = Math.min(w / nw, h / nh)
       const dw = nw * coverScale
       const dh = nh * coverScale
       ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh)
@@ -184,6 +204,7 @@ async function renderCanvas() {
         .filter(Boolean)
         .join('  ·  ')
       ctx.fillText(sub, 64, h - 46)
+      markAI(ctx)
       return
     }
 
@@ -256,23 +277,25 @@ async function renderCanvas() {
         ctx.stroke()
       })
     }
+    markAI(ctx)
   } catch (err: any) {
-    loadError.value = err?.message || '生成失败'
+    if (!signal.aborted) {
+      canvas.width = 0
+      loadError.value = err?.message || '生成失败'
+    }
   } finally {
-    rendering.value = false
+    if (!signal.aborted) rendering.value = false
   }
 }
 
-function exportImage(mime: 'image/jpeg' | 'image/png', ext: 'jpg' | 'png') {
+async function exportImage(mime: 'image/jpeg' | 'image/png', ext: 'jpg' | 'png') {
   const canvas = canvasRef.value
   if (!canvas) return
   try {
-    const url = canvas.toDataURL(mime, 0.94)
-    const link = document.createElement('a')
     const safeTitle = (props.detail.title || 'sakura-work').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40)
-    link.download = `${safeTitle}-${preset.value}.${ext}`
-    link.href = url
-    link.click()
+    const label = canvasLabel
+    const blob = await labelCanvas(await canvasBlob(canvas, mime), label)
+    downloadBlob(blob, `${safeTitle}-${preset.value}.${ext}`)
     message.success('已导出到本地')
   } catch {
     message.error('浏览器阻止了画布导出，请尝试直接下载原图')
@@ -281,8 +304,18 @@ function exportImage(mime: 'image/jpeg' | 'image/png', ext: 'jpg' | 'png') {
 
 watch(
   [() => props.show, preset, showExif, showLicense, showPalette, () => props.detail.id],
-  () => {
-    if (props.show) void renderCanvas()
+  (_, __, onCleanup) => {
+    if (props.show) {
+      const controller = new AbortController()
+      onCleanup(() => controller.abort())
+      void renderCanvas(controller.signal)
+    } else {
+      rendering.value = false
+      studio.value = false
+      canvasLabel = undefined
+      loadedImage = null
+      loadedSrc = ''
+    }
   },
 )
 </script>

@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed, reactive, watch } from 'vue'
+import { submitPhotoToChallenge } from '../api/challenges'
 import { preflightPhoto, uploadPhoto } from '../api/photo'
 import type { AigcUploadDeclaration, UploadPreflightResponse } from '../types/photo'
 import type { TaxonomyFacet } from '../api/taxonomy'
@@ -46,6 +47,11 @@ export interface FileItem {
     status: 'pending' | 'uploading' | 'success' | 'error'
     progress: number
     errorMsg?: string
+    photoId?: string
+    photoStatus?: string
+    challengeSlug?: string
+    challengeState?: 'joining' | 'joined' | 'failed'
+    challengeMessage?: string
     id: string
     metadata: PhotoMetadataForm
     tags: string[]
@@ -99,6 +105,10 @@ export const useUploadStore = defineStore('upload', () => {
             item.preflightResponse,
             taxonomyFacets,
         )
+        // 旧草稿可能只保存了 season，不能让预审的 taxonomy 结果覆盖作者已有的选择。
+        if (item.metadata.season && item.metadata.classifications.season === undefined) {
+            delete applied.metadata.classifications.season
+        }
         item.metadata = applied.metadata
         item.tags = applied.tags
     }
@@ -277,7 +287,7 @@ export const useUploadStore = defineStore('upload', () => {
         })
     }
 
-    async function runUpload(items: FileItem[], messageApi: any) {
+    async function runUpload(items: FileItem[], messageApi: any, challengeSlug?: string) {
         if (uploading.value || !aigcReady.value) return
         const queue = items.filter(canStartUpload)
         if (!queue.length) return
@@ -286,7 +296,7 @@ export const useUploadStore = defineStore('upload', () => {
         try {
             for (const item of queue) {
                 if (item.status === 'pending' && fileList.value.includes(item)) {
-                    await uploadSingleFile(item)
+                    await uploadSingleFile(item, challengeSlug)
                 }
             }
         } finally {
@@ -302,8 +312,8 @@ export const useUploadStore = defineStore('upload', () => {
         }
     }
 
-    async function startUpload(messageApi: any) {
-        await runUpload(fileList.value.filter(item => item.status === 'pending'), messageApi)
+    async function startUpload(messageApi: any, challengeSlug?: string) {
+        await runUpload(fileList.value.filter(item => item.status === 'pending'), messageApi, challengeSlug)
     }
 
     function toAigcPayload(): AigcUploadDeclaration {
@@ -330,7 +340,23 @@ export const useUploadStore = defineStore('upload', () => {
         },
     )
 
-    async function uploadSingleFile(item: FileItem) {
+    // 参赛失败只重试报名，不重新上传文件。
+    async function joinChallenge(item: FileItem) {
+        if (!item.photoId || !item.challengeSlug || item.challengeState === 'joining' || item.challengeState === 'joined') return
+        item.challengeState = 'joining'
+        item.challengeMessage = '正在加入征集…'
+        try {
+            const result = await submitPhotoToChallenge(item.challengeSlug, item.photoId)
+            item.challengeState = result.ok ? 'joined' : 'failed'
+            item.challengeMessage = result.message || (result.ok ? '已加入征集' : '参赛失败')
+        } catch (error) {
+            const detail = (error as { response?: { data?: { detail?: unknown } } }).response?.data?.detail
+            item.challengeState = 'failed'
+            item.challengeMessage = typeof detail === 'string' ? detail : '未能加入征集，请重试'
+        }
+    }
+
+    async function uploadSingleFile(item: FileItem, challengeSlug?: string) {
         item.status = 'uploading'
         item.progress = 0
         item.errorMsg = undefined
@@ -354,7 +380,7 @@ export const useUploadStore = defineStore('upload', () => {
             if (license.value) metadataToSend.license = license.value
             metadataToSend.aigc = toAigcPayload()
 
-            await uploadPhoto(item.file, metadataToSend, (progressEvent: any) => {
+            const receipt = await uploadPhoto(item.file, metadataToSend, (progressEvent: any) => {
                 if (progressEvent.total > 0) {
                     item.progress = Math.min(100, Math.round((progressEvent.loaded * 100) / progressEvent.total))
                 } else if (typeof progressEvent.progress === 'number') {
@@ -363,7 +389,11 @@ export const useUploadStore = defineStore('upload', () => {
             })
 
             item.progress = 100
+            item.photoId = ('photo_id' in receipt && typeof receipt.photo_id === 'string') ? receipt.photo_id : receipt.id
+            item.photoStatus = receipt.status
             item.status = 'success'
+            item.challengeSlug = challengeSlug
+            if (challengeSlug) await joinChallenge(item)
         } catch (error: any) {
             item.status = 'error'
             item.progress = 0
@@ -380,23 +410,23 @@ export const useUploadStore = defineStore('upload', () => {
         }
     }
 
-    async function retryUpload(index: number, messageApi?: any) {
+    async function retryUpload(index: number, messageApi?: any, challengeSlug?: string) {
         if (uploading.value) return
         const item = fileList.value[index]
         if (item?.status !== 'error') return
         item.status = 'pending'
         item.errorMsg = undefined
-        await runUpload([item], messageApi)
+        await runUpload([item], messageApi, challengeSlug)
     }
 
-    async function retryFailedUploads(messageApi: any) {
+    async function retryFailedUploads(messageApi: any, challengeSlug?: string) {
         if (uploading.value) return
         const failedItems = fileList.value.filter(item => item.status === 'error')
         failedItems.forEach(item => {
             item.status = 'pending'
             item.errorMsg = undefined
         })
-        await runUpload(failedItems, messageApi)
+        await runUpload(failedItems, messageApi, challengeSlug)
     }
 
     return {
@@ -419,6 +449,7 @@ export const useUploadStore = defineStore('upload', () => {
         removeFile,
         clearAll,
         startUpload,
+        joinChallenge,
         retryUpload,
         retryFailedUploads,
         retryPreflight,

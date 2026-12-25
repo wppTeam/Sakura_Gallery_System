@@ -12,6 +12,84 @@ import request, { encodeQueryParams } from './index'
 import type { Photo, PhotoListResponse, TaxonomyValue } from '../types/photo'
 import { getImageUrl, getPhotoDownloadUrl, getPhotoUrl } from '../utils/format'
 import { displayPhotoTitle } from '../utils/photoDisplay'
+import type { LightPeriodsResponse, SpectrumPalette } from './collections'
+
+// 仅合并匿名请求。每个调用方可独立取消，最后一个离开时才中止底层请求。
+interface Flight {
+  controller: AbortController
+  promise: Promise<unknown>
+  readers: number
+}
+const inFlight = new Map<string, Flight>()
+
+function sharedGet<T>(key: string, send: (signal?: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) return Promise.reject(signal.reason)
+  if (getAccessToken()) return send(signal)
+  let flight = inFlight.get(key)
+  if (!flight) {
+    const controller = new AbortController()
+    const promise = send(controller.signal).finally(() => {
+      if (inFlight.get(key)?.controller === controller) inFlight.delete(key)
+    })
+    flight = { controller, promise, readers: 0 }
+    inFlight.set(key, flight)
+  }
+  const current = flight
+  current.readers++
+  if (!signal) return current.promise as Promise<T>
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => {
+      if (--current.readers === 0 && inFlight.get(key) === current) {
+        inFlight.delete(key)
+        current.controller.abort()
+      }
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    ;(current.promise as Promise<T>).then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
+  })
+}
+
+function publicGet<T>(url: string, config: { params?: object; signal?: AbortSignal; silentNotFound?: boolean } = {}) {
+  const key = JSON.stringify([url, Object.entries(encodeQueryParams(config.params || {})).sort()])
+  return sharedGet(key, signal => request.get<T>(url, { ...config, signal }), config.signal)
+}
+
+interface CurationItem {
+  key: string
+  slug?: string
+  photo_count?: number
+  photos?: Photo[]
+  cover?: Photo
+  name?: string
+  hex?: string
+  description?: string
+  label?: string
+  time_range?: string
+  title?: string
+  subtitle?: string
+  intro?: string
+}
+
+export async function fetchLightOfDay(params: { scope?: 'campus' | 'all'; per_period?: number } = {}): Promise<LightPeriodsResponse> {
+  const raw = await publicGet<{ periods: CurationItem[]; total: number }>('/api/v1/collections/light', { params })
+  const periods = (raw.periods || []).map(item => ({
+    key: item.key, slug: item.slug || '', label: item.label || '', timeRange: item.time_range || '',
+    title: item.title || '', subtitle: item.subtitle || '', intro: item.intro || '',
+    photoCount: item.photo_count ?? item.photos?.length ?? 0, photos: (item.photos || []).map(toPublicPhoto),
+  }))
+  return { periods, total: raw.total ?? periods.reduce((n, item) => n + item.photoCount, 0) }
+}
+
+export async function fetchSpectrum(params: { per_band?: number } = {}) {
+  const raw = await publicGet<{ palettes: CurationItem[]; total: number }>('/api/v1/collections/spectrum', { params })
+  const palettes = (raw.palettes || []).map((item): SpectrumPalette & { photos: PublicPhoto[] } => ({
+    key: item.key, name: item.name || '', hex: item.hex || '#e8628c', description: item.description || '',
+    slug: item.slug || null, photoCount: item.photo_count ?? 0, cover: item.cover ? toPublicPhoto(item.cover) : null,
+    photos: (item.photos || []).slice(0, params.per_band).map(toPublicPhoto),
+  }))
+  return { palettes, total: raw.total ?? palettes.reduce((n, item) => n + item.photoCount, 0) }
+}
 
 /** 作品类型：后端 works 模型落地前只有 photo，AIGC 角标位预留 */
 export type WorkKind = 'photo' | 'aigc' | 'template'
@@ -85,6 +163,7 @@ export interface PublicPhoto {
 }
 
 export interface PublicPhotoQuery {
+  scope?: 'campus' | 'picks' | 'all'
   skip?: number
   limit?: number
   /** 明确的作品类型筛选；AIGC 频道使用 aigc */
@@ -270,7 +349,7 @@ export function toPublicPhoto(photo: Photo): PublicPhoto {
   return {
     id: photo.id,
     kind,
-    title: displayPhotoTitle(photo),
+    title: displayPhotoTitle(photo.filename ? photo : { ...photo, filename: '' }) || '未命名作品',
     author: resolveAuthorName(photo),
     width: knownRatio ? width : 0,
     height: knownRatio ? height : 0,
@@ -320,9 +399,10 @@ function cleanQuery(query: PublicPhotoQuery): Record<string, string | number> {
  * 公开作品列表。limit 后端硬上限 100。
  * 匿名访问只返回已发布（approved）作品。
  */
-export async function fetchPublicPhotos(query: PublicPhotoQuery = {}): Promise<PublicPhotoPage> {
-  const data = await request.get<PhotoListResponse>('/api/v1/photos/public', {
+export async function fetchPublicPhotos(query: PublicPhotoQuery = {}, signal?: AbortSignal): Promise<PublicPhotoPage> {
+  const data = await publicGet<PhotoListResponse>('/api/v1/photos/public', {
     params: cleanQuery(query),
+    signal,
   })
   return {
     items: (data.items || []).map(toPublicPhoto),
@@ -349,7 +429,7 @@ export interface SimilarPhoto {
  * 目标不存在/未公开 → 抛错，由调用方决定回退策略。
  */
 export async function fetchSimilarPhotos(photoId: string, limit = 8): Promise<SimilarPhoto[]> {
-  const data = await request.get<{ items?: unknown[]; total?: number }>(
+  const data = await publicGet<{ items?: unknown[]; total?: number }>(
     `/api/v1/photos/${encodeURIComponent(photoId)}/similar`,
     { params: { limit } },
   )
@@ -371,7 +451,7 @@ export async function fetchSimilarPhotos(photoId: string, limit = 8): Promise<Si
 
 /** 公开分类法（季节 / 校区 / 取景地 / 植物等筛选来源） */
 export async function fetchPublicTaxonomy(): Promise<PublicTaxonomyFacet[]> {
-  return request.get<PublicTaxonomyFacet[]>('/api/v1/taxonomy/public')
+  return publicGet<PublicTaxonomyFacet[]>('/api/v1/taxonomy/public')
 }
 
 /** 按 facet key 取节点列表，容错返回空数组 */
@@ -443,7 +523,7 @@ export async function fetchPhotoNeighbors(
 ): Promise<PhotoNeighbors | null> {
   if (!photoId) return null
   try {
-    const data = await request.get<Record<string, unknown>>(
+    const data = await publicGet<Record<string, unknown>>(
       `/api/v1/photos/${encodeURIComponent(photoId)}/neighbors`,
       {
         params: {
@@ -529,7 +609,7 @@ export interface PublicTagCount {
 export async function fetchPublicPopularTags(limit = 12): Promise<PublicTagCount[]> {
   const safeLimit = Math.min(Math.max(Math.trunc(limit) || 12, 1), 50)
   try {
-    const data = await request.get<{ items?: unknown[] }>('/api/v1/tags/public/popular', {
+    const data = await publicGet<{ items?: unknown[] }>('/api/v1/tags/public/popular', {
       params: { limit: safeLimit },
     })
     const rawItems = Array.isArray(data?.items) ? data.items : []
@@ -571,7 +651,11 @@ export class CreatorRequestError extends Error {
 
 const CREATOR_API_BASE = import.meta.env.VITE_API_BASE_URL || ''
 
-async function fetchCreatorJson<T>(path: string): Promise<T> {
+function fetchCreatorJson<T>(path: string): Promise<T> {
+  return sharedGet(path, () => loadCreatorJson<T>(path))
+}
+
+async function loadCreatorJson<T>(path: string): Promise<T> {
   let response: Response
   try {
     response = await fetch(`${CREATOR_API_BASE}${path}`, {
@@ -883,7 +967,7 @@ export async function fetchCreators(
 export async function fetchPublicPhotoRaw(photoId: string): Promise<Photo> {
   const id = encodeURIComponent(photoId)
   try {
-    return await request.get<Photo>(`/api/v1/photos/public/${id}`, { silentNotFound: true })
+    return await publicGet<Photo>(`/api/v1/photos/public/${id}`, { silentNotFound: true })
   } catch (error) {
     if ((error as { response?: { status?: number } }).response?.status !== 404 || !getAccessToken()) throw error
     return request.get<Photo>(`/api/v1/photos/${id}`)

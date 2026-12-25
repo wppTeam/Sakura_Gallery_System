@@ -28,14 +28,15 @@
             >
               投稿参与本期征集
             </n-button>
-            <RouterLink v-if="detail.phase === 'active'" to="/upload">
-              <n-button secondary size="large">上传新作品</n-button>
+            <RouterLink v-if="detail.phase === 'active'" :to="`/upload?challenge=${encodeURIComponent(slug)}`">
+              <n-button secondary size="large">上传新作参与</n-button>
             </RouterLink>
           </div>
         </header>
+        <ShareActions :target="challengeTarget(detail)" />
 
         <div class="cd-toolbar">
-          <span class="cd-count">共 {{ detail.entries.length }} 件公开参赛作品</span>
+          <span class="cd-count">共 {{ detail.entry_count }} 件公开参赛作品</span>
           <div class="cd-sorts" role="group" aria-label="排序方式">
             <button
               type="button"
@@ -88,6 +89,9 @@
             </div>
           </article>
         </div>
+        <div v-if="nextOffset < detail.entry_count" class="cd-state">
+          <n-button :loading="loadingMore" @click="load(true)">加载更多参赛作品</n-button>
+        </div>
       </template>
     </div>
 
@@ -104,7 +108,7 @@
       </div>
       <div v-else-if="!myWorks.length" style="padding: 12px 0; font-size: 13px; color: var(--muted)">
         <p style="margin: 0 0 12px">你还没有可投稿的作品，先去上传一张校园摄影或 AI 二创吧！</p>
-        <RouterLink to="/upload"><n-button type="primary" size="small">前往投稿</n-button></RouterLink>
+        <RouterLink :to="`/upload?challenge=${encodeURIComponent(slug)}`"><n-button type="primary" size="small">前往投稿</n-button></RouterLink>
       </div>
       <div v-else class="cd-pick-list">
         <button
@@ -125,6 +129,8 @@
 </template>
 
 <script setup lang="ts">
+import ShareActions from '../components/share/ShareActions.vue'
+import { challengeTarget } from '../share/templates'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
@@ -168,18 +174,33 @@ function resolveThumb(url: string): string {
   return getImageUrl(url)
 }
 
-async function load() {
-  if (!slug.value) return
-  loading.value = true
+const loadingMore = ref(false)
+const nextOffset = ref(0)
+let requestSeq = 0
+
+async function load(append = false) {
+  if (!slug.value || (append && (loading.value || loadingMore.value))) return
+  const seq = ++requestSeq
+  loading.value = !append
+  loadingMore.value = append
   error.value = ''
+  const offset = append ? nextOffset.value : 0
   try {
-    const res = await fetchChallengeDetail(slug.value, sort.value)
+    const res = await fetchChallengeDetail(slug.value, sort.value, offset)
+    if (seq !== requestSeq) return
+    nextOffset.value = res.entries.length ? offset + res.entries.length : res.entry_count
+    if (append && detail.value) {
+      const seen = new Set(detail.value.entries.map(entry => entry.id))
+      res.entries = [...detail.value.entries, ...res.entries.filter(entry => !seen.has(entry.id))]
+    }
     detail.value = res
     document.title = `${res.title} · 主题征集 · 视觉百花`
   } catch {
-    error.value = '主题征集不存在或暂时无法加载'
+    if (seq !== requestSeq) return
+    if (append) message.error('加载参赛作品失败，请重试')
+    else error.value = '主题征集不存在或暂时无法加载'
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = loadingMore.value = false
   }
 }
 

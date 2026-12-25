@@ -132,16 +132,21 @@ def build_xmp_packet(
 _XMP_APP1_PREFIX = b"http://ns.adobe.com/xap/1.0/\x00"
 
 
-def _embed_jpeg(data: bytes, packet: bytes) -> Optional[bytes]:
-    """把 XMP 作为 APP1 段插到 SOI 之后；已有 XMP APP1 则替换。"""
-    if not data.startswith(b"\xff\xd8"):
-        return None
+def jpeg_xmp_segment(packet: bytes) -> Optional[bytes]:
     payload = _XMP_APP1_PREFIX + packet
     if len(payload) + 2 > 0xFFFF:
         logger.warning("AIGC XMP too large for JPEG APP1 (%s bytes)", len(payload))
         return None
-    app1 = b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+    return b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
 
+
+def _embed_jpeg(data: bytes, packet: bytes) -> Optional[bytes]:
+    """把 XMP 作为 APP1 段插到 SOI 之后；已有 XMP APP1 则替换。"""
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    app1 = jpeg_xmp_segment(packet)
+    if app1 is None:
+        return None
     body = data[2:]
     # 跳过已有 XMP APP1（标准位置在 EXIF 之后，但容忍任意位置）
     out = bytearray(b"\xff\xd8") + app1
@@ -168,6 +173,13 @@ def _png_chunk(kind: bytes, payload: bytes) -> bytes:
     )
 
 
+def png_xmp_chunk(packet: bytes) -> bytes:
+    return _png_chunk(
+        b"iTXt",
+        b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + packet,
+    )
+
+
 def _embed_png(data: bytes, packet: bytes) -> Optional[bytes]:
     """在 PNG 的 IDAT 之前插入 XMP iTXt chunk。"""
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -182,10 +194,7 @@ def _embed_png(data: bytes, packet: bytes) -> Optional[bytes]:
             if keyword.startswith(b"XML:com.adobe.xmp"):
                 # 已有 XMP：整段替换
                 end = pos + 12 + length
-                chunk = _png_chunk(
-                    b"iTXt",
-                    b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + packet,
-                )
+                chunk = png_xmp_chunk(packet)
                 return data[:pos] + chunk + data[end:]
         if chunk_type in (b"IDAT", b"IEND"):
             insert_at = pos
@@ -193,10 +202,7 @@ def _embed_png(data: bytes, packet: bytes) -> Optional[bytes]:
         pos += 12 + length
     if insert_at is None:
         return None
-    chunk = _png_chunk(
-        b"iTXt",
-        b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + packet,
-    )
+    chunk = png_xmp_chunk(packet)
     return data[:insert_at] + chunk + data[insert_at:]
 
 
@@ -306,11 +312,9 @@ def _copy_rest(src, dst) -> None:
 
 
 def _stream_embed_jpeg(src_path: str, dst_path: str, packet: bytes) -> bool:
-    payload = _XMP_APP1_PREFIX + packet
-    if len(payload) + 2 > 0xFFFF:
-        logger.warning("AIGC XMP too large for JPEG APP1 (%s bytes)", len(payload))
+    app1 = jpeg_xmp_segment(packet)
+    if app1 is None:
         return False
-    app1 = b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
     with open(src_path, "rb") as src:
         head = src.read(2)
         if head != b"\xff\xd8":
@@ -343,10 +347,7 @@ def _stream_embed_png(src_path: str, dst_path: str, packet: bytes) -> bool:
     import os
 
     file_size = os.path.getsize(src_path)
-    xmp_chunk = _png_chunk(
-        b"iTXt",
-        b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + packet,
-    )
+    xmp_chunk = png_xmp_chunk(packet)
     with open(src_path, "rb") as src:
         if src.read(8) != b"\x89PNG\r\n\x1a\n":
             return False

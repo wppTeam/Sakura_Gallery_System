@@ -117,6 +117,7 @@ async def _load_challenge_entries(
     *,
     sort: str = "popular",
     limit: int = 60,
+    skip: int = 0,
 ) -> list[ChallengeEntryOut]:
     stmt = (
         select(Photo)
@@ -135,7 +136,7 @@ async def _load_challenge_entries(
             func.coalesce(Photo.views, 0).desc(),
             CollectionPhoto.added_at.desc(),
         )
-    photos = list((await db.execute(stmt.limit(limit))).scalars().all())
+    photos = list((await db.execute(stmt.order_by(Photo.id).offset(skip).limit(limit))).scalars().all())
     if not photos:
         return []
     uids = list({p.uploader_id for p in photos if p.uploader_id})
@@ -151,8 +152,8 @@ async def _load_challenge_entries(
         entries.append(
             ChallengeEntryOut(
                 id=p.id,
-                title=p.title or p.filename or "未命名作品",
-                author=(u.display_name or u.username) if u else (p.author or "视觉百花创作者"),
+                title=p.title or "未命名作品",
+                author=(u.display_name or u.username if u else None) or "视觉百花创作者",
                 author_username=u.username if u else None,
                 author_buct_verified=bool(getattr(u, "buct_verified", False)) if u else False,
                 is_aigc=bool(p.is_aigc),
@@ -195,7 +196,7 @@ async def list_challenges(db: AsyncSession = Depends(get_db)):
             func.row_number().over(
                 partition_by=cid,
                 order_by=(func.coalesce(Photo.likes_count, 0).desc(),
-                          func.coalesce(Photo.views, 0).desc(), CollectionPhoto.added_at.desc()),
+                          func.coalesce(Photo.views, 0).desc(), CollectionPhoto.added_at.desc(), Photo.id),
             ).label("rank"),
         )
         .join(Photo, Photo.id == CollectionPhoto.photo_id)
@@ -238,6 +239,8 @@ async def list_challenges(db: AsyncSession = Depends(get_db)):
 async def get_challenge_detail(
     slug: str,
     sort: Literal["popular", "newest"] = Query("popular"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
 ) -> ChallengeDetailOut:
     col = (
@@ -254,7 +257,12 @@ async def get_challenge_detail(
         raise HTTPException(status_code=404, detail="主题征集不存在")
 
     now = datetime.utcnow()
-    entries = await _load_challenge_entries(db, col.id, sort=sort, limit=100)
+    entry_count = await db.scalar(
+        select(func.count()).select_from(CollectionPhoto).join(Photo, Photo.id == CollectionPhoto.photo_id)
+        .where(CollectionPhoto.collection_id == col.id, Photo.status == "approved",
+               func.coalesce(Photo.privacy_level, "normal") != "sensitive")
+    )
+    entries = await _load_challenge_entries(db, col.id, sort=sort, skip=skip, limit=limit)
     cover_url: Optional[str] = None
     if col.cover_photo_id:
         cp = await db.get(Photo, col.cover_photo_id)
@@ -273,7 +281,7 @@ async def get_challenge_detail(
         phase=_phase_of(col, now),
         starts_at=col.challenge_starts_at,
         ends_at=col.challenge_ends_at,
-        entry_count=len(entries),
+        entry_count=entry_count,
         cover_thumb_url=cover_url,
         entries=entries,
     )
@@ -430,7 +438,9 @@ async def promote_challenge_entry(
     member = await db.scalar(select(CollectionPhoto.photo_id).where(
         CollectionPhoto.collection_id == col.id, CollectionPhoto.photo_id == photo.id
     ))
-    if not member or photo.status not in {"approved", "pending"} or photo.privacy_level == "sensitive":
+    if member and photo.status == "pending":
+        raise HTTPException(400, "作品尚未通过审核，请先在审核队列完成终判后再晋升精选")
+    if not member or photo.status != "approved" or photo.privacy_level == "sensitive":
         raise HTTPException(400, "仅可晋升本期征集中的可公开作品")
 
     # 确保存在 editorial 精选集（slug="featured-picks"）
@@ -450,16 +460,6 @@ async def promote_challenge_entry(
         )
         db.add(featured)
         await db.flush()
-
-    if photo.status == "pending":
-        photo.status = "approved"
-        photo.published_at = photo.published_at or datetime.utcnow()
-        from app.services.curation import sync_photo_curation
-        from app.services.search_index import refresh_search_document
-
-        await db.flush()
-        await sync_photo_curation(db, photo)
-        await refresh_search_document(db, photo)
 
     existing = (
         await db.execute(

@@ -3,7 +3,7 @@
 - `GET /api/v1/collections/public` 列出已发布专题（编辑策展 + 用户公开专辑）；
 - `GET /api/v1/collections/{slug}` 专题详情：叙事信息 + 有序作品 + 上一/下一专题。
 
-性能约定（2c4g）：列表接口固定 2 条查询（专题 + 已审核条目），封面作品按 id
+性能约定（2c4g）：列表按专题和已审核条目分批查询，封面作品按 id
 批量取回后统一序列化；不逐专题查数据库。作品复用公开序列化（隐私白名单）。
 """
 from __future__ import annotations
@@ -11,16 +11,17 @@ from __future__ import annotations
 import logging
 import uuid
 from collections import defaultdict
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status as http_status
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import lazyload
 
-from app.api.v1.endpoints.photos import serialize_photo
-from app.crud import photo as photo_crud
+from app.api.v1.endpoints.photos import serialize_photos
 from app.core.deps import get_current_active_user, get_db
 from app.core.rate_limit import limiter
-from app.crud.photo import _photo_with_relations
+from app.crud.photo import CAMPUS_SLUGS, _classification_relations
 from app.models import Collection, CollectionPhoto, Photo, User
 from app.schemas.collection import (
     CollectionCreate,
@@ -74,6 +75,7 @@ async def _approved_entries(
                 CollectionPhoto.collection_id,
                 CollectionPhoto.position,
                 CollectionPhoto.added_at,
+                CollectionPhoto.photo_id,
             )
         )
     ).all()
@@ -83,15 +85,19 @@ async def _approved_entries(
     return grouped
 
 
-async def _photos_by_id(db: AsyncSession, photo_ids: list[str]) -> dict[str, Photo]:
+async def _cards_by_id(
+    db: AsyncSession, photo_ids: list[str], *, approved_only: bool = True
+) -> dict[str, PhotoResponse]:
+    """封面与正文共用卡片；再次检查可见性，避免两次查询之间作品下架。"""
     if not photo_ids:
         return {}
-    rows = (
-        await db.execute(
-            select(Photo).options(*_photo_with_relations()).where(Photo.id.in_(photo_ids))
+    stmt = select(Photo).options(*_classification_relations()).where(Photo.id.in_(set(photo_ids)))
+    if approved_only:
+        stmt = stmt.where(
+            Photo.status == "approved", Photo.privacy_level.is_distinct_from("sensitive")
         )
-    ).scalars().all()
-    return {photo.id: photo for photo in rows}
+    rows = (await db.scalars(stmt)).all()
+    return {card.id: card for card in await serialize_photos(db, list(rows))}
 
 
 def _pick_cover_id(collection: Collection, approved: list[str]) -> str | None:
@@ -100,33 +106,11 @@ def _pick_cover_id(collection: Collection, approved: list[str]) -> str | None:
     return approved[0] if approved else None
 
 
-async def _serialize_cover(
-    db: AsyncSession,
-    collection: Collection,
-    approved: list[str],
-    photo_map: dict[str, Photo],
-    tags_map: dict[str, list[str]] | None = None,
-) -> PhotoResponse | None:
-    cover_id = _pick_cover_id(collection, approved)
-    if not cover_id:
-        return None
-    photo = photo_map.get(cover_id)
-    if photo is None:
-        photo = (
-            await db.execute(
-                select(Photo).options(*_photo_with_relations()).where(Photo.id == cover_id)
-            )
-        ).scalars().first()
-    if photo is None or photo.status != "approved":
-        return None
-    free_tags = tags_map.get(str(photo.id), []) if tags_map is not None else None
-    return await serialize_photo(db, photo, free_tags=free_tags)
-
-
 async def _published_collections(db: AsyncSession) -> list[Collection]:
     rows = (
         await db.execute(
             select(Collection)
+            .options(lazyload(Collection.cover_photo))
             .where(Collection.status == "published", Collection.visibility == "public")
             .order_by(Collection.sort_order.asc(), Collection.created_at.asc())
         )
@@ -180,31 +164,16 @@ async def _build_detail(
     else:
         approved = await _entries_all(db, collection.id)
 
-    photo_map = await _photos_by_id(db, approved)
-    ordered_photos: list[Photo] = []
-    for photo_id in approved:
-        photo = photo_map.get(photo_id)
-        if photo is None:
-            continue
-        if approved_only and photo.status != "approved":
-            continue
-        ordered_photos.append(photo)
-
-    tags_map = await photo_crud.get_tags_for_photos(
-        db, [photo.id for photo in ordered_photos]
-    )
-    photos: list[PhotoResponse] = [
-        await serialize_photo(db, photo, free_tags=tags_map.get(str(photo.id), []))
-        for photo in ordered_photos
-    ]
+    cards = await _cards_by_id(db, approved, approved_only=approved_only)
+    photos = [cards[pid] for pid in approved if pid in cards]
 
     if owner_map is None:
         owner_map = await _owners_by_id(db, [collection.owner_id])
     owner = owner_map.get(collection.owner_id) if collection.owner_id else None
 
-    cover = await _serialize_cover(
-        db, collection, [photo.id for photo in photos], photo_map, tags_map=tags_map
-    )
+    cover = cards.get(_pick_cover_id(collection, [photo.id for photo in photos]))
+    if cover and cover.status != "approved":
+        cover = None
 
     prev_slug = next_slug = None
     if collection.status == "published" and collection.visibility == "public":
@@ -237,7 +206,11 @@ async def _get_owned_collection(
     db: AsyncSession, collection_id: str, user: User
 ) -> Collection:
     collection = (
-        await db.execute(select(Collection).where(Collection.id == collection_id))
+        await db.execute(
+            select(Collection)
+            .options(lazyload(Collection.cover_photo))
+            .where(Collection.id == collection_id)
+        )
     ).scalars().first()
     if collection is None:
         raise HTTPException(status_code=404, detail="专辑不存在")
@@ -280,16 +253,13 @@ async def list_public_collections(
         for c in page
         if (cover_id := _pick_cover_id(c, entries.get(c.id, []))) is not None
     ]
-    photo_map = await _photos_by_id(db, cover_ids)
-    tags_map = await photo_crud.get_tags_for_photos(db, list(photo_map.keys()))
+    cards = await _cards_by_id(db, cover_ids)
     owner_map = await _owners_by_id(db, [c.owner_id for c in page])
 
     items: list[CollectionSummary] = []
     for collection in page:
         approved = entries.get(collection.id, [])
-        cover = await _serialize_cover(
-            db, collection, approved, photo_map, tags_map=tags_map
-        )
+        cover = cards.get(_pick_cover_id(collection, approved))
         items.append(
             CollectionSummary(
                 id=collection.id,
@@ -312,15 +282,23 @@ async def list_public_collections(
 # ── 樱色光谱（按主色自动策展）────────────────────────────────────────
 
 
-@router.get("/spectrum", response_model=SpectrumResponse)
-async def list_spectrum(db: AsyncSession = Depends(get_db)) -> SpectrumResponse:
-    """五个色卡及其对应的光谱专题（按主色自动策展）。
+class SpectrumBand(SpectrumSwatch):
+    photos: list[PhotoResponse]
 
-    只返回存在公开作品的色卡；`cover` 为该专题的第一张公开作品（不裁切）。
-    """
+
+class SpectrumWithPhotos(SpectrumResponse):
+    palettes: list[SpectrumBand]
+
+
+@router.get("/spectrum", response_model=SpectrumWithPhotos | SpectrumResponse)
+async def list_spectrum(
+    per_band: int = Query(default=0, ge=0, le=24),
+    db: AsyncSession = Depends(get_db),
+) -> SpectrumResponse:
+    """五个色卡；仅在指定 per_band 时附上各色的首屏作品。"""
     collections = (
         await db.execute(
-            select(Collection).where(
+            select(Collection).options(lazyload(Collection.cover_photo)).where(
                 Collection.slug.in_(list(SPECTRUM_SLUGS)),
                 Collection.status == "published",
                 Collection.visibility == "public",
@@ -329,38 +307,61 @@ async def list_spectrum(db: AsyncSession = Depends(get_db)) -> SpectrumResponse:
     ).scalars().all()
     by_slug = {collection.slug: collection for collection in collections}
 
-    entries = await _approved_entries(db, [c.id for c in collections])
-    cover_ids = [
-        cover_id
-        for c in collections
-        if (cover_id := _pick_cover_id(c, entries.get(c.id, []))) is not None
-    ]
-    photo_map = await _photos_by_id(db, cover_ids)
-    tags_map = await photo_crud.get_tags_for_photos(db, list(photo_map.keys()))
+    # SQL 只回传每色前 N 个 ID 和指定封面，窗口计数保留该色完整作品数。
+    ranked = (
+        select(
+            CollectionPhoto.collection_id,
+            CollectionPhoto.photo_id,
+            Collection.cover_photo_id,
+            func.count().over(partition_by=CollectionPhoto.collection_id).label("total"),
+            func.row_number().over(
+                partition_by=CollectionPhoto.collection_id,
+                order_by=(CollectionPhoto.position, CollectionPhoto.added_at, CollectionPhoto.photo_id),
+            ).label("pos"),
+        )
+        .join(Photo, Photo.id == CollectionPhoto.photo_id)
+        .join(Collection, Collection.id == CollectionPhoto.collection_id)
+        .where(
+            CollectionPhoto.collection_id.in_([c.id for c in collections]),
+            Photo.status == "approved",
+            Photo.privacy_level.is_distinct_from("sensitive"),
+        )
+        .subquery()
+    )
+    rows = await db.execute(
+        select(ranked)
+        .where(or_(ranked.c.pos <= max(1, per_band), ranked.c.photo_id == ranked.c.cover_photo_id))
+        .order_by(ranked.c.collection_id, ranked.c.pos)
+    )
+    entries: dict[str, list[str]] = defaultdict(list)
+    counts: dict[str, int] = {}
+    for row in rows:
+        entries[row.collection_id].append(row.photo_id)
+        counts[row.collection_id] = row.total
+    cards = await _cards_by_id(db, [pid for ids in entries.values() for pid in ids])
 
     palettes: list[SpectrumSwatch] = []
     for palette in PALETTES:
         collection = by_slug.get(palette.slug)
         approved = entries.get(collection.id, []) if collection else []
-        cover = (
-            await _serialize_cover(
-                db, collection, approved, photo_map, tags_map=tags_map
-            )
-            if collection is not None
-            else None
+        cover = cards.get(_pick_cover_id(collection, approved)) if collection else None
+        swatch = SpectrumSwatch(
+            key=palette.key,
+            name=palette.name,
+            hex=palette.hex,
+            description=palette.description,
+            slug=palette.slug if collection else None,
+            photo_count=counts.get(collection.id, 0) if collection else 0,
+            cover=cover,
         )
-        palettes.append(
-            SpectrumSwatch(
-                key=palette.key,
-                name=palette.name,
-                hex=palette.hex,
-                description=palette.description,
-                slug=palette.slug if collection is not None else None,
-                photo_count=len(approved),
-                cover=cover,
+        if per_band:
+            swatch = SpectrumBand(
+                **dict(swatch),
+                photos=[cards[pid] for pid in approved[:per_band] if pid in cards],
             )
-        )
-    return SpectrumResponse(palettes=palettes, total=len(collections))
+        palettes.append(swatch)
+    response_type = SpectrumWithPhotos if per_band else SpectrumResponse
+    return response_type(palettes=palettes, total=len(collections))
 
 
 # ── 光的一日（按拍摄时段自动策展）────────────────────────────────────
@@ -369,6 +370,7 @@ async def list_spectrum(db: AsyncSession = Depends(get_db)) -> SpectrumResponse:
 @router.get("/light", response_model=LightPeriodsResponse)
 async def list_light_periods(
     per_period: int = Query(4, ge=1, le=8),
+    scope: Literal["all", "campus"] = Query(default="all"),
     db: AsyncSession = Depends(get_db),
 ) -> LightPeriodsResponse:
     """「光的一日」四个时段及其代表作品（首页 hero 与光的一日区块共用）。
@@ -378,10 +380,13 @@ async def list_light_periods(
       `photos=[]`、`photo_count=0`，前端展示「整理中」；
     - 作品只含 approved 且非敏感，最多 `per_period` 张（默认 4）。
     """
+    slugs = [period.slug for period in LIGHT_PERIODS]
+    if scope == "campus":
+        slugs.extend(CAMPUS_SLUGS)
     collections = (
         await db.execute(
-            select(Collection).where(
-                Collection.slug.in_([period.slug for period in LIGHT_PERIODS]),
+            select(Collection).options(lazyload(Collection.cover_photo)).where(
+                Collection.slug.in_(slugs),
                 Collection.status == "published",
                 Collection.visibility == "public",
             )
@@ -390,30 +395,24 @@ async def list_light_periods(
     by_slug = {collection.slug: collection for collection in collections}
 
     entries = await _approved_entries(db, [c.id for c in collections])
-    wanted: list[tuple[object, list[str]]] = []
+    campus_ids = {
+        pid for c in collections if c.slug in CAMPUS_SLUGS for pid in entries.get(c.id, [])
+    }
+    wanted: list[tuple[Collection | None, list[str], int]] = []
     all_ids: list[str] = []
     for period in LIGHT_PERIODS:
         collection = by_slug.get(period.slug)
         approved = entries.get(collection.id, []) if collection else []
+        if campus_ids:
+            approved = [pid for pid in approved if pid in campus_ids] or approved
         picked = approved[:per_period]
-        wanted.append((collection, picked))
+        wanted.append((collection, picked, len(approved)))
         all_ids.extend(picked)
 
-    photo_map = await _photos_by_id(db, all_ids)
-    tags_map = await photo_crud.get_tags_for_photos(db, list(photo_map.keys()))
-
+    cards = await _cards_by_id(db, all_ids)
     periods: list[LightPeriodResponse] = []
-    for period, (collection, picked) in zip(LIGHT_PERIODS, wanted, strict=True):
-        photos: list[PhotoResponse] = []
-        for photo_id in picked:
-            photo = photo_map.get(photo_id)
-            if photo is not None:
-                photos.append(
-                    await serialize_photo(
-                        db, photo, free_tags=tags_map.get(str(photo.id), [])
-                    )
-                )
-        approved_count = len(entries.get(collection.id, [])) if collection else 0
+    for period, (collection, picked, approved_count) in zip(LIGHT_PERIODS, wanted, strict=True):
+        photos = [cards[pid] for pid in picked if pid in cards]
         periods.append(
             LightPeriodResponse(
                 key=period.key,
@@ -476,11 +475,11 @@ async def assist_collection(
     # ai_client 只 flush 记量事件、由调用方提交；这里提交才能让后台「AI 成本」看到这次调用。
     await db.commit()
 
-    picks: list[CuratorPickItem] = []
-    for item in proposal.picks:
-        picks.append(
-            CuratorPickItem(photo=await serialize_photo(db, item.photo), reason=item.reason)
-        )
+    cards = await serialize_photos(db, [item.photo for item in proposal.picks])
+    picks = [
+        CuratorPickItem(photo=card, reason=item.reason)
+        for item, card in zip(proposal.picks, cards, strict=True)
+    ]
     return CuratorAssistResponse(
         title=proposal.title,
         subtitle=proposal.subtitle,
@@ -505,6 +504,7 @@ async def list_my_collections(
     collections = (
         await db.execute(
             select(Collection)
+            .options(lazyload(Collection.cover_photo))
             .where(Collection.owner_id == current_user.id)
             .order_by(Collection.updated_at.desc())
         )
@@ -515,8 +515,7 @@ async def list_my_collections(
         for c in collections
         if (cover_id := _pick_cover_id(c, entries.get(c.id, []))) is not None
     ]
-    photo_map = await _photos_by_id(db, cover_ids)
-    tags_map = await photo_crud.get_tags_for_photos(db, list(photo_map.keys()))
+    cards = await _cards_by_id(db, cover_ids)
     owner = CollectionOwnerBrief(
         username=getattr(current_user, "username", None),
         display_name=getattr(current_user, "display_name", None),
@@ -533,9 +532,7 @@ async def list_my_collections(
                 kind=collection.kind,
                 sort_order=collection.sort_order,
                 photo_count=len(approved),
-                cover=await _serialize_cover(
-                    db, collection, approved, photo_map, tags_map=tags_map
-                ),
+                cover=cards.get(_pick_cover_id(collection, approved)),
                 status=collection.status,
                 owner=owner,
             )
@@ -776,7 +773,7 @@ async def get_public_collection(
     """专题详情：叙事 + 有序作品 + 上下篇 + 作者（用户专辑时）。"""
     collection = (
         await db.execute(
-            select(Collection).where(
+            select(Collection).options(lazyload(Collection.cover_photo)).where(
                 Collection.slug == slug,
                 Collection.status == "published",
                 Collection.visibility == "public",

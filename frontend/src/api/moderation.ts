@@ -205,6 +205,8 @@ export interface ModerationReview {
 }
 
 export interface ModerationQueueParams {
+  actionable?: boolean
+  privacy_level?: 'normal' | 'sensitive'
   status?: string
   tier?: string
   limit?: number
@@ -456,6 +458,8 @@ function extractList(raw: unknown): unknown[] {
 
 export async function getModerationQueue(params: ModerationQueueParams = {}): Promise<ModerationQueueResponse> {
   const query: Record<string, string | number> = {}
+  if (params.actionable) query.actionable = 'true'
+  if (params.privacy_level) query.privacy_level = params.privacy_level
   if (params.status) query.status = params.status
   if (params.tier) query.tier = params.tier
   if (params.limit) query.limit = params.limit
