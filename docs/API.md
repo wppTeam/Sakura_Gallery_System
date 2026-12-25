@@ -256,6 +256,12 @@ Content-Type: multipart/form-data
 
 把同一主题 / 同一年度相册的作品组织成「专题」，公共端首页横滑卡与专题详情页消费。
 
+### 北化八景（公开）
+
+`GET /api/v1/collections/landmarks` 返回 `{items, total_photos}`。只统计已通过审核的普通非 AI 作品，同一作品可关联多个地标，总数按作品去重。
+每项包含 `key/name/campus/tag/accent/tint/desc/query/photo_count/cover_photo/photos`。每景最多展示四张，空景返回 `cover_photo=null` 和 `photos=[]`。
+`key` 与创作台预设共用，可跳转到 `/create?landmark=bell_tower` 等地址预选地标。
+
 ### 樱色光谱（公开）
 
 ```http
@@ -434,7 +440,10 @@ GET /api/v1/photos/{photo_id}/collections
 | PUT | `/api/v1/user/notifications/read-all` | 全部已读，返回 `{detail:"已标记 N 条通知为已读"}` |
 
 `type` 取值：`photo_approved` / `photo_rejected` / `photo_appeal_accepted` / `photo_appeal_rejected` /
-`permission_granted` / `system`。`related_id` 目前统一为作品 id，可直接深链 `/photo/{related_id}`。
+`permission_granted` / `system` / `photo_liked` / `photo_commented` / `comment_replied` / `photo_remixed` /
+`first_publish_reward` / `user_followed` / `buct_verified`。
+`user_followed` 的 `related_id` 为关注者的公开用户名，链接到 `/u/{username}`。没有用户名时不跳转。
+`buct_verified` 直接打开 `/profile`。其余类型有作品 ID 时打开 `/photo/{related_id}`。
 `unread_only=true` 时 `total` 是过滤后的数量（前端「全部」计数需单独用不带过滤的请求或首次全量响应）。
 
 ## 📝 审核复核（申诉，需登录）
@@ -467,7 +476,7 @@ GET /api/v1/photos/{photo_id}/collections
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/v1/creators?sort=works\|views&limit=12&offset=0` | 创作者名录：只含有公开作品的启用账号，按作品数（默认）或累计浏览数排序；返回 `{items:[{username,display_name,joined_at,works_count,views_total,covers:[紧凑作品项 ≤3]}], total, limit, offset}` |
-| GET | `/api/v1/creators/{username}?works_limit=12&works_offset=0&collections_limit=6` | 返回 `{profile{username,display_name,joined_at,works_count,views_total,favorites_total,collections_count}, works{items,total,limit,offset}, collections:[{slug,title,subtitle,photo_count,cover}]}`；未知/停用 → 404 |
+| GET | `/api/v1/creators/{username}?works_limit=12&works_offset=0&collections_limit=6` | 返回 `{profile{username,display_name,first_publish_badge,joined_at,works_count,views_total,favorites_total,collections_count}, works{items,total,limit,offset}, collections:[{slug,title,subtitle,photo_count,cover}]}`；未知/停用 → 404 |
 | GET | `/api/v1/creators/{username}/works?limit=12&offset=0` | 作品分页（limit 1–50），供「加载更多」 |
 
 作品详情公开响应新增 `uploader_username`（用于跳转 `/u/{username}`）。
@@ -631,6 +640,12 @@ GET /api/v1/search/traces/{trace_id}       # 仅 admin：单次 Agent 检索的�
 **审核 API**（admin + auditor）见 [`docs/AI_PLATFORM.md`](./AI_PLATFORM.md)：
 `/api/v1/admin/moderation/{queue,stats,{photo_id}}` 与 `POST .../run`、`POST .../decision`。
 
+队列每项包含 `photo.privacy_level`、`photo.is_aigc` 及服务端计算的 `safe_l0`。
+`stats` 以每张待审作品的最新记录计算积压，不受 `days` 限制。字段包括 `pending_total`、`pending_actionable`、`pending_latest_failed`、`pending_latest_running`（含排队中）、`pending_no_review` 和 `l0_safe_count`。
+
+安全批审使用 `POST /api/v1/admin/moderation/batch-approve-safe`，请求体为 `{"photo_ids":["..."]}`（1–50 项）。
+服务端逐项加锁并复查最新证据，按提交顺序返回 `{approved, skipped, results:[{photo_id, approved, reason?}]}`。两项汇总为数量，单项的 `approved` 为布尔值。
+
 批量终判：`POST /api/v1/admin/moderation/batch-decision`，body `{"photo_ids": [..≤50], "decision": "approve|reject|hold", "reason?": "...", "final_tier?": "L0|L1|L2"}`，返回 `{ok, processed, succeeded, failed, items:[{photo_id, ok, decision, error}]}`；逐条独立提交，单张失败（不存在 / 已有终判 / 异常）不影响其它照片。
 
 ## 📝 作者工作台（我的投稿，需登录）
@@ -718,6 +733,11 @@ GET /api/v1/taxonomy/public/guide
 ---
 
 ## 📊 统计
+
+### 分享渠道归因（admin / auditor）
+
+`GET /api/v1/admin/stats/share?days=14` 支持 1–90 天，返回 `{days, totals, items}`。
+`totals` 和每行均包含 `landing/copy/export/challenge_submit` 事件次数。明细按 `source/medium/campaign` 分组，无记录时返回零计数和空列表。
 
 ### 获取统计概览
 

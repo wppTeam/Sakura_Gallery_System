@@ -82,6 +82,8 @@ class ModerationPhotoBrief(BaseModel):
     filename: Optional[str] = None
     status: Optional[str] = None
     processing_status: Optional[str] = None
+    privacy_level: Optional[str] = None
+    is_aigc: Optional[bool] = None
     category: Optional[str] = None
     season: Optional[str] = None
     width: Optional[int] = None
@@ -115,6 +117,7 @@ class ModerationReviewOut(BaseModel):
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     photo: Optional[ModerationPhotoBrief] = None
+    safe_l0: bool = False
 
 
 class ModerationQueueResponse(BaseModel):
@@ -178,6 +181,18 @@ class ModerationDecisionRequest(BaseModel):
 
 class SafeApprovalRequest(BaseModel):
     photo_ids: list[str] = Field(min_length=1, max_length=50)
+
+
+class SafeApprovalResult(BaseModel):
+    photo_id: str
+    approved: bool
+    reason: str | None = None
+
+
+class SafeApprovalResponse(BaseModel):
+    approved: int
+    skipped: int
+    results: list[SafeApprovalResult]
 
 
 class ModerationBatchDecisionRequest(BaseModel):
@@ -280,6 +295,8 @@ def _photo_brief(
         filename=photo.filename,
         status=photo.status,
         processing_status=photo.processing_status,
+        privacy_level=photo.privacy_level,
+        is_aigc=photo.is_aigc,
         category=photo.category,
         season=photo.season,
         width=photo.width,
@@ -320,6 +337,9 @@ def _review_out(
         created_at=review.created_at,
         updated_at=review.updated_at,
         photo=_photo_brief(target_photo, uploader),
+        safe_l0=target_photo is not None and _safe_l0(
+            target_photo.status, target_photo.privacy_level, target_photo.is_aigc, review,
+        ),
     )
 
 
@@ -426,11 +446,28 @@ def _safe_l0(photo_status, privacy_level, is_aigc, review) -> bool:
     if (
         photo_status != "pending" or privacy_level != "normal" or is_aigc is not False
         or review is None or review.status != "completed" or review.final_decision is not None
-        or review.suggested_tier != "L0" or review.tier not in (None, "L0")
+        or review.error or review.suggested_tier != "L0" or review.tier != "L0"
     ):
         return False
     rules = review.rules
-    if not isinstance(rules, dict) or rules.get("blocked") or rules.get("checked") is False:
+    if (
+        not isinstance(rules, dict) or rules.get("checked") is not True
+        or rules.get("blocked") is not False or rules.get("blocks") or rules.get("warnings")
+    ):
+        return False
+    declaration = rules.get("aigc_declaration") or {}
+    prefilter = review.prefilter or {}
+    escalation = review.escalation or {}
+    if not all(isinstance(value, dict) for value in (declaration, prefilter, escalation)):
+        return False
+    if (
+        declaration.get("declared") or prefilter.get("likely_aigc")
+        or prefilter.get("sensitive_content") or prefilter.get("sensitive")
+        or prefilter.get("has_identifiable_person") or prefilter.get("watermark")
+        or prefilter.get("copyright_risk") in ("medium", "high")
+        or escalation.get("needs_human") or escalation.get("decision") in ("reject", "hold")
+        or escalation.get("final_tier") in ("L1", "L2")
+    ):
         return False
     hits = rules.get("hits")
     return (
@@ -448,6 +485,7 @@ async def _pending_stats(db: AsyncSession, latest) -> PendingStats:
             Photo.status.label("photo_status"), Photo.privacy_level, Photo.is_aigc,
             latest.c.status, latest.c.final_decision,
             latest.c.suggested_tier, latest.c.tier, latest.c.rules,
+            latest.c.error, latest.c.prefilter, latest.c.escalation,
         )
         .outerjoin(latest, latest.c.photo_id == Photo.id)
         .where(Photo.status == "pending")
@@ -910,7 +948,7 @@ async def decide_moderation(
     return _review_out(review, photo)
 
 
-@router.post("/batch-approve-safe", response_model=ModerationBatchDecisionResponse,
+@router.post("/batch-approve-safe", response_model=SafeApprovalResponse,
              response_model_exclude_none=True, summary="仅放行通过安全复核的 L0 作品")
 async def batch_approve_safe(
     payload: SafeApprovalRequest,
@@ -927,8 +965,8 @@ async def batch_approve_safe(
             review = await get_latest_review(db, pid, lock=True) if photo else None
             if not photo or not _safe_l0(photo.status, photo.privacy_level, photo.is_aigc, review):
                 await db.rollback()
-                results.append(ModerationBatchItemResult(
-                    photo_id=pid, ok=False, error="不符合 L0 安全批审条件",
+                results.append(SafeApprovalResult(
+                    photo_id=pid, approved=False, reason="不符合 L0 安全批审条件",
                 ))
                 continue
             await _apply_decision(
@@ -936,16 +974,16 @@ async def batch_approve_safe(
                 final_tier="L0", request=request, reviewer_id=reviewer_id,
             )
             await db.commit()
-            results.append(ModerationBatchItemResult(photo_id=pid, ok=True, decision="approve"))
+            results.append(SafeApprovalResult(photo_id=pid, approved=True))
         except Exception:
             await db.rollback()
             logger.warning("安全批审失败 photo=%s", pid, exc_info=True)
-            results.append(ModerationBatchItemResult(
-                photo_id=pid, ok=False, error="处理失败，请稍后重试",
+            results.append(SafeApprovalResult(
+                photo_id=pid, approved=False, reason="处理失败，请稍后重试",
             ))
-    succeeded = sum(item.ok for item in results)
-    return ModerationBatchDecisionResponse(
-        processed=len(results), succeeded=succeeded, failed=len(results) - succeeded, items=results,
+    approved = sum(item.approved for item in results)
+    return SafeApprovalResponse(
+        approved=approved, skipped=len(results) - approved, results=results,
     )
 
 

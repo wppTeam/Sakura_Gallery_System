@@ -113,9 +113,10 @@ export async function readCaptureMonth(file: Blob): Promise<number | null> {
         }
         return null
       }
-      const exif = findTag(u32(4), 0x8769)
-      if (!exif) return null
-      const original = findTag(u32(exif + 8), 0x9003)
+      const root = u32(4)
+      const exif = findTag(root, 0x8769)
+      // 部分导出工具将 DateTimeOriginal 直接写到主目录。
+      const original = (exif && findTag(u32(exif + 8), 0x9003)) ?? findTag(root, 0x9003)
       if (!original || u16(original + 2) !== 2 || u32(original + 4) !== 20) return null
       const pos = u32(original + 8)
       if (pos + 20 > tiff.byteLength) return null

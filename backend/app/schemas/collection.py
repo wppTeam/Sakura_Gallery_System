@@ -137,8 +137,8 @@ class Landmark(BaseModel):
 
 
 class LandmarksResponse(BaseModel):
-    landmarks: list[Landmark]
-    total: int
+    items: list[Landmark]
+    total_photos: int
 
 
 class SpectrumResponse(BaseModel):

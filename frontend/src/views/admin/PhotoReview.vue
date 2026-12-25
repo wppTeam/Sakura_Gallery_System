@@ -36,6 +36,8 @@
       <strong>待审作品 {{ stats.pendingTotal ?? '—' }}</strong>
       <span>待人工复核 {{ stats.pendingActionable }}</span>
       <span>最新审核失败可重跑 {{ stats.pendingLatestFailed ?? '—' }}</span>
+      <span>排队或运行中 {{ stats.pendingLatestRunning ?? '—' }}</span>
+      <span>无审核记录 {{ stats.pendingNoReview ?? '—' }}</span>
       <span>安全 L0 {{ stats.l0SafeCount ?? '—' }}</span>
       <small>{{ stats.pendingTotal == null ? '旧版统计仅提供待人工数' : '每张作品只计最新一次审核' }}</small>
     </div>

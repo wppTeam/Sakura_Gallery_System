@@ -321,11 +321,12 @@ def main(argv: list[str] | None = None) -> int:
         "--strict-ops", action="store_true",
         help="启用磁盘、本地和远端备份巡检，未设置阈值时使用 85%%、30h 和 36h",
     )
-    args = parser.parse_args(argv)
+    # 库调用默认使用普通巡检，只有 CLI 入口读取进程参数。
+    args = parser.parse_args(argv or [])
     state = load_state()
     errors: list[str] = []
     for attempt in (1, 2):
-        errors = check_once(strict_ops=args.strict_ops)
+        errors = check_once(strict_ops=True) if args.strict_ops else check_once()
         if not errors:
             break
         if attempt == 1:
@@ -367,4 +368,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

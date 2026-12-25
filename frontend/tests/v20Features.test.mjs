@@ -68,6 +68,8 @@ test('本地只取 JPEG DateTimeOriginal，截断的 EXIF 不阻塞上传', asyn
   const jpeg = new Blob([Buffer.from([255,216,255,225,0,72]), 'Exif\0\0', tiff])
   assert.equal(await readCaptureMonth(jpeg), 9)
   assert.equal(await readCaptureMonth(jpeg.slice(0, 35)), null)
+  tiff.writeUInt32LE(26, 4)
+  assert.equal(await readCaptureMonth(new Blob([jpeg.slice(0, 12), tiff])), 9)
   assert.equal(await readCaptureMonth(new Blob()), null)
 })
 
@@ -114,9 +116,10 @@ test('ShareAnalytics 按来源汇总，保留明细并处理零分母、异常�
 test('批量放行仅允许已完成、无告警的普通 L0 实拍，缺少必要证据时跳过', () => {
   const photo = { status: 'pending', privacyLevel: 'normal', isAigc: false }
   const rules = { checked: true, blocked: false, hits: [{ severity: 'info' }] }
-  const row = { photoId: 'a', photo, rules, tier: 'L0', status: 'completed' }
+  const row = { photoId: 'a', photo, rules, tier: 'L0', suggestedTier: 'L0', safeL0: true, status: 'completed' }
   assert.equal(safeApprovalBlocker(row), null)
   for (const change of [
+    { suggestedTier: 'L1' }, { safeL0: false }, { safeL0: undefined },
     { tier: 'L1' }, { tier: 'L2' }, { status: 'failed' }, { finalDecision: 'hold' }, { rules: null },
     { rules: { ...rules, blocked: true } }, { rules: { ...rules, hits: [{ severity: 'warn' }] } },
     { rules: { ...rules, maxSeverity: 'block' } }, { rules: { ...rules, aigcDeclaration: { declared: true } } },
@@ -128,6 +131,7 @@ test('批量放行仅允许已完成、无告警的普通 L0 实拍，缺少必�
 })
 
 test('检索超时与工具回退提供专用提示', () => {
+  assert.match(searchFallbackMessage('explainer_failed'), /不影响检索结果/)
   assert.match(searchFallbackMessage('timeout'), /深度检索耗时较长/)
   assert.match(searchFallbackMessage('tool_agent_timeout'), /深度检索耗时较长/)
   assert.match(searchFallbackMessage('tool_agent_fallback'), /切回快速检索/)

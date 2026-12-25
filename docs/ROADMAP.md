@@ -31,11 +31,11 @@
 
 ## v2.0 · 正式开源版（M7）
 
-- 以北化八景、校园四季、光的一日和樱色光谱组织浏览，从作品页进入分享、署名和引用流程。
+- 以北化八景（`/landmarks`）、校园四季、光的一日和樱色光谱组织浏览，从作品页进入分享、署名和引用流程。
 - [五分钟本地演示](../README.md#demo) 自动迁移数据库并生成 12 幅原创程序插画、两组编辑专题和一个主题征集。模型、对象存储和邮件服务均可留空。
 - [高校配置指南](../README.md#campus) 给出 `CAMPUS_CONFIG_PATH` 文件挂载与校验方法。补齐缺陷报告、功能建议和 PR 模板。
 - [生产巡检](DEPLOY_2C4G.md) 新增 `--strict-ops`，默认检查磁盘 85%、本地备份 30 小时和异地备份 36 小时。原有 cron 可按需逐项开启。
-- [CI](../.github/workflows/ci.yml) 覆盖后端 pytest、PostgreSQL 空库迁移、前端专项测试和构建。[Gitleaks](../.github/workflows/gitleaks.yml) 扫描当前工作树。历史副本的凭据轮换和清理需要部署者另行核实。
+- [CI](../.github/workflows/ci.yml) 覆盖后端 pytest、PostgreSQL 空库迁移、前端七组专项测试（含 `npm run test:v20`）和构建。[Gitleaks](../.github/workflows/gitleaks.yml) 扫描当前工作树。历史副本的凭据轮换和清理需要部署者另行核实。
 
 ## v2.1 规划 · M6 PPT 校园模板专区与统一 works 基表
 

@@ -292,7 +292,7 @@ _LANDMARK_TERMS = {
     "sakura_avenue": ("樱花大道", "樱花路", "樱花长廊", "樱花道"),
     "mirror_lake": ("柳湖", "镜湖", "静心亭", "镜湖书柳"),
     "yuping_mountain": ("玉屏山", "烟雨玉屏", "燕山余脉", "玉屏峰"),
-    "bell_tower": ("钟楼", "二教钟塔", "第二教学楼钟塔", "二教大钟"),
+    "bell_tower": ("钟楼", "钟塔（第二教学楼）", "二教钟塔", "第二教学楼钟塔", "二教大钟"),
     "chaoyang_main": ("朝阳主楼", "朝阳校区主楼", "红砖主楼", "东校区主楼", "红砖主教学楼"),
     "dorm_blossom": ("百花苑", "樱花苑", "玉兰苑", "宿舍林荫", "海棠苑"),
     "playground_sunset": ("操场", "田径场", "塑胶跑道", "操场晚霞"),
@@ -306,7 +306,10 @@ async def list_landmarks(db: AsyncSession = Depends(get_db)) -> LandmarksRespons
         item for item in campus_config.get_campus_config().get("landmarks", [])
         if item["key"] != "free_campus"
     ]
-    terms = {p["key"]: _LANDMARK_TERMS.get(p["key"], (p["name"],)) for p in places}
+    terms = {
+        p["key"]: tuple(dict.fromkeys((*_LANDMARK_TERMS.get(p["key"], ()), p["name"])))
+        for p in places
+    }
     real = (
         select(CollectionPhoto.photo_id)
         .join(Collection, Collection.id == CollectionPhoto.collection_id)
@@ -325,21 +328,26 @@ async def list_landmarks(db: AsyncSession = Depends(get_db)) -> LandmarksRespons
         .options(load_only(Photo.id, Photo.title, Photo.description, Photo.search_document, Photo.campus))
         .outerjoin(tags, tags.c.photo_id == Photo.id)
         .outerjoin(real, real.c.photo_id == Photo.id)
-        .where(Photo.status == "approved", Photo.privacy_level == "normal")
+        .where(Photo.status == "approved", Photo.privacy_level == "normal", Photo.is_aigc.is_(False))
         .order_by(real.c.photo_id.is_not(None).desc(), Photo.published_at.desc().nulls_last(), Photo.id)
         .execution_options(yield_per=250)
     )
     counts: dict[str, int] = defaultdict(int)
     picks: dict[str, list[str]] = defaultdict(list)
+    total_photos = 0
     async for photo, names in await db.stream(stmt):
+        matched = False
         text = " ".join(filter(None, (photo.title, photo.description, names, photo.search_document)))
         for key, aliases in terms.items():
             if key == "changping_library" and photo.campus in ("朝阳校区", "海淀校区"):
                 continue
             if any(term in text for term in aliases):
+                matched = True
                 counts[key] += 1
                 if len(picks[key]) < 4:
                     picks[key].append(photo.id)
+        if matched:
+            total_photos += 1  # 同一作品可入多景，总数只计一次。
 
     # 仅对选中的卡片批量读取作者、分类和标签，复用专题的公开白名单。
     cards = await _cards_by_id(db, [pid for ids in picks.values() for pid in ids])
@@ -352,7 +360,7 @@ async def list_landmarks(db: AsyncSession = Depends(get_db)) -> LandmarksRespons
             query=terms[key][0], photo_count=counts[key],
             cover_photo=photos[0] if photos else None, photos=photos,
         ))
-    return LandmarksResponse(landmarks=landmarks, total=len(landmarks))
+    return LandmarksResponse(items=landmarks, total_photos=total_photos)
 
 
 # ── 樱色光谱（按主色自动策展）────────────────────────────────────────

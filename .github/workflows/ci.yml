@@ -62,6 +62,8 @@ jobs:
           .venv/bin/python -m alembic upgrade head
           .venv/bin/python -m alembic current | tee /tmp/sakura-alembic-current
           grep '(head)' /tmp/sakura-alembic-current
+          PYTHONPATH=. .venv/bin/python - --dry-run < scripts/repair_season_mismatch.py
+          PYTHONPATH=. .venv/bin/python - --dry-run < scripts/seed_v20_challenges.py
         env:
           DATABASE_URL: postgresql+asyncpg://sakura:ci_test_password@127.0.0.1:5432/sakura_ci
           SECRET_KEY: ci-only-not-a-secret
@@ -88,6 +90,7 @@ jobs:
           npm run test:core
           npm run test:perf-ux
           npm run test:share
+          npm run test:v20
           npm run build
           test -s dist/fonts/zcool.css
           test -s dist/share-entry.js

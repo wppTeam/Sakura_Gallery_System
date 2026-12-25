@@ -166,12 +166,8 @@ export const useUploadStore = defineStore('upload', () => {
         item.preflightStatus = 'running'
         item.preflightError = null
         try {
-            const [preview, month] = await Promise.all([
-                createPreflightPreview(item.file, controller.signal),
-                readCaptureMonth(item.file),
-            ])
+            const preview = await createPreflightPreview(item.file, controller.signal)
             if (!isCurrentPreflight(item, version)) return
-            item.captureMonth = month
             const response = await preflightPhoto(preview, controller.signal)
             if (!isCurrentPreflight(item, version)) return
             item.preflightResponse = response
@@ -227,6 +223,10 @@ export const useUploadStore = defineStore('upload', () => {
                 preflightError: null,
             })
             fileList.value.push(item)
+            // 月份来自原文件的小段文件头。跳过或重试 AI 预审不应取消、重复这次读取。
+            void readCaptureMonth(file).then(month => {
+                if (fileList.value.includes(item)) item.captureMonth = month
+            })
             queuePreflight(item)
 
             const preview = createPreviewUrl(file)

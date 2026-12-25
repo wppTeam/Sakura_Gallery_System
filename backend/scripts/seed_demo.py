@@ -28,6 +28,7 @@ from app.models import (
     TaxonomyNode,
     User,
 )
+from app.services.campus_config import get_landmark
 from app.services.curation import sync_photo_curation
 from app.services.image_processing import process_uploaded_image
 from app.services.storage import get_storage
@@ -48,6 +49,12 @@ VIEWS = [
     "平湖跃金",
     "花海聆淙",
     "烟雨玉屏",
+]
+# 旧版 landscape 分类和创作台地标是两套目录。按作品匹配地标，保留原有八景筛选。
+LANDMARK_KEYS = [
+    "sakura_avenue", "mirror_lake", "playground_sunset", "yuping_mountain",
+    "changping_library", "mirror_lake", "bell_tower", "yuping_mountain",
+    "dorm_blossom", "mirror_lake", "sakura_avenue", "chaoyang_main",
 ]
 SEASONS = ("Spring", "Summer", "Autumn", "Winter")
 # Title, season index, view index, hour, aspect, sky gradient and three paper-cut layers.
@@ -181,6 +188,7 @@ def illustrate(index: int, path: Path) -> None:
 
 def make_photo(index: int, author: User, now: datetime) -> Photo:
     title, season, view, hour, *_ = SCENES[index]
+    landmark = get_landmark(LANDMARK_KEYS[index]) or {}
     pid = demo_id(title)
     with TemporaryDirectory() as stage:
         original = Path(stage) / "scene.jpg"
@@ -212,13 +220,13 @@ def make_photo(index: int, author: User, now: datetime) -> Photo:
         author=author.display_name,
         filename=f"scene-{index + 1:02}.jpg",
         title=f"{VIEWS[view]} · {title}",
-        description="校园四季系列 · Pillow 程序绘制的演示插画，非实景摄影。",
+        description=f"{landmark.get('name') or '校园四季系列'} · Pillow 程序绘制的演示插画，非实景摄影。",
         status="approved",
         processing_status="completed",
         privacy_level="normal",
         license="CC-BY-4.0",
         season=SEASONS[season],
-        campus="昌平校区",
+        campus=landmark.get("campus") or "昌平校区",
         category="Landscape",
         captured_at=datetime(2025, 3 + season * 3, index + 1, hour),
         published_at=now - timedelta(minutes=index),

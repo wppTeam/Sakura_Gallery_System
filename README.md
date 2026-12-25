@@ -40,7 +40,7 @@ docker compose -f deploy/docker-compose.demo.yml up --build
 
 等 Nginx 启动后打开 **[http://127.0.0.1:8080](http://127.0.0.1:8080)**。无需登录。可用 [就绪检查](http://127.0.0.1:8080/health/ready) 确认数据库与存储状态。
 
-1. 在[探索页](http://127.0.0.1:8080/explore)对比横幅、竖幅和方图，试试按北化八景找图。
+1. 在[探索页](http://127.0.0.1:8080/explore)对比横幅、竖幅和方图，也可以打开[北化八景](http://127.0.0.1:8080/landmarks)，按地标浏览演示插画，点击「AI 重绘此景」预选创作台地标。演示环境关闭了实际生图。
 2. 打开[樱色光谱](http://127.0.0.1:8080/spectrum)，从「樱粉」到「墨」选一幅作品，查看五色板，进入分享工坊制作海报。
 3. 浏览[演示作者](http://127.0.0.1:8080/u/demo_campus)、[主题征集](http://127.0.0.1:8080/challenges)和[每日一图 JSON](http://127.0.0.1:8080/api/v1/open/random?cadence=daily)。
 
@@ -233,7 +233,8 @@ npm run dev
 ### 测试
 
 ```bash
-cd backend && python -m pytest -q
+(cd backend && .venv/bin/python -m pytest -q)
+(cd frontend && npm run test:v20 && npm run build)
 ```
 
 更多部署细节见 [`DEPLOY.md`](DEPLOY.md)，接口清单见 [`docs/API.md`](docs/API.md)，

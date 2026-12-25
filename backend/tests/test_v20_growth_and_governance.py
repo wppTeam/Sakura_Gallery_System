@@ -11,7 +11,7 @@ from app.models import (
     Photo, PhotoClassification, PhotoTag, Tag, TaxonomyFacet, TaxonomyNode, User,
 )
 from app.services import first_publish_reward as reward, moderation, moderation_worker
-from scripts import repair_season_mismatch as seasons, seed_v20_challenges as challenges
+from scripts import repair_season_mismatch as seasons, seed_demo, seed_v20_challenges as challenges
 from test_launch_security_hardening import headers, transaction
 from test_moderation_pipeline import (
     PHOTO_WORKER, _chat_factory, _fetch_all, _patch_pipeline, _prefilter, moderation_env,
@@ -77,6 +77,8 @@ def test_landmark_cards_and_creator_badge(env):
         await db.flush()
         db.add(PhotoTag(photo_id=a.id, tag_id=tag.id))
         (await db.get(Photo, env["p_arr"].id)).status = "pending"
+        db.add(Photo(id="bell-ai", uploader_id=env["bob"].id, title="二教钟楼",
+                     filename="generated.jpg", status="approved", is_aigc=True))
         for i in range(6):
             db.add(Photo(id=f"bell{i}", uploader_id=env["bob"].id,
                          title="二教钟楼", filename="private-name.jpg", status="approved",
@@ -88,7 +90,15 @@ def test_landmark_cards_and_creator_badge(env):
         response = client.get(API + "/collections/landmarks")
         assert response.status_code == 200, response.text
         assert info.await_count == 1
-    places = {p["key"]: p for p in response.json()["landmarks"]}
+    data = response.json()
+    assert data["total_photos"] == 8  # 多景只计一次，AI 图不计入实拍。
+    places = {p["key"]: p for p in data["items"]}
+    presets = client.get(API + "/aigc/studio-presets").json()["landmarks"]
+    assert set(places) == {p["key"] for p in presets if p["key"] != "free_campus"}
+    assert len(seed_demo.LANDMARK_KEYS) == len(seed_demo.SCENES)
+    assert set(seed_demo.LANDMARK_KEYS) == set(places)
+    for place in places.values():
+        assert all(place[k] for k in ("name", "campus", "tag", "accent", "tint", "desc", "query"))
     assert list(places) == [
         "changping_library", "sakura_avenue", "mirror_lake", "yuping_mountain",
         "bell_tower", "chaoyang_main", "dorm_blossom", "playground_sunset",
@@ -113,6 +123,7 @@ def test_latest_stats_safe_revalidation_and_mixed_batch(env):
     client = env["client"]
     auth = headers(env, "admin")
     unsafe = ["warn", "block", "missing", "ai", "portrait", "held", "escalated", "failed", "running", "queued", "none"]
+    unsafe += ["unchecked", "error", "person", "declared", "review", "warnings", "tierless"]
     async def seed(db):
         old = datetime(2025, 1, 1)
         for pid in [*unsafe, "ok", "stale"]:
@@ -123,13 +134,22 @@ def test_latest_stats_safe_revalidation_and_mixed_batch(env):
             ))
             if pid == "none":
                 continue
-            rules = {"blocked": False, "hits": []}
+            rules = {"blocked": False, "hits": [], "checked": True}
+            if pid == "unchecked":
+                del rules["checked"]
+            if pid == "declared":
+                rules["aigc_declaration"] = {"declared": True}
+            if pid == "warnings":
+                rules["warnings"] = ["duplicate"]
             if pid in ("warn", "block"):
                 rules["hits"].append({"severity": pid})
             db.add(ModerationReview(
                 id="z-" + pid, photo_id=pid, created_at=old,
                 status=pid if pid in ("failed", "running", "queued") else "completed",
-                suggested_tier="L0", tier="L1" if pid == "escalated" else "L0",
+                suggested_tier="L0", tier={"escalated": "L1", "tierless": None}.get(pid, "L0"),
+                error="failed" if pid == "error" else None,
+                prefilter={"has_identifiable_person": True} if pid == "person" else None,
+                escalation={"needs_human": True} if pid == "review" else None,
                 final_decision="hold" if pid == "held" else None,
                 rules=None if pid == "missing" else rules,
             ))
@@ -137,8 +157,14 @@ def test_latest_stats_safe_revalidation_and_mixed_batch(env):
         db.add(ModerationReview(photo_id=env["p_bob"].id, status="failed"))
     transaction(env, seed)
     stats = client.get(MOD + "/stats?days=1", headers=auth).json()
-    assert stats["pending_total"] == 13
-    assert stats["pending_actionable"] == client.get(MOD + "/queue?actionable=true", headers=auth).json()["total"] == 11
+    queue = client.get(MOD + "/queue?actionable=true&limit=100", headers=auth).json()
+    assert stats["pending_total"] == len(unsafe) + 2
+    assert stats["pending_actionable"] == queue["total"] == len(unsafe)
+    assert {r["photo_id"] for r in queue["items"] if r["safe_l0"]} == {"ok", "stale"}
+    ok = next(r for r in queue["items"] if r["photo_id"] == "ok")
+    assert ok["photo"]["privacy_level"] == "normal" and ok["photo"]["is_aigc"] is False
+    assert ok["suggested_tier"] == ok["tier"] == "L0"
+    assert ok["status"] == "completed" and ok["rules"]["checked"]
     assert stats["pending_latest_failed"] == stats["pending_no_review"] == 1
     assert stats["pending_latest_running"] == stats["l0_safe_count"] == 2
 
@@ -150,9 +176,10 @@ def test_latest_stats_safe_revalidation_and_mixed_batch(env):
     assert client.post(url, json={"photo_ids": ["ok"] * 51}, headers=auth).status_code == 422
     pids = [*unsafe, "stale", "absent", "ok", "ok"]
     data = client.post(url, json={"photo_ids": pids}, headers=auth).json()
-    assert data["succeeded"] == 1 and data["failed"] == len(pids) - 1
-    assert data["items"][-2]["ok"]
-    assert all(item.get("error") == "不符合 L0 安全批审条件" for item in data["items"] if not item["ok"])
+    assert data["approved"] == 1 and data["skipped"] == len(pids) - 1
+    assert [item["photo_id"] for item in data["results"]] == pids
+    assert data["results"][-2]["approved"]
+    assert all(item["reason"] == "不符合 L0 安全批审条件" for item in data["results"] if not item["approved"])
 
     async def verify(db):
         assert (await db.get(Photo, "ok")).status == "approved"

@@ -3,6 +3,8 @@ import logging
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.aigc_quota import AigcQuotaGrant
@@ -33,10 +35,13 @@ async def grant_first_publish_reward_if_eligible(db: AsyncSession, photo: Photo)
             if existing:
                 return False
             grant_id = str(uuid5(NAMESPACE_URL, f"sakura-gallery/{REWARD_REASON}/{uid}"))
-            db.add(AigcQuotaGrant(
+            # 双事务都查到空台账时，只有真正插入的事务才能发送通知。
+            insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+            stmt = insert(AigcQuotaGrant).values(
                 id=grant_id, user_id=uid, amount=1, reason=REWARD_REASON, granted_by=None,
-            ))
-            await db.flush()
+            ).on_conflict_do_nothing(index_elements=[AigcQuotaGrant.id]).returning(AigcQuotaGrant.id)
+            if (await db.execute(stmt)).scalar_one_or_none() is None:
+                return False
             await notify_user(
                 db, user_id=uid, type=REWARD_REASON, related_id=photo.id,
                 title="首作过审纪念 · 获赠 1 次 AI 创作额度",
