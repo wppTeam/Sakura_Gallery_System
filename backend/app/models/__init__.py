@@ -28,6 +28,7 @@ from app.models.photo_cluster import PhotoCluster
 from app.models.upload_preflight import UploadPreflight
 from app.models.community import PhotoLike, PhotoComment, UserFollow
 from app.models.photo_critique import PhotoCritique
+from app.models.share_stats import ShareDaily
 
 __all__ = [
     "User",
@@ -70,5 +71,6 @@ __all__ = [
     "PhotoComment",
     "UserFollow",
     "PhotoCritique",
+    "ShareDaily",
 ]
 
