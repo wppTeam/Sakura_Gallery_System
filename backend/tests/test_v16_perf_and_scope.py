@@ -224,7 +224,9 @@ def test_preview_sse_public_cards_and_skip_context(env, monkeypatch):
     assert preview["results"][0]["thumb_url"]
     assert preview["results"][0]["filename"] is None
     assert ids(preview["results"]) == ids(events[-2][1]["results"])
-    assert model.await_args.kwargs["timeout"] == 5.5
+    assert tool_agent.TOOL_AGENT_TOTAL_BUDGET_SECONDS == 18.0
+    assert model.await_args.kwargs["timeout"] == 10.0
+    assert events[-2][1]["fallback_reason"] == "tool_agent_timeout"
     assert "preview" not in dict(stream("东操场", history=["上次"]))
     assert "preview" not in dict(stream("#2 东操场"))
 
@@ -250,7 +252,33 @@ def test_tool_timeout_keeps_hits(env, monkeypatch):
     events = asyncio.run(asyncio.wait_for(run(), timeout=1.5))
     assert 0 < timeouts[1] < timeouts[0] <= 0.351
     assert events[-2]["data"]["hits"][0].photo_id == env["p_bob"].id
+    assert events[-2]["data"]["fallback_reason"] == "explainer_failed"
+    assert "1 件相关作品" in events[-2]["data"]["explanation"]
     assert events[-1]["event"] == "done"
+
+
+def test_tool_summary_error_keeps_both_rounds(env, monkeypatch):
+    monkeypatch.setattr(tool_agent.settings, "AGENT_SEARCH_ENABLED", True)
+    calls = []
+
+    async def chat(*args, tool_choice, **kwargs):
+        calls.append(tool_choice)
+        if tool_choice == "none":
+            raise RuntimeError("summary unavailable")
+        query = "东操场" if len(calls) == 1 else "樱花大道"
+        call = SimpleNamespace(name="lexical_search", arguments={"query": query}, id=str(len(calls)))
+        return SimpleNamespace(tool_calls=[call], assistant_message={})
+
+    monkeypatch.setattr(tool_agent, "chat_with_tools", chat)
+
+    async def run():
+        return [ev async for ev in tool_agent.stream_tool_agent_search(env["SessionLocal"], query="校园")]
+
+    result = asyncio.run(run())[-2]["data"]
+    assert calls == ["auto", "auto", "none"]
+    assert result["fallback_reason"] == "explainer_failed"
+    assert {hit.photo_id for hit in result["hits"]} == {env["p_sa"].id, env["p_bob"].id}
+    assert "2 件相关作品" in result["explanation"]
 
 
 def test_http_pool_reuses_only_in_same_loop(monkeypatch):

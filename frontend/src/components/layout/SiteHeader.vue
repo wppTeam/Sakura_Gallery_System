@@ -14,6 +14,7 @@
       <nav class="desktop-nav" aria-label="主导航">
         <RouterLink class="nav-link" :class="{ 'is-active': isExplore }" to="/explore">探索</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isCollections }" to="/collections">专题</RouterLink>
+        <RouterLink class="nav-link" active-class="is-active" to="/landmarks">八景</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isChallenges }" to="/challenges">征集</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isSpectrum }" to="/spectrum">光谱</RouterLink>
         <RouterLink class="nav-link" :class="{ 'is-active': isCreators }" to="/creators">创作者</RouterLink>
@@ -191,6 +192,7 @@ const router = useRouter()
 const DRAWER_LINKS = [
   { to: '/explore', label: '探索' },
   { to: '/collections', label: '专题' },
+  { to: '/landmarks', label: '八景' },
   { to: '/challenges', label: '主题征集' },
   { to: '/spectrum', label: '光谱' },
   { to: '/creators', label: '创作者' },
@@ -766,8 +768,8 @@ onBeforeUnmount(() => {
 }
 
 /* ---------- 响应式 ---------- */
-/* 1081–1180px 窄桌面：收紧导航与搜索框间距，避免文字折行挤压 */
-@media (min-width: 1081px) and (max-width: 1180px) {
+/* 1081–1280px 窄桌面：收紧导航与搜索框间距，避免文字折行挤压 */
+@media (min-width: 1081px) and (max-width: 1280px) {
   .header-inner {
     gap: 12px;
   }
@@ -795,7 +797,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 1080px 以下切换为移动抽屉，避免 7 个桌面导航项 + 搜索框挤成两行 */
+/* 1080px 以下切换为移动抽屉，避免 8 个桌面导航项 + 搜索框挤成两行 */
 @media (max-width: 1080px) {
   .header-search {
     width: 190px;

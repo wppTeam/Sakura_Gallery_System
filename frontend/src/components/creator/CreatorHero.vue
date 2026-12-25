@@ -14,6 +14,7 @@
           <span v-if="profile.buctVerified" class="cr-buct-badge" title="已通过北化校园邮箱认证">
             ✓ 北化认证创作者
           </span>
+          <span v-if="profile.firstPublishBadge" class="cr-buct-badge cr-first-badge">✿ 首作纪念</span>
         </div>
         <p class="cr-handle">@{{ profile.username }}</p>
         <p v-if="profile.bio" class="cr-bio">{{ profile.bio }}</p>
@@ -211,6 +212,12 @@ function formatNumber(value: number): string {
   color: var(--sakura-deep);
   background: var(--sakura-pale);
   border: 1px solid rgba(201, 58, 99, 0.24);
+}
+
+.cr-first-badge {
+  color: #905416;
+  background: #fff6df;
+  border-color: #f2d8a2;
 }
 
 .cr-follow-row {

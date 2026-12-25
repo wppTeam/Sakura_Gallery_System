@@ -76,9 +76,11 @@ export interface Photo {
 }
 
 export interface UploadPreflightResponse {
+  captured_at?: string | null
   id: string
   status: 'completed' | 'failed' | string
   suggestions: {
+    captured_at?: string | null
     title?: string | null
     description?: string | null
     caption?: string | null

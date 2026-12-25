@@ -90,6 +90,8 @@ export interface ModerationPhoto {
   height: number
   thumbUrl: string
   isRedacted: boolean
+  privacyLevel: string
+  isAigc: boolean | null
   /** 管理端可见的上传者展示名（公开身份，非真实姓名/学号） */
   displayName: string
   username: string
@@ -183,6 +185,7 @@ export interface ModerationReview {
   status: string
   tier: ModerationTier | null
   suggestedTier: ModerationTier | null
+  safeL0: boolean
   rules: RuleResult | null
   prefilter: PrefilterResult | null
   escalation: EscalationResult | null
@@ -236,6 +239,12 @@ export interface ModerationStats {
   byTier: Record<ModerationTier, number>
   byStatus: Record<string, number>
   pendingHuman: number
+  pendingTotal: number | null
+  pendingActionable: number
+  pendingLatestFailed: number | null
+  pendingLatestRunning: number | null
+  pendingNoReview: number | null
+  l0SafeCount: number | null
   avgLatencyMs: number
   promptTokens: number
   completionTokens: number
@@ -282,6 +291,9 @@ function normalizePhoto(raw: unknown): ModerationPhoto | null {
     // pending 照片的缩略图端点需要鉴权，统一走 getPhotoUrl 拼 access_token
     thumbUrl: getPhotoUrl(id, 'thumbnail') || resolveThumbUrl(firstString(raw.thumb_url, raw.thumbUrl, raw.thumb_path)),
     isRedacted: toBoolean(raw.is_redacted ?? raw.isRedacted),
+    privacyLevel: firstString(raw.privacy_level, raw.privacyLevel),
+    isAigc: raw.kind === 'aigc' || raw.aigc_label || toBoolean(raw.is_aigc ?? raw.isAigc)
+      ? true : raw.is_aigc === false || raw.isAigc === false || raw.kind === 'photo' ? false : null,
     displayName: firstString(uploader.display_name, uploader.displayName),
     username: firstString(uploader.username),
     createdAt: firstString(raw.created_at, raw.createdAt),
@@ -421,6 +433,7 @@ export function normalizeReview(raw: unknown): ModerationReview {
     status: firstString(reviewRaw.status) || 'queued',
     tier: normalizeTier(reviewRaw.tier),
     suggestedTier: normalizeTier(reviewRaw.suggested_tier ?? reviewRaw.suggestedTier),
+    safeL0: reviewRaw.safe_l0 === true,
     rules: normalizeRules(reviewRaw.rules),
     prefilter: normalizePrefilter(reviewRaw.prefilter),
     escalation: normalizeEscalation(reviewRaw.escalation),
@@ -530,6 +543,7 @@ export async function getModerationStats(days = 7): Promise<ModerationStats> {
   for (const [key, value] of Object.entries(byStatusRaw)) {
     byStatus[String(key)] = toNumber(value)
   }
+  const optionalCount = (value: unknown) => value == null ? null : toNumber(value)
   const remainingRaw = root.remaining_calls ?? root.remainingCalls
   const agrRaw = isRecord(root.agreement) ? root.agreement : {}
   const agreement: ModerationAgreement = {
@@ -547,6 +561,12 @@ export async function getModerationStats(days = 7): Promise<ModerationStats> {
     byTier,
     byStatus,
     pendingHuman: toNumber(root.pending_human ?? root.pendingHuman),
+    pendingTotal: optionalCount(root.pending_total),
+    pendingActionable: toNumber(root.pending_actionable ?? root.pending_human ?? root.pendingHuman),
+    pendingLatestFailed: optionalCount(root.pending_latest_failed),
+    pendingLatestRunning: optionalCount(root.pending_latest_running),
+    pendingNoReview: optionalCount(root.pending_no_review),
+    l0SafeCount: optionalCount(root.l0_safe_count),
     avgLatencyMs: toNumber(root.avg_latency_ms ?? root.avgLatencyMs),
     promptTokens: toNumber(root.prompt_tokens ?? root.promptTokens),
     completionTokens: toNumber(root.completion_tokens ?? root.completionTokens),
@@ -719,4 +739,20 @@ export async function submitBatchRerun(payload: BatchRerunPayload): Promise<Batc
     failed: toNumber(raw.failed, items.filter((item) => !item.ok).length),
     items,
   }
+}
+
+interface SafeApprovalResponse {
+  approved: number
+  skipped: number
+  results: Array<{ photo_id: string; approved: boolean; reason?: string | null }>
+}
+
+export async function submitBatchApproveSafe(photoIds: string[]) {
+  const raw = await request.post<SafeApprovalResponse>('/api/v1/admin/moderation/batch-approve-safe', {
+    photo_ids: photoIds,
+  }, { timeout: 60000 })
+  const items = raw.results.map(item => ({
+    photoId: item.photo_id, approved: item.approved, reason: item.reason,
+  }))
+  return { approved: raw.approved, skipped: raw.skipped, items }
 }

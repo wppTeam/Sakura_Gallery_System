@@ -1336,30 +1336,29 @@ BACKUP_DIR=~/sakura-backups bash deploy/backup.sh
 
 ### 17.3 可用性巡检与告警
 
-`deploy/uptime_check.py`（仅标准库）检查三项：`/healthz`、`/api/v1/photos/public?limit=1`、`/sitemap.xml`；失败重试一次，仍失败则通过 **Resend** 发告警邮件：
+宿主机运行 `python3 deploy/uptime_check.py` 即可，脚本只依赖 Python 标准库。无参数且未设置阈值时沿用原有三项 HTTP 检查，现有 cron 无需改动。
 
-- 同一故障 `ALERT_COOLDOWN_MINUTES`（默认 30）分钟内只告警一次，恢复时发一封「已恢复」；
-- 收件人 `ALERT_EMAIL_TO`（未设置则只记日志），发信配置读同目录 `.env.prod` 的 `RESEND_API_KEY/RESEND_FROM`；
-- 状态文件默认 `<repo>/.tmp/sakura-uptime-state.json`（写失败自动落 `/tmp`）。
+- `/health/ready` 必须返回 HTTP 200、JSON 字段 `status="ready"` 和布尔值 `checks.database=true`。
+- `/api/v1/photos/public?limit=1` 必须返回 HTTP 200 与合法 JSON。
+- `/sitemap.xml` 必须返回 HTTP 200 且包含 `<urlset`。
 
-```bash
-# 手动巡检
-python3 deploy/uptime_check.py
-# [+] 巡检通过：https://buct-sakura.cn
-# 生产 cron（2026-11-24 已安装，每 5 分钟）
-*/5 * * * * cd $HOME/sakura-gallery && ALERT_EMAIL_TO=<你的邮箱> python3 deploy/uptime_check.py >> $HOME/sakura-uptime.log 2>&1
-```
+加 `--strict-ops` 可同时启用以下三项检查。环境变量逐项覆盖默认值，空白按未设置处理。无开关时可仅设置需要的那一项。阈值必须为正数，磁盘上限为 100，配置错误也会告警。
 
-可选运维检查（默认关闭，生产建议打开）：
+| 环境变量 | 严格模式默认值 | 检查对象 |
+|---|---|---|
+| `UPTIME_DISK_MAX_PERCENT` | 85% | `UPTIME_DISK_PATH` 所在文件系统，默认 `/` |
+| `UPTIME_PG_DUMP_MAX_AGE_HOURS` | 30 小时 | `BACKUP_DIR` 下最新的 `pg-*.dump`，默认 `/var/backups/sakura-gallery` |
+| `UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS` | 36 小时 | 通过运行中的生产 backend 容器检查对象存储，`BACKUP_REMOTE_PREFIX` 默认 `backups` |
+
+先确认备份目录与 `backup.sh` 一致，执行 cron 的用户可访问 Docker，且已配置异地备份。仅做本地备份的站点请单独设置前两项。以下示例每 5 分钟巡检，远端阈值覆盖为 40 小时。
 
 ```cron
-*/5 * * * * cd $HOME/sakura-gallery && ALERT_EMAIL_TO=<你的邮箱> UPTIME_DISK_MAX_PERCENT=90 BACKUP_DIR=$HOME/sakura-backups UPTIME_PG_DUMP_MAX_AGE_HOURS=26 UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS=26 python3 deploy/uptime_check.py >> $HOME/sakura-uptime.log 2>&1
+*/5 * * * * cd $HOME/sakura-gallery && ALERT_EMAIL_TO=ops@example.org BACKUP_DIR=$HOME/sakura-backups UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS=40 python3 deploy/uptime_check.py --strict-ops >> $HOME/sakura-uptime.log 2>&1
 ```
 
-- `UPTIME_DISK_MAX_PERCENT`：源站本地磁盘水位；
-- `UPTIME_PG_DUMP_MAX_AGE_HOURS` + `BACKUP_DIR`：本地最新 PG dump 年龄；
-- `UPTIME_REMOTE_BACKUP_MAX_AGE_HOURS`：通过 backend 容器只读检查 COS 最新 dump，宿主无需 boto3；
-- 缺失、空备份、过旧和检查执行异常都进入现有告警/恢复流程；`backup.sh` 在要求异地备份但上传失败时非零退出。
+- `UPTIME_BASE_URL` 默认 `https://buct-sakura.cn`，自部署时请改为本站地址。`UPTIME_TIMEOUT` 默认 15 秒，`UPTIME_REMOTE_CHECK_TIMEOUT` 默认每条 Docker 命令 60 秒。
+- 备份缺失、为空、超时或检查失败均在 10 秒后重试一次。仍失败则退出 1，恢复退出 0。`ALERT_EMAIL_TO` 为空时仅记录日志。发信从 `ENV_FILE`（默认 `deploy/.env.prod`）读取 `RESEND_API_KEY` 与 `RESEND_FROM`，其他巡检变量需在宿主环境设置。
+- `ALERT_COOLDOWN_MINUTES` 默认 30 分钟，持续故障期间限制重复告警，恢复时发送一次通知。多站点巡检请分别设置 `UPTIME_STATE_FILE`，默认 `<repo>/.tmp/sakura-uptime-state.json`，写入失败时尝试 `/tmp`。
 
 ### 17.4 安全响应头（HSTS）
 

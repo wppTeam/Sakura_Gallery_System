@@ -637,9 +637,8 @@ def test_decision_approve_writes_audit_and_notification(moderation_env):
         moderation_env,
         select(Notification).where(Notification.related_id == PHOTO_SEEDED),
     )
-    assert len(notifications) == 1
-    assert notifications[0].type == "photo_approved"
-    assert notifications[0].user_id == OWNER_ID
+    assert sorted(n.type for n in notifications) == ["first_publish_reward", "photo_approved"]
+    assert all(n.user_id == OWNER_ID for n in notifications)
 
 
 def test_decision_reject_sets_photo_rejected(moderation_env):

@@ -38,6 +38,7 @@ from app.models.photo import Photo
 from app.models.user import User
 from app.services.audit import log_audit
 from app.services.curation import sync_photo_curation
+from app.services.first_publish_reward import grant_first_publish_reward_if_eligible
 from app.services.moderation import VALID_TIERS
 from app.services.moderation_worker import (
     enqueue_moderation,
@@ -81,6 +82,8 @@ class ModerationPhotoBrief(BaseModel):
     filename: Optional[str] = None
     status: Optional[str] = None
     processing_status: Optional[str] = None
+    privacy_level: Optional[str] = None
+    is_aigc: Optional[bool] = None
     category: Optional[str] = None
     season: Optional[str] = None
     width: Optional[int] = None
@@ -114,6 +117,7 @@ class ModerationReviewOut(BaseModel):
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     photo: Optional[ModerationPhotoBrief] = None
+    safe_l0: bool = False
 
 
 class ModerationQueueResponse(BaseModel):
@@ -175,6 +179,22 @@ class ModerationDecisionRequest(BaseModel):
     final_tier: Optional[TierLiteral] = Field(None, description="人工确认的发布级别")
 
 
+class SafeApprovalRequest(BaseModel):
+    photo_ids: list[str] = Field(min_length=1, max_length=50)
+
+
+class SafeApprovalResult(BaseModel):
+    photo_id: str
+    approved: bool
+    reason: str | None = None
+
+
+class SafeApprovalResponse(BaseModel):
+    approved: int
+    skipped: int
+    results: list[SafeApprovalResult]
+
+
 class ModerationBatchDecisionRequest(BaseModel):
     """批量人工终判请求（一次最多 50 张）。"""
 
@@ -217,7 +237,16 @@ class ModerationAgreementStats(BaseModel):
     false_negative_rate: float = 0.0
 
 
-class ModerationStatsResponse(BaseModel):
+class PendingStats(BaseModel):
+    pending_total: int = 0
+    pending_actionable: int = 0
+    pending_latest_failed: int = 0
+    pending_latest_running: int = 0
+    pending_no_review: int = 0
+    l0_safe_count: int = 0
+
+
+class ModerationStatsResponse(PendingStats):
     days: int
     total: int
     by_tier: dict[str, int]
@@ -266,6 +295,8 @@ def _photo_brief(
         filename=photo.filename,
         status=photo.status,
         processing_status=photo.processing_status,
+        privacy_level=photo.privacy_level,
+        is_aigc=photo.is_aigc,
         category=photo.category,
         season=photo.season,
         width=photo.width,
@@ -306,6 +337,9 @@ def _review_out(
         created_at=review.created_at,
         updated_at=review.updated_at,
         photo=_photo_brief(target_photo, uploader),
+        safe_l0=target_photo is not None and _safe_l0(
+            target_photo.status, target_photo.privacy_level, target_photo.is_aigc, review,
+        ),
     )
 
 
@@ -405,6 +439,73 @@ async def drain_moderation_queue(
 ):
     processed = await process_pending_reviews(limit=limit)
     return ModerationDrainResponse(processed=processed)
+
+
+def _safe_l0(photo_status, privacy_level, is_aigc, review) -> bool:
+    """统计和提交共用。规则证据缺失、人工挂起或合并后升档均不快批。"""
+    if (
+        photo_status != "pending" or privacy_level != "normal" or is_aigc is not False
+        or review is None or review.status != "completed" or review.final_decision is not None
+        or review.error or review.suggested_tier != "L0" or review.tier != "L0"
+    ):
+        return False
+    rules = review.rules
+    if (
+        not isinstance(rules, dict) or rules.get("checked") is not True
+        or rules.get("blocked") is not False or rules.get("blocks") or rules.get("warnings")
+    ):
+        return False
+    declaration = rules.get("aigc_declaration") or {}
+    prefilter = review.prefilter or {}
+    escalation = review.escalation or {}
+    if not all(isinstance(value, dict) for value in (declaration, prefilter, escalation)):
+        return False
+    if (
+        declaration.get("declared") or prefilter.get("likely_aigc")
+        or prefilter.get("sensitive_content") or prefilter.get("sensitive")
+        or prefilter.get("has_identifiable_person") or prefilter.get("watermark")
+        or prefilter.get("copyright_risk") in ("medium", "high")
+        or escalation.get("needs_human") or escalation.get("decision") in ("reject", "hold")
+        or escalation.get("final_tier") in ("L1", "L2")
+    ):
+        return False
+    hits = rules.get("hits")
+    return (
+        rules.get("max_severity") in (None, "none", "info")
+        and isinstance(hits, list)
+        and all(isinstance(hit, dict) and hit.get("severity") == "info" for hit in hits)
+    )
+
+
+async def _pending_stats(db: AsyncSession, latest) -> PendingStats:
+    """当前积压不受 days 窗口限制。左连接保留未入队作品，仅流式读取判定所需列。"""
+    stats = PendingStats()
+    stmt = (
+        select(
+            Photo.status.label("photo_status"), Photo.privacy_level, Photo.is_aigc,
+            latest.c.status, latest.c.final_decision,
+            latest.c.suggested_tier, latest.c.tier, latest.c.rules,
+            latest.c.error, latest.c.prefilter, latest.c.escalation,
+        )
+        .outerjoin(latest, latest.c.photo_id == Photo.id)
+        .where(Photo.status == "pending")
+        .execution_options(yield_per=250)
+    )
+    async for row in await db.stream(stmt):
+        stats.pending_total += 1
+        if row.status is None:
+            stats.pending_no_review += 1
+            continue
+        # 与 /queue?actionable=true 保持同一口径，failed/running 是其中的状态细分。
+        if row.final_decision is None:
+            stats.pending_actionable += 1
+        if row.status == "failed":
+            stats.pending_latest_failed += 1
+        elif row.status in ("queued", "running"):
+            stats.pending_latest_running += 1
+        elif _safe_l0(row.photo_status, row.privacy_level, row.is_aigc, row):
+            stats.l0_safe_count += 1
+    return stats
 
 
 @router.get("/stats", response_model=ModerationStatsResponse, summary="审核统计")
@@ -518,7 +619,9 @@ async def get_moderation_stats(
         false_negative_rate=round(fn_count / reviewed_total, 4) if reviewed_total else 0.0,
     )
 
+    pending = await _pending_stats(db, latest_reviews)
     return ModerationStatsResponse(
+        **pending.model_dump(),
         days=days,
         total=int(total or 0),
         by_tier=by_tier,
@@ -752,7 +855,7 @@ async def _apply_decision(
     reason: Optional[str],
     final_tier: Optional[str],
     request: Request,
-    current_user: User,
+    reviewer_id: str,
 ) -> None:
     """把人工终判写进 review / photo，并记审计与通知（不 commit，由调用方决定事务边界）。"""
     resolved_tier = final_tier or review.tier or "L2"
@@ -762,7 +865,7 @@ async def _apply_decision(
     review.final_decision = decision
     review.final_tier = resolved_tier
     review.tier = resolved_tier
-    review.reviewer_id = current_user.id
+    review.reviewer_id = reviewer_id
     review.reviewed_at = datetime.utcnow()
     if decision == "hold" and review.status != "completed":
         review.status = "completed"
@@ -786,7 +889,7 @@ async def _apply_decision(
     }
     await log_audit(
         db,
-        user_id=current_user.id,
+        user_id=reviewer_id,
         action=f"moderation.{decision}",
         resource_type="photo",
         resource_id=photo.id,
@@ -805,6 +908,7 @@ async def _apply_decision(
         if decision == "approve":
             from app.services.notification import notify_followers_on_photo_approved
             await notify_followers_on_photo_approved(db, photo)
+            await grant_first_publish_reward_if_eligible(db, photo)
 
 
 @router.post("/{photo_id}/decision", response_model=ModerationReviewOut, summary="人工终判")
@@ -837,11 +941,50 @@ async def decide_moderation(
         reason=payload.reason,
         final_tier=payload.final_tier,
         request=request,
-        current_user=current_user,
+        reviewer_id=current_user.id,
     )
     await db.commit()
     await db.refresh(review)
     return _review_out(review, photo)
+
+
+@router.post("/batch-approve-safe", response_model=SafeApprovalResponse,
+             response_model_exclude_none=True, summary="仅放行通过安全复核的 L0 作品")
+async def batch_approve_safe(
+    payload: SafeApprovalRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_auditor_user),
+):
+    reviewer_id = current_user.id  # rollback 后 ORM 对象会过期
+    results = []
+    for pid in payload.photo_ids:
+        try:
+            # 先锁照片，再读取最新审核，避免使用列表页过时的审核快照。
+            photo = await db.get(Photo, pid, with_for_update=True, populate_existing=True)
+            review = await get_latest_review(db, pid, lock=True) if photo else None
+            if not photo or not _safe_l0(photo.status, photo.privacy_level, photo.is_aigc, review):
+                await db.rollback()
+                results.append(SafeApprovalResult(
+                    photo_id=pid, approved=False, reason="不符合 L0 安全批审条件",
+                ))
+                continue
+            await _apply_decision(
+                db, photo, review, decision="approve", reason="L0 安全批量放行",
+                final_tier="L0", request=request, reviewer_id=reviewer_id,
+            )
+            await db.commit()
+            results.append(SafeApprovalResult(photo_id=pid, approved=True))
+        except Exception:
+            await db.rollback()
+            logger.warning("安全批审失败 photo=%s", pid, exc_info=True)
+            results.append(SafeApprovalResult(
+                photo_id=pid, approved=False, reason="处理失败，请稍后重试",
+            ))
+    approved = sum(item.approved for item in results)
+    return SafeApprovalResponse(
+        approved=approved, skipped=len(results) - approved, results=results,
+    )
 
 
 @router.post(
@@ -861,6 +1004,7 @@ async def batch_decide_moderation(
     结果里逐条返回 ``ok`` 与 ``error``，前端据此报告。
     """
     results: list[ModerationBatchItemResult] = []
+    reviewer_id = current_user.id
     for photo_id in payload.photo_ids:
         photo = await db.get(Photo, photo_id)
         if photo is None:
@@ -889,7 +1033,7 @@ async def batch_decide_moderation(
                 reason=payload.reason,
                 final_tier=payload.final_tier,
                 request=request,
-                current_user=current_user,
+                reviewer_id=reviewer_id,
             )
             await db.commit()
             results.append(

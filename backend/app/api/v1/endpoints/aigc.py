@@ -785,7 +785,7 @@ async def publish_generation_direct(
                 user_id=source_photo.uploader_id,
                 title="你的作品收到了新的 AI 二创",
                 content=f"{author_name} 基于你的《{source_photo.title or '作品'}》创作了衍生作品，审核通过后将在作品详情页展示血缘联动。",
-                type="system",
+                type="photo_remixed",
                 related_id=source_photo.id,
             )
 

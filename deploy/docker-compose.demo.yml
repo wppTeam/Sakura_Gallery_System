@@ -1,0 +1,75 @@
+# 仅限本地演示。以下公开值只用于隔离的 Demo，绝不用于生产或对外提供服务。
+# 在仓库根目录执行 docker compose -f deploy/docker-compose.demo.yml up --build
+name: sakura-gallery-demo
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sakura_demo
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: local-demo-only
+    volumes:
+      - demo-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "demo", "-d", "sakura_demo"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: ../deploy/Dockerfile.backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://demo:local-demo-only@postgres:5432/sakura_demo
+      SECRET_KEY: local-demo-only-local-demo-only-local-demo-only
+      DEBUG: "false"
+      APP_VERSION: "2.0.0"
+      SITE_BASE_URL: http://127.0.0.1:8080
+      ALLOWED_ORIGINS: '["http://127.0.0.1:8080"]'
+      STORAGE_BACKEND: local
+      UPLOAD_DIR: /app/uploads
+      AI_ENABLED: "false"
+      AI_SEARCH_ENABLED: "false"
+      VISUAL_EMBEDDING_ENABLED: "false"
+      AIGC_GENERATION_ENABLED: "false"
+      AIGC_DRAFT_SUCCESS_RETENTION_DAYS: "0"
+      AIGC_DRAFT_FAILED_RETENTION_DAYS: "0"
+      MODERATION_ENABLED: "false"
+      EMAIL_ENABLED: "false"
+      REQUIRE_EMAIL_VERIFICATION: "false"
+      ALLOW_PASSWORDLESS_EMAIL_LOGIN: "false"
+    volumes:
+      - demo-uploads:/app/uploads
+      - ../backend/scripts/seed_demo.py:/app/scripts/seed_demo.py:ro
+    # 生产镜像不包含 scripts。仅在此处替换入口，先迁移再填充，最后启动单 worker。
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        alembic upgrade head
+        python scripts/seed_demo.py --apply
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 120s
+      retries: 12
+
+  nginx:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+
+volumes:
+  demo-db:
+  demo-uploads:

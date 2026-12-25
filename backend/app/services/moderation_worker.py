@@ -29,6 +29,7 @@ from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.models.moderation import ModerationReview
 from app.models.photo import Photo
+from app.services.first_publish_reward import grant_first_publish_reward_if_eligible
 from app.services.moderation import moderate_photo
 
 logger = logging.getLogger(__name__)
@@ -38,15 +39,17 @@ CELERY_TASK_NAME = "app.tasks.moderation.run_photo_moderation"
 
 
 async def get_latest_review(
-    db: AsyncSession, photo_id: str
+    db: AsyncSession, photo_id: str, *, lock: bool = False
 ) -> ModerationReview | None:
     """取某照片最新一次审核记录。"""
     stmt = (
         select(ModerationReview)
         .where(ModerationReview.photo_id == photo_id)
-        .order_by(ModerationReview.created_at.desc())
+        .order_by(ModerationReview.created_at.desc(), ModerationReview.id.desc())
         .limit(1)
     )
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     return (await db.execute(stmt)).scalars().first()
 
 
@@ -147,6 +150,11 @@ async def run_moderation(
                 if not result.suggested_tier:
                     result.suggested_tier = result.tier
 
+            if (
+                result is not None and result.status == "completed"
+                and result.final_decision == "approve" and result.final_tier == "L0"
+            ):
+                await grant_first_publish_reward_if_eligible(db, photo)
             await db.commit()
         except (StaleDataError, PendingRollbackError):
             # 审核期间照片被删除（review 级联消失）：UPDATE 匹配 0 行。

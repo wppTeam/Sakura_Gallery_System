@@ -32,6 +32,15 @@
       </div>
     </header>
 
+    <div v-if="stats && !statsError" class="backlog" aria-label="当前待审积压">
+      <strong>待审作品 {{ stats.pendingTotal ?? '—' }}</strong>
+      <span>待人工复核 {{ stats.pendingActionable }}</span>
+      <span>最新审核失败可重跑 {{ stats.pendingLatestFailed ?? '—' }}</span>
+      <span>排队或运行中 {{ stats.pendingLatestRunning ?? '—' }}</span>
+      <span>无审核记录 {{ stats.pendingNoReview ?? '—' }}</span>
+      <span>安全 L0 {{ stats.l0SafeCount ?? '—' }}</span>
+      <small>{{ stats.pendingTotal == null ? '旧版统计仅提供待人工数' : '每张作品只计最新一次审核' }}</small>
+    </div>
     <StatsBar
       :stats="stats"
       :loading="statsLoading"
@@ -91,6 +100,17 @@
           </template>
         </n-alert>
 
+        <n-alert v-if="safeReport" class="queue-alert" :type="safeReport.error ? 'warning' : 'info'"
+          closable @close="safeReport = null">
+          已放行 {{ safeReport.approved }} 张，跳过 {{ safeReport.skipped }} 张。{{ safeReport.error }}
+          <details v-if="safeReport.details.length">
+            <summary>查看处理明细</summary>
+            <ul class="batch-failures__list">
+              <li v-for="(line, i) in safeReport.details" :key="i">{{ line }}</li>
+            </ul>
+          </details>
+        </n-alert>
+
         <div class="queue-bulk" aria-label="批量操作">
           <label class="queue-select-all">
             <input
@@ -115,6 +135,10 @@
               @click="openSelectedRerun"
             >
               重跑已选失败{{ selectedFailedCount ? `（${selectedFailedCount}）` : '' }}
+            </n-button>
+            <n-button size="tiny" type="success" :disabled="!safeCount || queueLoading"
+              :loading="safeRunning" @click="confirmSafeApproval">
+              安全批量放行 L0（{{ safeCount }}）
             </n-button>
             <n-button size="tiny" type="success" secondary :disabled="!selectedCount" @click="openBatch('approve', selectedIds)">
               批量通过
@@ -302,7 +326,7 @@
 <script setup lang="ts">
 import '../../styles/admin-review.css'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useMessage } from 'naive-ui'
+import { useDialog, useMessage } from 'naive-ui'
 import { ReloadOutline } from '@vicons/ionicons5'
 import {
   getModerationDetail,
@@ -310,6 +334,7 @@ import {
   getModerationStats,
   isFinalized,
   runModeration,
+  submitBatchApproveSafe,
   submitBatchDecision,
   submitBatchRerun,
   submitModerationDecision,
@@ -320,6 +345,7 @@ import {
   type ModerationReview,
   type ModerationStats,
 } from '../../api/moderation'
+import { safeApprovalBlocker } from '../../utils/safeApproval'
 import { getPhotoUrl } from '../../utils/format'
 import StatsBar from '../../components/admin/StatsBar.vue'
 import ReviewQueueList from '../../components/admin/ReviewQueueList.vue'
@@ -331,6 +357,7 @@ const PAGE_SIZE = 20
 const DEFAULT_TITLE = '视觉百花 Sakura Gallery'
 
 const message = useMessage()
+const dialog = useDialog()
 
 const queue = ref<ModerationReview[]>([])
 const total = ref(0)
@@ -418,7 +445,7 @@ const tierOptions = [
   { label: 'L2 强制前审', value: 'L2' },
 ]
 
-const pendingHumanCount = computed(() => stats.value?.pendingHuman ?? 0)
+const pendingHumanCount = computed(() => stats.value?.pendingActionable ?? 0)
 
 const selectedCount = computed(() => selectedIds.value.length)
 const selectedFailedCount = computed(() => {
@@ -673,6 +700,65 @@ function toggleSelectAllPage() {
 
 function clearSelection() {
   selectedIds.value = []
+}
+
+const safeRunning = ref(false)
+const safeDialogOpen = ref(false)
+const safeReport = ref<{ approved: number; skipped: number; details: string[]; error: string } | null>(null)
+const safeSelection = computed(() => {
+  const selected = new Set(selectedIds.value)
+  return queue.value.filter(row => selected.has(row.photoId)).map(row => ({
+    id: row.photoId, title: row.photo?.title || row.photoId, blocker: safeApprovalBlocker(row),
+  }))
+})
+const safeCount = computed(() => safeSelection.value.filter(row => !row.blocker).length)
+
+function confirmSafeApproval() {
+  if (!safeCount.value || safeRunning.value || safeDialogOpen.value) return
+  const rows = safeSelection.value
+  const ids = rows.filter(row => !row.blocker).map(row => row.id)
+  const excluded = rows.filter(row => row.blocker)
+  const titles = new Map(rows.map(row => [row.id, row.title]))
+  safeDialogOpen.value = true
+  const confirmation = dialog.warning({
+    title: '安全批量放行 L0',
+    content: `将提交 ${ids.length} 张无规则告警、非敏感且非 AI 生成的 L0 作品，跳过其余 ${excluded.length} 张。服务器会再次校验，符合条件的作品将立即公开。`,
+    positiveText: '确认放行',
+    negativeText: '取消',
+    maskClosable: false,
+    closable: false,
+    closeOnEsc: false,
+    onAfterLeave: () => { safeDialogOpen.value = false },
+    onNegativeClick: () => !safeRunning.value,
+    onPositiveClick: async () => {
+      if (safeRunning.value) return false
+      safeRunning.value = true
+      confirmation.loading = true
+      confirmation.negativeButtonProps = { disabled: true }
+      const report = {
+        approved: 0, skipped: excluded.length, error: '',
+        details: excluded.map(row => `${row.title} · 跳过（${row.blocker}）`),
+      }
+      try {
+        for (let start = 0; start < ids.length; start += BATCH_LIMIT) {
+          const result = await submitBatchApproveSafe(ids.slice(start, start + BATCH_LIMIT))
+          report.approved += result.approved
+          report.skipped += result.skipped
+          for (const item of result.items) {
+            const outcome = item.approved ? '已放行' : `跳过（${item.reason || '未通过复查'}）`
+            report.details.push(`${titles.get(item.photoId) || item.photoId} · ${outcome}`)
+          }
+        }
+      } catch (error) {
+        report.error = extractError(error, '部分结果未确认，请核对刷新后的队列。')
+      } finally {
+        safeRunning.value = false
+        safeReport.value = report
+        clearSelection()
+        refreshAll()
+      }
+    },
+  })
 }
 
 function openBatch(decision: ModerationDecision, ids: string[]) {
@@ -971,6 +1057,7 @@ function syncNarrow() {
 }
 
 function onGlobalKeydown(event: KeyboardEvent) {
+  if (safeDialogOpen.value || safeRunning.value) return
   if (event.key === 'Escape') {
     if (lightboxOpen.value) {
       lightboxOpen.value = false
@@ -1062,3 +1149,17 @@ onBeforeUnmount(() => {
   document.title = DEFAULT_TITLE
 })
 </script>
+
+<style scoped>
+.backlog {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 12px 16px;
+  background: var(--sakura-mist);
+  border-radius: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.backlog small { margin-left: auto; color: var(--muted); }
+</style>

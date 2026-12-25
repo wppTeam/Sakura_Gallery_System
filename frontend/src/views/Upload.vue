@@ -358,8 +358,8 @@
                 </button>
               </div>
               <div v-if="seasonConflict && !uploading" class="season-choice">
-                <span>{{ seasonConflict.explanation }}</span>
-                <button type="button" class="link-btn" @click="switchSeason">切换为{{ seasonConflict.name }}</button>
+                <span>{{ seasonConflict.message }}</span>
+                <button type="button" class="link-btn" @click="switchSeason">改回建议季节</button>
               </div>
               <n-alert v-if="activeRisk" type="warning" :bordered="false" class="preflight-risk">
                 {{ activeRisk }}。AI 判断仅供确认，不会替你勾选声明或授权。
@@ -675,6 +675,7 @@ import {
 } from '@vicons/ionicons5'
 import SiteHeader from '../components/layout/SiteHeader.vue'
 import SiteFooter from '../components/layout/SiteFooter.vue'
+import { detectSeasonMonthConflict, seasonName } from '../utils/uploadPreflight'
 import { useUploadStore, type FileItem } from '../stores/upload'
 import { useAuthStore } from '../stores/auth'
 import { fetchPublicPhotos, type PublicPhoto } from '../api/public'
@@ -968,42 +969,35 @@ const preflightStatusText = computed(() => {
     default: return ''
   }
 })
-const seasonNames = ['春季', '夏季', '秋季', '冬季']
-function seasonName(raw?: string | null) {
-  if (!raw) return ''
-  const index = ['spring', 'summer', 'autumn', 'winter'].indexOf(raw.toLowerCase())
-  return seasonNames[index] || seasonNames.find(name => raw === name || raw === name[0]) || ''
-}
-
-const confirmedSeasons = ref(new WeakSet<FileItem>())
 const seasonConflict = computed(() => {
   const item = activeItem.value
-  if (!item || confirmedSeasons.value.has(item) || !['pending', 'error'].includes(item.status) || item.preflightStatus !== 'completed') return
-  const suggested = seasonName(item.preflightResponse?.suggestions?.facets?.season)
-  if (!suggested) return
-  const options = classificationOptions('season')
+  if (!item || !['pending', 'error'].includes(item.status)) return
   const selection = item.metadata.classifications.season
+  const options = classificationOptions('season')
   const selected = options.find(o => o.value === (Array.isArray(selection) ? selection[0] : selection))
   const current = seasonName(selected?.node.name || item.metadata.season)
-  if (current && current !== suggested) {
-    return { explanation: `当前为${current}，预审建议${suggested}。`, name: suggested }
-  }
-  // 文件修改时间仅作弱提示，可能是导出日期，绝不据此自动改变投稿信息。
-  if (!item.file.lastModified) return
-  const month = new Date(item.file.lastModified).getMonth()
-  const local = seasonNames[Math.floor(((month + 10) % 12) / 3)]
-  if (local && local !== suggested) {
-    return { explanation: `预审建议${suggested}，文件修改时间在${local}，请按实际拍摄季节确认。`, name: local }
+  const response = item.preflightStatus === 'completed' ? item.preflightResponse : null
+  const captured = response?.captured_at || response?.suggestions?.captured_at || item.captureMonth
+  if (captured) return detectSeasonMonthConflict(captured, current)
+
+  // 只有缺少拍摄月份时才展示画面推断，避免给出相反的两个建议。
+  const suggested = seasonName(response?.suggestions?.facets?.season)
+  if (current && suggested && current !== suggested) {
+    return { message: `当前为${current}，预审建议${suggested}。`, expectedSeason: suggested }
   }
 })
 
 function switchSeason() {
-  const name = seasonConflict.value?.name
+  const name = seasonConflict.value?.expectedSeason
   if (!name || uploading.value || !activeItem.value) return
-  confirmedSeasons.value.add(activeItem.value)
   const option = classificationOptions('season').find(o => !o.disabled && seasonName(o.node.name) === name)
-  if (option) formMetadata.value.classifications.season = isMultipleFacet('season') ? [option.value] : option.value
-  formMetadata.value.season = option ? null : name
+  if (option) {
+    formMetadata.value.classifications.season = isMultipleFacet('season') ? [option.value] : option.value
+    formMetadata.value.season = null
+  } else {
+    delete formMetadata.value.classifications.season
+    formMetadata.value.season = name
+  }
 }
 
 const activeRisk = computed(() => {
@@ -1312,6 +1306,7 @@ onBeforeUnmount(() => {
   font-size: var(--fs-sm);
   margin-block: 12px;
 }
+.season-choice { background: #fff7e9; border-color: #f4d6a6; color: #80470d; }
 .challenge-banner a, .receipt-list a, .season-choice button { color: var(--sakura-deep); }
 .challenge-banner label, .season-choice span { margin-right: 10px; }
 .receipt-list { padding: 0; margin-top: 12px; font-size: var(--fs-sm); }

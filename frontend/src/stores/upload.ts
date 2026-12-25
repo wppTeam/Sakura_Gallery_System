@@ -9,7 +9,7 @@ import {
   createMetadata,
   type PhotoMetadataForm,
 } from '../utils/uploadMetadata'
-import { createPreflightPreview } from '../utils/uploadPreflight'
+import { createPreflightPreview, readCaptureMonth } from '../utils/uploadPreflight'
 import { canStartUpload, createPreviewUrl, isAbortError, releasePreviewUrl } from '../utils/uploadLifecycle'
 
 /** 投稿时的 AIGC 声明（法定要求，未选不允许提交） */
@@ -57,6 +57,7 @@ export interface FileItem {
     tags: string[]
     preflightId: string | null
     preflightStatus: PreflightStatus
+    captureMonth?: number | null
     preflightResponse: UploadPreflightResponse | null
     preflightError: string | null
 }
@@ -166,6 +167,7 @@ export const useUploadStore = defineStore('upload', () => {
         item.preflightError = null
         try {
             const preview = await createPreflightPreview(item.file, controller.signal)
+            if (!isCurrentPreflight(item, version)) return
             const response = await preflightPhoto(preview, controller.signal)
             if (!isCurrentPreflight(item, version)) return
             item.preflightResponse = response
@@ -221,6 +223,10 @@ export const useUploadStore = defineStore('upload', () => {
                 preflightError: null,
             })
             fileList.value.push(item)
+            // 月份来自原文件的小段文件头。跳过或重试 AI 预审不应取消、重复这次读取。
+            void readCaptureMonth(file).then(month => {
+                if (fileList.value.includes(item)) item.captureMonth = month
+            })
             queuePreflight(item)
 
             const preview = createPreviewUrl(file)
